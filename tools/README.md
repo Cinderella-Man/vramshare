@@ -17,6 +17,17 @@
 - [`bar1_probe.cpp`](bar1_probe.cpp): how much host-visible video memory Vulkan can map.
 - [`p2p_iomem.cu`](p2p_iomem.cu): the P2P guide's I/O-memory route, compared in volta-dmabuf.md.
 
+**An AMD card beside an NVIDIA card** ([docs/amd.md](../docs/amd.md))
+
+- [`amd/amdgpu_nv_peer.c`](amd/amdgpu_nv_peer.c): a small GPL module that lets `amdgpu` hand its video memory to
+  NVIDIA cards; `make -C amd`, then `sudo insmod amd/amdgpu_nv_peer.ko`.
+- [`amd/xv_lookup.cu`](amd/xv_lookup.cu): random lookups by an NVIDIA card in a table held in its own VRAM, an AMD
+  card's VRAM and system RAM.
+- [`amd/xv_ssd.c`](amd/xv_ssd.c): the same lookups from an SSD, for comparison.
+- [`amd/xv_dmabuf.cpp`](amd/xv_dmabuf.cpp): the copy test of `p2p_dmabuf.cpp` for any two cards, NVIDIA or AMD, and
+  the same copy through system RAM.
+- [`amd/vramshare_cuda.h`](amd/vramshare_cuda.h): a CUDA pointer into another card's memory from its dma-buf.
+
 **Run your program**
 
 - [`vllm-volta`](vllm-volta): vLLM tensor parallelism with a Tesla V100 beside newer cards, for volta-forever's

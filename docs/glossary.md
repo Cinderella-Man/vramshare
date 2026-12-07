@@ -282,6 +282,12 @@ timeout means that processor stopped answering the driver.
 
 ## For the curious
 
+### `amdgpu`, RADV
+
+Linux's own driver for AMD Radeon cards, and Mesa's Vulkan driver on top of it. Together they are to an AMD card what
+NVIDIA's driver is to an NVIDIA card. VRAMShare uses them to share an AMD card's video memory with an NVIDIA card
+([amd.md](amd.md)).
+
 ### dma-buf
 
 The Linux kernel's way to hand a piece of memory from one device driver to another. VRAMShare hands one card's

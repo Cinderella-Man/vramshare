@@ -29,6 +29,7 @@ already works, so this table lists every pair from this repository and from the 
 | [Two Tesla P40s on two CPU sockets](#two-tesla-p40s-on-two-cpu-sockets) | Pascal | not possible (two CPUs) | works, **slower than system RAM** |
 | [RTX 2060 + RTX 3060](#rtx-2060--rtx-3060) | Turing + Ampere | works with workarounds | **works** |
 | [Three RTX 3090s](#three-rtx-3090s) | Ampere | works | **works** |
+| [Radeon RX 470 + RTX 3080 12 GB](#radeon-rx-470--rtx-3080-12-gb) | AMD Polaris + NVIDIA Ampere | not possible (two vendors) | **works**: each card reads and writes the other's memory; the AMD card on CPU lanes, in a slot not split |
 | [RTX 3080 12 GB + RTX 3080 10 GB](#pairs-vramshare-has-not-run-on) | Ampere | works | not tested |
 | [RTX 2060 + GTX 1650 SUPER](#pairs-vramshare-has-not-run-on) | Turing | works | not tested |
 | [Two P106-090s](#pairs-vramshare-has-not-run-on) | Pascal | works | not tested |
@@ -212,6 +213,23 @@ These are the to-do list. A report from a reader with one of them is welcome.
 | Two P106-090s, in the test rig | Pascal | **works** on the stock 580 | not tested |
 | GTX 1070 Ti + RTX 2060 | Pascal + Turing | **not possible**: two architectures, and Pascal needs 580 | not tested (the V100 works with each of them) |
 | Ada, Hopper, Blackwell cards | | not tested | not tested (595 and 615 run Ada, Hopper and Blackwell on the same driver code as the cards above) |
+
+### Radeon RX 470 + RTX 3080 12 GB
+
+An AMD card beside an NVIDIA card, on the test rig's B550 board, NVIDIA's closed driver 580 (2026-12-07). The page for
+this: [amd.md](amd.md).
+
+- **VRAMShare: works.**
+  - The RTX 3080 reads and writes the RX 470's memory with `amdgpu_nv_peer` loaded, NVIDIA's driver unchanged. As
+    storage for random lookups it was as fast as system RAM with the AMD card held at full speed (2.9 GB/s, 30 million
+    64-byte rows a second, 3 µs a read; about 13 % slower at its default power saving), and 12-56x faster than an NVMe
+    SSD for rows of 64-256 bytes.
+  - The RX 470 reads and writes the RTX 3080's memory with VRAMShare's `nvidia-drm`.
+  - Every copy checked word by word, 0 wrong.
+  - Limits: the RX 470 must sit on CPU lanes (behind the chipset its memory is read at 0.55 GB/s), in a slot that is
+    not split (on a split slot it did not start). No program uses it yet: only the test programs ran
+    ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).
+- **CUDA P2P: not possible.** CUDA does not run on AMD cards.
 
 ## Not tested yet
 

@@ -5,6 +5,16 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-07
+
+- **An AMD card as memory for an NVIDIA card** ([docs/amd.md](docs/amd.md)). An RTX 3080 and a Radeon RX 470 read
+  and write each other's video memory directly. As storage, the RX 470's memory served the RTX 3080's random reads as
+  fast as system RAM and 12-56x faster than an NVMe SSD for rows of 64-256 bytes
+  ([results](docs/results/amd.md)). New in `tools/amd`: `amdgpu_nv_peer`, a small GPL module that lets `amdgpu` hand
+  its video memory to NVIDIA cards (otherwise it moves the buffer to system RAM without a word); `vramshare_cuda.h`,
+  the CUDA pointer into another card's memory; the test programs `xv_dmabuf.cpp`, `xv_lookup.cu`, `xv_ssd.c`. Four
+  troubleshooting entries, among them an AMD card that does not come up in a split CPU slot.
+
 ## 2026-12-04
 
 - **NCCL fork v2.32.7-vramshare.4** (`8189a36`, branch `2.32.7-vramshare`): **small all-reduces a third to almost

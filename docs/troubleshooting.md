@@ -22,6 +22,10 @@
 | The NCCL fork goes through system RAM only when run as a service or in a container: not faster, and no message | [NCCL in a service](#nccl-every-pair-goes-through-system-ram-only-in-a-service) |
 | vLLM or PyTorch is fast in one start and slower in the next, with nothing changed; small NCCL calls two to three times slower than in another run | [NCCL slower in some starts](#nccl-slower-in-some-starts-than-in-others-the-cards-were-idle-when-it-started) |
 | Three cards: llama.cpp's prompts slower with VRAMShare than with CUDA P2P (about 8 %), generation as fast | [Three cards: prompts behind CUDA P2P](#three-cards-prompts-behind-cuda-p2p-the-lanes-cut) |
+| An AMD card is missing from `lspci` in a split CPU slot, or the kernel log shows `broken device, retraining non-functional downstream link` or `ring gfx test failed (-110)` | [An AMD card does not come up in a split CPU slot](#an-amd-card-does-not-come-up-in-a-split-cpu-slot) |
+| An NVIDIA card reads or writes an AMD card's memory at system-RAM speed, and the AMD card got slow on that buffer; `amdgpu_gem_info` says `GTT` | [The NVIDIA card's copies into an AMD card's memory run at system-RAM speed](#the-nvidia-cards-copies-into-an-amd-cards-memory-run-at-system-ram-speed) |
+| An AMD card imports an NVIDIA card's memory, then its first copy fails: `Not enough memory for command submission`, `VK_ERROR_DEVICE_LOST` | [An AMD card cannot use an NVIDIA card's memory](#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission) |
+| An NVIDIA card reads an AMD card's memory at about 0.5 GB/s, whatever the size | [Reading an AMD card behind the chipset](#reading-an-amd-card-behind-the-chipset-about-05-gbs) |
 
 The problems on the hardware side are the same as for [CUDA P2P](glossary.md#p2p-peer-to-peer-peer-access), NVIDIA's
 own way for one card to reach another card's memory: a board that does not carry traffic between cards, a chipset
@@ -543,3 +547,78 @@ as with CUDA P2P (1,720 tokens/s on those three cards), generation unchanged. On
 
 **How it was found:** three RTX 3090s, 2026-12-02, both values and a run with every call direct, two rounds each
 ([results](results/nccl.md)).
+
+## An AMD card does not come up in a split CPU slot
+
+**You see:** in a CPU slot that the BIOS divides into narrower ones (bifurcation, such as x4x4x4x4 for a
+[splitter card](glossary.md#riser-oculink-bifurcation-splitter)), the AMD card is missing from `lspci`, or `amdgpu`
+fails to start it. The kernel log (`sudo dmesg`) shows `broken device, retraining non-functional downstream link at
+2.5GT/s` and `retraining failed`, or `amdgpu` gets as far as `SMC address must be 4 byte aligned`, `Timeout wait for
+RLC serdes`, `ring gfx test failed (-110)`, after which the card reads as all ones (`lspci -vvv`:
+`Unknown header type 7f`).
+
+**What it means:** the card's link to the CPU does not come up, or drops as soon as the card's power management
+starts. The card itself is fine.
+
+**What to do:** put the AMD card in a slot that is not split, with the BIOS lane setting for that slot at "Auto" or
+x16. A chipset slot works too, but its memory is then read slowly
+([below](#reading-an-amd-card-behind-the-chipset-about-05-gbs)). Once a card has dropped off, only a full power-off
+brings it back; a reset from Linux did not.
+
+**Cause:** not known. The link stayed in training (`lspci -vvv` on the slot's root port: `Train+ DLActive-`, at
+5 GT/s x2 instead of x4), on two ports of the splitter and in the slot itself. NVIDIA cards worked on the same split
+slot.
+
+**How it was found:** a Radeon RX 470 on the test rig's B550 board, slot split x4x4x4x4 at Gen3, five boots in four
+places, 2026-12-07. It came up at x16 in the same slot with the lane setting at "Auto"
+([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).
+
+## The NVIDIA card's copies into an AMD card's memory run at system-RAM speed
+
+**You see:** an NVIDIA card imports an AMD card's memory without an error, and the data is right. But the copies run
+at the speed of system RAM, and the AMD card's own work on that buffer becomes very slow (from about 190 GB/s to
+1-1.5 GB/s on a Radeon RX 470). As root, `cat /sys/kernel/debug/dri/*/amdgpu_gem_info` lists the buffer as `GTT`, not
+`VRAM`.
+
+**What it means:** `amdgpu` moved the buffer from its video memory to system RAM, which it does for any device that
+does not say it can take another card's memory. NVIDIA's driver does not say so.
+
+**What to do:** load `amdgpu_nv_peer` before the program starts ([docs/amd.md](amd.md#try-it), step 3). The buffer
+then stays in video memory (`VRAM VISIBLE pin count 1`).
+
+**Cause:** `amdgpu` hands out video memory only to importers that set the kernel's `peer2peer` flag, and only a part
+of the kernel reserved for GPL-licensed drivers can set it. NVIDIA's closed driver is not allowed to use that part.
+`amdgpu_nv_peer` sets the flag for NVIDIA cards; `amdgpu` still checks that the two cards can reach each other.
+
+**How it was found:** an RTX 3080 importing a Radeon RX 470's memory on NVIDIA's closed driver 580, 2026-12-07
+([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).
+
+## An AMD card cannot use an NVIDIA card's memory: `Not enough memory for command submission`
+
+**You see:** an AMD card imports an NVIDIA card's video memory through Vulkan without an error. Its first copy then
+fails: the kernel log fills with `amdgpu ...: [drm] *ERROR* Not enough memory for command submission!`, and the
+program ends with `VK_ERROR_DEVICE_LOST`. The AMD card works again for the next program.
+
+**What it means:** NVIDIA's own `nvidia-drm` does not hand its video memory to another device.
+
+**What to do:** load VRAMShare's `nvidia-drm` with `peer_vidmem_dmabuf=1` ([the guide](guide.md)). The AMD card then
+reads and writes the NVIDIA card's memory.
+
+**How it was found:** a Radeon RX 470 importing an RTX 3080's memory on NVIDIA's closed driver 580, 2026-12-07
+([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).
+
+## Reading an AMD card behind the chipset: about 0.5 GB/s
+
+**You see:** an NVIDIA card on CPU lanes reads an AMD card's memory at about 0.5 GB/s, whatever the size of each
+read, and a single read takes about 4.5 microseconds. Writes into the AMD card run at full speed.
+
+**What it means:** the AMD card sits behind the board's chipset, and reads aimed at a card there come back slowly.
+
+**What to do:** move the AMD card to a slot wired to the CPU. The NVIDIA card can go behind the chipset instead: reads
+made by a card there run at full speed. On the test rig this took the RX 470's reads from 0.55 to 2.9 GB/s, the speed
+of system RAM.
+
+**Cause:** the chipset path limits how many reads can be on their way at once: about 2.4 KB at 4.5 microseconds each.
+
+**How it was found:** a Radeon RX 470 in the test rig's chipset slot, an RTX 3080 on CPU lanes, then the two swapped,
+2026-12-07 ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).

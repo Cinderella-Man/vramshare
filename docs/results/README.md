@@ -16,6 +16,7 @@
 | Your pair of cards: does it work, and how fast are copies between them | [copies.md](copies.md): copies between two cards, every pair and driver |
 | llama.cpp, PyTorch, vLLM or training through the NCCL fork | [nccl.md](nccl.md): the NCCL fork (llama.cpp's CUDA backend, PyTorch, vLLM, training) |
 | llama.cpp's Vulkan backend | [llama-vulkan.md](llama-vulkan.md): llama.cpp's Vulkan backend with the all-reduce through shared memory |
+| An AMD card beside an NVIDIA card, and AMD video memory as storage | [amd.md](amd.md): Radeon RX 470 + RTX 3080, copies both ways, random lookups against system RAM and an NVMe SSD |
 | Cards of many generations in one machine | [three-generations.md](three-generations.md): three, four and five GPU generations in one machine |
 | One day on the test rig, in the order things happened | [test-rig-log.md](test-rig-log.md): what was run on the test rig on 2026-11-25, in order |
 | To run the measurements yourself | [benchmarks/llama](../../benchmarks/llama/README.md) and [tools/nccl-bench](../../tools/nccl-bench/README.md): the scripts behind the numbers |
