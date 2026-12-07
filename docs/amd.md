@@ -1,8 +1,9 @@
 # An AMD card as extra memory for your NVIDIA card
 
 - **What you get:** your NVIDIA card reads and writes the video memory of an AMD Radeon card directly. A spare AMD
-  card can then hold data that does not fit in your RAM and hand it to the NVIDIA card about as fast as system RAM
-  does: 30 to 55 times faster than a fast NVMe SSD for small pieces of data.
+  card can then hold data that does not fit in your RAM. On the test machine the NVIDIA card read it as fast as
+  system RAM (both were limited by the NVIDIA card's PCIe x4 slot), and 30 to 55 times faster than an NVMe SSD when
+  each piece was 64 bytes. With pieces of 4 KB the AMD card and the SSD were even.
 - **Who it is for:** you have an NVIDIA card, a spare AMD card, and data that your programs look up piece by piece
   and that is too big for VRAM and RAM. Big lookup tables, such as n-gram tables, are the example: they usually end
   up on an SSD. Tested: a Radeon RX 470 4 GB with an RTX 3080 12 GB.
@@ -151,3 +152,5 @@ each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it
 - **Several AMD cards add room, not speed** for one NVIDIA card: its own slot stays the limit.
 - **Not NCCL.** NCCL cannot include the AMD card in a group of cards. That would take a library on both sides, and
   this page does not provide one.
+- **Not needed to run one model across both cards.** llama.cpp's Vulkan backend already splits a model across an
+  NVIDIA and an AMD card without VRAMShare.

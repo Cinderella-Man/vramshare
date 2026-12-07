@@ -64,7 +64,7 @@ The exact numbers, with each machine and driver: [docs/results](docs/results/REA
 | Two Tesla V100s | **works** |
 | Three RTX 3090s | **works**; CUDA P2P works for these too and is the simpler route, and the NCCL fork is faster than NVIDIA's NCCL over it ([nccl.md](docs/nccl.md#faster-over-cuda-p2p-rtx-30-cards-on-one-machine)) |
 | Five cards of five generations in one machine | **works** |
-| An AMD Radeon card beside an NVIDIA card (tested: Radeon RX 470 with an RTX 3080) | **works**: the NVIDIA card reads the AMD card's memory about as fast as system RAM, many times faster than an SSD. No program uses it yet ([docs/amd.md](docs/amd.md)) |
+| An AMD Radeon card beside an NVIDIA card (tested: Radeon RX 470 with an RTX 3080) | **works**: the NVIDIA card reads the AMD card's memory as fast as system RAM on the test machine; 30-55x faster than an NVMe SSD for 64-byte pieces, even with it at 4 KB. No program uses it yet ([docs/amd.md](docs/amd.md)) |
 | RTX 40, RTX 50 and H100 cards | not tested yet; they run on the same driver code as the cards above |
 | Two cards behind the same chipset | **does not work**: nothing arrives, and nothing says so. Keep at most one card there |
 | Cards behind the PCIe switches of a mining board | **does not work**: the board drops the traffic |
