@@ -26,6 +26,10 @@
 | An NVIDIA card reads or writes an AMD card's memory at system-RAM speed, and the AMD card got slow on that buffer; `amdgpu_gem_info` says `GTT` | [The NVIDIA card's copies into an AMD card's memory run at system-RAM speed](#the-nvidia-cards-copies-into-an-amd-cards-memory-run-at-system-ram-speed) |
 | An AMD card imports an NVIDIA card's memory, then its first copy fails: `Not enough memory for command submission`, `VK_ERROR_DEVICE_LOST` | [An AMD card cannot use an NVIDIA card's memory](#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission) |
 | An NVIDIA card reads an AMD card's memory at about 0.5 GB/s, whatever the size | [Reading an AMD card behind the chipset](#reading-an-amd-card-behind-the-chipset-about-05-gbs) |
+| llama.cpp across an NVIDIA and an AMD card generates at a few tokens per second; the AMD card's `mem_info_gtt_used` grew | [llama.cpp with an AMD card: generation crawls](#llamacpp-with-an-amd-card-generation-crawls-at-about-5-tokens-a-second) |
+| An NVIDIA card's Vulkan import of an AMD card's buffer fails: `VK_ERROR_OUT_OF_DEVICE_MEMORY` (`ErrorOutOfDeviceMemory`) | [The NVIDIA card cannot import an AMD buffer](#the-nvidia-card-cannot-import-an-amd-buffer-vk_error_out_of_device_memory) |
+| llama.cpp's tensor parallel with VRAMShare: `radv/amdgpu: Not enough memory for command submission.`, then `device lost on Vulkan0` | [An AMD card cannot use an NVIDIA card's memory](#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission) |
+| The machine stops answering for many minutes while llama.cpp loads a big model, then llama.cpp is killed (exit 137) | [The machine freezes while llama.cpp loads a model larger than the cards and RAM](#the-machine-freezes-while-llamacpp-loads-a-model-larger-than-the-cards-and-ram) |
 
 The problems on the hardware side are the same as for [CUDA P2P](glossary.md#p2p-peer-to-peer-peer-access), NVIDIA's
 own way for one card to reach another card's memory: a board that does not carry traffic between cards, a chipset
@@ -602,10 +606,16 @@ program ends with `VK_ERROR_DEVICE_LOST`. The AMD card works again for the next 
 **What it means:** NVIDIA's own `nvidia-drm` does not hand its video memory to another device.
 
 **What to do:** load VRAMShare's `nvidia-drm` with `peer_vidmem_dmabuf=1` ([the guide](guide.md)). The AMD card then
-reads and writes the NVIDIA card's memory.
+reads and writes the NVIDIA card's memory. A reboot brings NVIDIA's own module back unless the
+[boot install](guide.md#10-load-it-at-every-boot) is in place: check with `cat
+/sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` (expected: `Y`).
+
+In llama.cpp's tensor parallel with VRAMShare the same shows as `radv/amdgpu: Not enough memory for command
+submission.` and `device lost on Vulkan0` (the AMD card) at the first token.
 
 **How it was found:** a Radeon RX 470 importing an RTX 3080's memory on NVIDIA's closed driver 580, 2026-12-07
-([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).
+([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)); in llama.cpp the same day, after a reboot that brought
+NVIDIA's module back ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
 
 ## Reading an AMD card behind the chipset: about 0.5 GB/s
 
@@ -622,3 +632,59 @@ of system RAM.
 
 **How it was found:** a Radeon RX 470 in the test rig's chipset slot, an RTX 3080 on CPU lanes, then the two swapped,
 2026-12-07 ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).
+
+## llama.cpp with an AMD card: generation crawls at about 5 tokens a second
+
+**You see:** llama.cpp runs a model across an NVIDIA card and an AMD card without an error, but generates at a few
+tokens per second. The AMD card's `mem_info_gtt_used` (in `/sys/class/drm/card*/device/` of the AMD card) grew by
+hundreds of MB or more after the start.
+
+**What it means:** the AMD card ran out of video memory. Its driver then places the rest in system RAM (GTT) instead
+of failing, and every use of that part crosses the slot.
+
+**What to do:** give the AMD card less. Set the split by hand, the NVIDIA card first: `-ts 4,1` for 12 GB beside 4 GB,
+`-ts 5,1` if it still grows. A shorter context (`-c`) or a quantized context cache (`-ctk q8_0 -ctv q8_0`) also leaves
+it more room. [The check](amd.md#both-cards-stock-llamacpp), step 4.
+
+**Cause:** without `-ts`, llama.cpp splits by the free memory each card reports. On the test machine CUDA reported
+only about 6 GB free on the idle RTX 3080, so the RX 470 got about 40 % of the model. Why CUDA reported that is not
+known yet.
+
+**How it was found:** an RTX 3080 and a Radeon RX 470, Qwen3.8-27B, 2026-12-07: 5 tokens per second without `-ts`,
+28 with `-ts 11,2` ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
+
+## The NVIDIA card cannot import an AMD buffer: `VK_ERROR_OUT_OF_DEVICE_MEMORY`
+
+**You see:** a program shares an AMD card's video memory with an NVIDIA card through Vulkan (a dma-buf), and the
+NVIDIA card's import fails with `VK_ERROR_OUT_OF_DEVICE_MEMORY`, although its memory is far from full. In llama.cpp
+the shared-memory sums then fall back to system RAM (`P2P all-reduce buffers failed, using host memory`).
+
+**What it means:** NVIDIA's Vulkan driver imports an AMD card's buffer only when its size is a whole multiple of
+64 KiB.
+
+**What to do:** in llama.cpp, use this repository's copy at its newest commit
+([how](amd.md#vramshares-tensor-parallel-for-long-chats)): it rounds the shared buffers up. In your own program,
+round each exported buffer up to a multiple of 65,536 bytes.
+
+**How it was found:** an RTX 3080 importing a Radeon RX 470's buffers on NVIDIA's closed driver 580, 2026-12-07:
+16, 32, 80 and 132 KiB refused, 64, 128, 192 KiB and 2 MiB imported. The other way, the AMD card importing the NVIDIA
+card's memory, took any size
+([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
+
+## The machine freezes while llama.cpp loads a model larger than the cards and RAM
+
+**You see:** while llama.cpp loads or starts a model, the machine stops answering: the desktop and ssh hang for many
+minutes. Then llama.cpp is gone (exit code 137, "Killed"), and the machine answers again.
+
+**What it means:** the part of the model left for the CPU did not fit in RAM. llama.cpp copies that part into its
+own memory by default ("repack"), so it must fit in RAM. The machine swapped until Linux's out-of-memory daemon
+stopped llama.cpp.
+
+**What to do:** keep the CPU's part smaller than your free RAM. Put more of the model on the cards (a second card
+helps), or take a smaller model file. To look at the limit without freezing the machine, start llama.cpp inside a
+memory cap: `sudo systemd-run --scope -p MemoryMax=6G -p MemorySwapMax=0 ...`; it is then stopped at once instead.
+
+**How it was found:** Qwen3.8-27B UD-Q5_K_S (17.5 GiB) on an RTX 3080 alone with 8 GB of RAM, 2026-12-07: twice
+unreachable for about 15 minutes. With a Radeon RX 470 holding part of it, it ran
+([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
+

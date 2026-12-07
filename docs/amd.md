@@ -9,8 +9,13 @@
   up on an SSD. Tested: a Radeon RX 470 4 GB with an RTX 3080 12 GB.
 - **What you need first:** Linux (tested on Ubuntu 26.04 with kernel 7.0), the AMD card in a slot wired to the CPU,
   NVIDIA's driver as it is, and one small kernel module from this repository for AMD's driver.
+- **Running a model that is too big for your NVIDIA card?** An old AMD card can hold the part that would otherwise
+  run on the CPU. On the test machine generation went from about 11 to 25 tokens per second, with slower prompts;
+  a smaller model file on the NVIDIA card alone was faster still.
+  That part is stock llama.cpp; VRAMShare adds a mode for long chats. All options, honestly compared:
+  [one model across both cards](#one-model-across-both-cards).
 
-**No program uses it yet.** This page shows the test programs and their numbers. A program that keeps a table in the
+**No lookup program uses it yet.** The storage numbers come from test programs. A program that keeps a table in the
 AMD card's memory needs a few lines of code for it ([how](#for-program-authors)).
 
 <a id="what-it-gets-you"></a>
@@ -109,9 +114,135 @@ These steps load the module until the next reboot and run the storage test. Noth
    `./xv_ssd /path/on/the/ssd/test.bin 8 32 10`. It writes an 8 GB file there; delete it afterwards.
 7. **Undo.** `sudo rmmod amdgpu_nv_peer`. A reboot does the same.
 
-The other direction, the AMD card writing into and reading the NVIDIA card's memory, needs VRAMShare's `nvidia-drm`
-([the guide](guide.md)); `tools/amd/xv_dmabuf.cpp` tests both directions. That direction worked on the test machine
-too ([results](results/amd.md)).
+<a id="the-other-direction"></a>
+### The other direction: the AMD card using the NVIDIA card's memory
+
+You need this for [VRAMShare's tensor parallel](#vramshares-tensor-parallel-for-long-chats), where each card writes
+into the other's memory. The AMD card needs VRAMShare's `nvidia-drm` on the NVIDIA side.
+
+1. **Load VRAMShare's `nvidia-drm`**: [the guide, steps 5 to 7](guide.md#5-install-the-driver). It replaces NVIDIA's
+   until the next reboot.
+   Expected: `cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` says `Y`.
+2. **Copy both ways and check every word.** Keep `amdgpu_nv_peer` loaded (step 3 above).
+   ```bash
+   cd tools/amd
+   g++ -O2 -std=c++17 xv_dmabuf.cpp -o xv_dmabuf -lvulkan
+   ./xv_dmabuf 0 1 64
+   ./xv_dmabuf 1 0 64
+   ```
+   The first number is the card that owns the memory, the second the card that copies into it. The program lists
+   the cards first; pick their numbers from that list.
+   Expected: both runs end with `ALL OK`.
+   If the run with the AMD card copying ends in `VK_ERROR_DEVICE_LOST` and the kernel log says `Not enough memory for
+   command submission`, NVIDIA's own `nvidia-drm` is loaded: after a reboot it is back
+   ([troubleshooting](troubleshooting.md#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission)).
+
+<a id="one-model-across-both-cards"></a>
+## One model across both cards (llama.cpp)
+
+When a model does not fit your NVIDIA card, llama.cpp runs the rest on the CPU, from system RAM. An old AMD card can
+take that part instead. llama.cpp can drive the NVIDIA card through CUDA and the AMD card through Vulkan in one
+program, with no change and no VRAMShare. VRAMShare adds one more mode, for long chats.
+
+<a id="what-each-option-gave"></a>
+### What each option gave on the test machine
+
+RTX 3080 12 GB and Radeon RX 470 4 GB; Ryzen 9 3900X with 8 GB of DDR4-2667; Qwen3.8-27B, Unsloth's GGUF files.
+Tokens per second, reading the prompt / generating:
+
+| Option | Model file | Short chat | After a 32,000-token prompt |
+|---|---|---|---|
+| NVIDIA card alone, the rest on the CPU | IQ4_XS, 14.4 GB | 440 / 11 | 320 / 4 |
+| NVIDIA card alone, a smaller file that fits | IQ3_XXS, 10.9 GB | 1,350 / 47 | 16,000 fit at most: 1,210 / 38 |
+| Both cards, the smaller file (CUDA + Vulkan) | IQ3_XXS | 270 / 30 | 260 / 22 |
+| **Both cards, stock llama.cpp** (CUDA + Vulkan, split by hand) | IQ4_XS | **200 / 25** | **180 / 19** |
+| Both cards, VRAMShare's tensor parallel | IQ4_XS | 180 / 25 | **140 / 22** |
+| Both cards, stock tensor parallel | IQ4_XS | 180 / 25 | 150 / 7 |
+| Both cards, a bigger file | Q5_K_S, 18.8 GB | 120 / 7 | does not fit: prompts past about 4,000 tokens fill the AMD card |
+
+- **The fastest was the smaller file on the NVIDIA card alone**, at a quality cost: on the same text its perplexity
+  was 6.34 against IQ4_XS's 6.12 (lower is better). It also fit only 16,000 tokens of context; with the AMD card added
+  it holds 32,000. Try it first if its answers are good enough for you.
+- **The AMD card pays off when the file you want does not fit.** Generation more than doubles, and long chats stay
+  usable instead of dropping to 4 tokens per second.
+- **Prompts get slower** with the AMD card: it is slow at the math.
+- **VRAMShare's tensor parallel generates about 15 % faster than the stock split after very long prompts**, and reads
+  prompts about a quarter slower. For short chats it gives nothing over stock llama.cpp. Stock tensor parallel stays at 7 tokens per
+  second once there is a prompt.
+- **The gain depends on your RAM.** This machine has slow DDR4, which is what the CPU part waits for. With faster RAM
+  the CPU part costs less and the gain shrinks; not measured.
+- **The bigger Q5_K_S file is not worth it here.** On the NVIDIA card alone it froze the 8 GB machine until Linux
+  stopped llama.cpp a quarter of an hour later. With the AMD card it runs, at 7 tokens per second.
+- **The same model file gives the same answers** in every option (perplexity 6.12 for IQ4_XS on one card, two cards,
+  tensor parallel). The RX 470 draws 70 to 90 W while it computes.
+
+Every number with its settings: [results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp).
+
+<a id="both-cards-stock-llamacpp"></a>
+### Both cards, stock llama.cpp
+
+1. **Build llama.cpp with CUDA and Vulkan.**
+   ```bash
+   sudo apt install -y build-essential cmake libvulkan-dev glslc nvidia-cuda-toolkit
+   git clone --depth 1 https://github.com/ggml-org/llama.cpp ~/llama.cpp
+   cmake -S ~/llama.cpp -B ~/llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_VULKAN=ON
+   cmake --build ~/llama.cpp/build -j8 --target llama-server llama-bench
+   ~/llama.cpp/build/bin/llama-bench --list-devices
+   ```
+   Expected: `CUDA0` is your NVIDIA card, and the Vulkan list has your AMD card (`RADV`) and the NVIDIA card again.
+2. **Let Vulkan drive only the AMD card.** Its number in the Vulkan list above, here `0`:
+   ```bash
+   export GGML_VK_VISIBLE_DEVICES=0
+   ~/llama.cpp/build/bin/llama-bench --list-devices
+   ```
+   Expected: `CUDA0` (NVIDIA) and `Vulkan0` (AMD), nothing else.
+3. **Run with the split set by hand.** `-ts 4,1` puts four fifths of the model on the NVIDIA card and one fifth on
+   the AMD card: right for 12 GB beside 4 GB. Give the AMD card a bit less than its share of the memory.
+   ```bash
+   ~/llama.cpp/build/bin/llama-server -m model.gguf -ngl 99 -sm layer -dev CUDA0,Vulkan0 -ts 4,1 \
+     -c 32768 -ctk q8_0 -ctv q8_0
+   ```
+4. **Check that the AMD card did not overflow.** When it runs out of video memory, its driver quietly uses system
+   RAM instead (GTT), and generation crawls: about 5 tokens per second on the test machine.
+   ```bash
+   D=$(dirname $(grep -ls 0x1002 /sys/class/drm/card*/device/vendor | head -1))
+   cat $D/mem_info_gtt_used    # before starting llama.cpp, and again while it generates
+   ```
+   Expected: the number grows by less than about 250 MB. If it grows by more, give the AMD card less (`-ts 5,1`) or
+   use a shorter context (`-c`) ([troubleshooting](troubleshooting.md#llamacpp-with-an-amd-card-generation-crawls-at-about-5-tokens-a-second)).
+
+Leave out `-ts` only after checking step 4: llama.cpp then splits by free memory, and on the test machine that gave the
+RX 470 too much. A build with Vulkan alone also works (`-DGGML_VULKAN=ON` only, no `-dev`), a little slower: 22 and
+19 tokens per second.
+
+<a id="vramshares-tensor-parallel-for-long-chats"></a>
+### VRAMShare's tensor parallel, for long chats
+
+[Tensor parallel](glossary.md#tensor-parallel-tensor-split-layer-split): both cards work on every layer and add up
+their results after each one. VRAMShare lets them add straight into each other's memory instead of through system
+RAM. It needs [both directions](#the-other-direction) working, and llama.cpp from this repository updated to its
+newest commit (the AMD pair needs a fix newer than the copy the guide pins):
+
+```bash
+unset GGML_VK_VISIBLE_DEVICES      # if set for the stock split above: this mode needs both cards in Vulkan
+cd ~/vramshare
+git submodule update --init --depth 1 tools/llama.cpp
+git -C tools/llama.cpp fetch --depth 1 origin vk-allreduce-shared-vram
+git -C tools/llama.cpp checkout FETCH_HEAD
+cmake -S tools/llama.cpp -B tools/llama.cpp/build-vk -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON
+cmake --build tools/llama.cpp/build-vk -j8 --target llama-server llama-bench
+GGML_VK_ALLREDUCE_P2P=1 tools/llama.cpp/build-vk/bin/llama-server -m model.gguf -ngl 99 -sm tensor \
+  -dev Vulkan1,Vulkan0 -ts 10,3 -c 32768 -ctk q8_0 -ctv q8_0
+```
+
+`-dev` names the NVIDIA card first: on the test machine the RX 470 was `Vulkan0` and the RTX 3080 `Vulkan1`
+(`--list-devices` shows yours). `-ts 10,3` was the split that fit a 32,000-token context on 12 GB beside 4 GB; `4,1`
+is a little faster for short chats; `3,1` overflowed the RX 470.
+
+Expected in the log: `all-reduce writes straight into peer VRAM (dma-buf P2P)` and `P2P all-reduce: ... MiB receive
+buffer in each device's VRAM`. Check the AMD card for overflow as in step 4 above. If the log says `device lost` after
+`Not enough memory for command submission`, VRAMShare's `nvidia-drm` is not loaded: after a reboot NVIDIA's own is
+back.
 
 <a id="for-program-authors"></a>
 ## For program authors
@@ -141,7 +272,8 @@ each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it
 
 - **One pair tested:** a Radeon RX 470 4 GB and an RTX 3080 12 GB, on one AMD B550 board, kernel 7.0, NVIDIA's closed
   driver 580. Newer AMD cards, other boards and other drivers are not tested.
-- **No program uses it yet.** The numbers come from the test programs above.
+- **No lookup program uses it yet.** The storage numbers come from the test programs above. llama.cpp's tensor parallel
+  uses it ([one model across both cards](#one-model-across-both-cards)).
 - **The module hooks one function of `amdgpu` by name.** A future kernel that renames that function, or changes what
   it takes, stops the module from loading (`cannot probe amdgpu_dma_buf_attach`). The same change inside `amdgpu`
   would not have that problem, but means building `amdgpu` yourself.
@@ -152,5 +284,8 @@ each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it
 - **Several AMD cards add room, not speed** for one NVIDIA card: its own slot stays the limit.
 - **Not NCCL.** NCCL cannot include the AMD card in a group of cards. That would take a library on both sides, and
   this page does not provide one.
-- **Not needed to run one model across both cards.** llama.cpp's Vulkan backend already splits a model across an
-  NVIDIA and an AMD card without VRAMShare.
+- **Not needed to run one model across both cards.** Stock llama.cpp already splits a model across an NVIDIA and an
+  AMD card. VRAMShare adds a tensor-parallel mode that is about 15 % faster at generating after very long prompts,
+  and slower at reading them ([the comparison](#one-model-across-both-cards)).
+- **A 4 GB AMD card fills up quickly.** On the test machine a model file larger than the two cards' memory left the
+  AMD card no room for long prompts.

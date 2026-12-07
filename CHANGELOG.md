@@ -14,6 +14,15 @@
   its video memory to NVIDIA cards (otherwise it moves the buffer to system RAM without a word); `vramshare_cuda.h`,
   the CUDA pointer into another card's memory; the test programs `xv_dmabuf.cpp`, `xv_lookup.cu`, `xv_ssd.c`. Four
   troubleshooting entries, among them an AMD card that does not come up in a split CPU slot.
+- **One model across an NVIDIA and an AMD card** ([docs/amd.md](docs/amd.md#one-model-across-both-cards)): every way
+  to run Qwen3.8-27B across an RTX 3080 and a Radeon RX 470, compared on one machine with slow RAM. Stock llama.cpp
+  (CUDA for the NVIDIA card, Vulkan for the AMD card, split by hand) took generation from 11 to 25 tokens per second
+  for a model file that does not fit the RTX 3080, with prompts read more slowly; VRAMShare's tensor parallel added
+  about 15 % after 32,000-token prompts; a smaller file on the RTX 3080 alone was the fastest, at a quality cost
+  ([results](docs/results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
+  llama.cpp-vramshare (`c984f7b19`, branch `vk-allreduce-shared-vram`) rounds its shared buffers up to 64 KiB: NVIDIA's
+  Vulkan driver imports an AMD buffer only in those sizes. The steps for the AMD card using the NVIDIA card's memory,
+  and three troubleshooting entries.
 
 ## 2026-12-04
 

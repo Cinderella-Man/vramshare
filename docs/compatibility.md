@@ -226,8 +226,11 @@ this: [amd.md](amd.md).
     SSD for rows of 64-256 bytes.
   - The RX 470 reads and writes the RTX 3080's memory with VRAMShare's `nvidia-drm`.
   - Every copy checked word by word, 0 wrong.
+  - llama.cpp's tensor parallel with VRAMShare ran Qwen3.8-27B across both: 22 tokens per second after a 32,000-token
+    prompt, against 19 for stock llama.cpp split across the two and 4 for the RTX 3080 alone
+    ([one model across both cards](amd.md#one-model-across-both-cards)).
   - Limits: the RX 470 must sit on CPU lanes (behind the chipset its memory is read at 0.55 GB/s), in a slot that is
-    not split (on a split slot it did not start). No program uses it yet: only the test programs ran
+    not split (on a split slot it did not start). No lookup program uses it yet: only the test programs ran
     ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).
 - **CUDA P2P: not possible.** CUDA does not run on AMD cards.
 

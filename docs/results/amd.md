@@ -4,6 +4,7 @@
 - **In short:** an RTX 3080 and a Radeon RX 470 read and write each other's video memory directly, every word checked.
   As storage, the RX 470's memory served the RTX 3080's random reads as fast as system RAM and 12 to 56 times faster
   than an NVMe SSD for rows of 64 to 256 bytes. The AMD card has to sit on CPU lanes, in a slot that is not split.
+  Running one model across both: [the second report](#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp).
 - **Who it is for:** you own an NVIDIA card and an AMD card and want to know what to expect, or you want the number
   behind a claim.
 
@@ -123,3 +124,90 @@ in layout A. It is not in this repository.
 - Another AMD card, another board, NVIDIA driver 595 or 615, runs longer than a few minutes (the longest series: five
   runs of 1 GiB and five of 192 MiB).
 - A Tesla V100, Pascal or Maxwell card with an AMD card. Nothing in `amdgpu_nv_peer` depends on the NVIDIA card.
+
+<a id="radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp"></a>
+## Radeon RX 470 + RTX 3080 12 GB: one model across both cards (llama.cpp) (works with limits)
+
+**In short:** a model that does not fit the RTX 3080 ran more than twice as fast at generating with the RX 470
+holding the part that otherwise runs on the CPU, and stayed usable after long prompts. That is stock llama.cpp (CUDA
+for the RTX 3080, Vulkan for the RX 470). VRAMShare's tensor parallel added about 15 % generation after 32,000-token
+prompts and read prompts more slowly. A smaller model file on the RTX 3080 alone was the fastest of all. The machine
+has slow RAM (2 x 4 GB DDR4-2667), which sets the size of the gain.
+
+| | |
+|---|---|
+| Cards | RTX 3080 12 GB in the chipset slot (PCIe 3.0 x4); Radeon RX 470 4 GB in the CPU slot (PCIe 3.0 x16): layout B of the first report |
+| Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, **8 GB RAM** (2 x 4 GB DDR4-2667) |
+| Software | as in the first report, NVIDIA 580.178.04 closed with VRAMShare's `nvidia-drm` and `amdgpu_nv_peer`; llama.cpp `aace1f594` (stock, 2026-12-07) built for CUDA, for Vulkan, and for both; llama.cpp-vramshare `c984f7b19` (branch `vk-allreduce-shared-vram`, `GGML_VK_ALLREDUCE_P2P=1`) |
+| Model | Qwen3.8-27B, Unsloth's GGUF files: UD-Q3_K_XL (12.2 GiB), UD-IQ4_XS (13.37 GiB), UD-Q5_K_S (17.48 GiB), UD-IQ3_XXS (10.18 GiB), SHA-256 checked |
+| Who, when | our test rig, 2026-12-07 13:00-18:30 |
+
+**Result.** `llama-bench -p 512 -n 128 -r 3` for short chats; `llama-batched-bench` for long ones (one prompt of the
+given length, then 64 generated tokens, `-ub 512`). Each setup at the most layers and the split that fit without the
+RX 470 overflowing into system RAM; the RX 470's use of system RAM (GTT) was logged in every run, and runs that
+overflowed are left out. RX 470 at its default power setting. Tokens per second, prompt / generation.
+
+UD-IQ4_XS (q8_0 context cache for the long runs):
+
+| Setup | Short | After 4,096 | After 16,384 | After 32,512 |
+|---|---|---|---|---|
+| RTX 3080 alone, CUDA (55 layers short, 50 long; the rest on the CPU) | 438 / 11.2 | 343 / 7.6 | 334 / 5.8 | 319 / 4.4 |
+| + RX 470, CUDA + Vulkan, `-ts 4/1` | 198 / 24.7 | 214 / 23.6 | 198 / 21.3 | 177 / 18.8 |
+| + RX 470, Vulkan only, no `-ts` | 122 / 22.1 | 130 / 21.5 | 120 / 20.0 | 110 / 18.7 |
+| + RX 470, Vulkan only, layer split `1/4` | 142 / 23.5 | 157 / 23.0 | 150 / 21.8 (after 16,128) | does not fit |
+| + RX 470, tensor parallel through system RAM (stock), `10/3` (short: `4/1`) | 180 / 24.8 | 162 / 7.4 | 155 / 7.4 | 146 / 7.4 |
+| + RX 470, **tensor parallel with VRAMShare**, `10/3` (short: `4/1`) | 177 / 24.8 | 152 / 23.5 | 146 / **22.6** | 137 / **21.8** |
+
+UD-Q3_K_XL (f16 context cache), the same comparison: the RTX 3080 alone (60 layers short, 48 long) 646 / 17.3 short
+and 308 / 3.7 after 32,512; CUDA + Vulkan `11/2` 269 / 28.2 and 258 / 18.8; Vulkan only, no `-ts`, 120 / 21.5 and
+111 / 17.8; tensor parallel with VRAMShare `10/3` 155 / 23.9 and 139 / 21.5; stock tensor parallel 162 / 24.3 short and
+145 / 7.3 after 32,512.
+
+UD-IQ3_XXS fits the RTX 3080 entirely: 1,346 / 46.7 short; with q8_0 context cache 16,384 tokens fit at most (1,214 /
+38.0 after 16,128). With the RX 470 added it is slower at short context, 273 / 30.4 (`11/2`) and 204 / 27.7 (`4/1`),
+and it holds 32,768 tokens: 309 / 28.8 after 4,096, 289 / 25.6 after 16,384, 260 / 22.4 after 32,512 (`11/2`).
+
+UD-Q5_K_S does not fit the RTX 3080 and 8 GB of RAM. The RTX 3080 alone (42 and 41 layers) made the machine
+unreachable for about 15 minutes each time until Linux's out-of-memory daemon stopped llama.cpp: llama.cpp copies the
+CPU's layers into its own memory by default ("repack"), and they did not fit. With the RX 470 (CUDA + Vulkan `10/3`,
+56 layers on the cards): 121 / 7.2 short, 132 / 6.7 after 4,096; a 16,384-token prompt overflowed the RX 470.
+
+Perplexity, 24 chunks of 512 tokens of this repository's docs (lower is better): UD-IQ4_XS 6.117-6.122 in every setup
+(the RTX 3080 alone, layer split, CUDA + Vulkan, tensor parallel with VRAMShare), UD-Q3_K_XL 6.103-6.110, UD-IQ3_XXS
+6.336 (each ± 0.18-0.19). The same file gives the same answers in every setup. This short test does not separate
+UD-Q3_K_XL from UD-IQ4_XS; UD-IQ3_XXS comes out 3.6 % worse on the same text. The RX 470 drew 45-90 W on average while
+computing (peaks around 100 W), 9 W idle.
+
+What the numbers say:
+
+- The RX 470 more than doubles short-chat generation for a file that does not fit the RTX 3080, because the layers
+  it takes would otherwise be read from RAM (43 GB/s on paper here) instead of its own memory (211 GB/s). After long
+  prompts the gain is larger also because the RTX 3080 alone gives up more layers to make room for the context.
+- Prompts are read more slowly with the RX 470 in every setup.
+- VRAMShare's tensor parallel: the same as stock at short context, 6 % ahead of the best layer split after 16,384
+  tokens, 16 % after 32,512, 3 times stock tensor parallel (whose sums through system RAM fall to 7.4 tokens per
+  second after any prompt). It reads prompts 23-29 % more slowly than CUDA + Vulkan.
+- Without `-ts`, llama.cpp splits by free memory. With CUDA + Vulkan on this machine the RX 470 got about 40 % of the
+  model, overflowed into system RAM, and generated at about 5 tokens per second. CUDA reported only about 6 GB free on
+  the idle RTX 3080 here; the cause is not known.
+
+**On the way:**
+
+- **NVIDIA's Vulkan driver imports an AMD buffer only when its size is a multiple of 64 KiB**; otherwise
+  `VK_ERROR_OUT_OF_DEVICE_MEMORY`. llama.cpp-vramshare's tensor parallel now rounds its shared buffers up
+  ([troubleshooting](../troubleshooting.md#the-nvidia-card-cannot-import-an-amd-buffer-vk_error_out_of_device_memory)).
+- **Overflow into system RAM** is silent: llama.cpp runs, slowly
+  ([troubleshooting](../troubleshooting.md#llamacpp-with-an-amd-card-generation-crawls-at-about-5-tokens-a-second)).
+- **A split that gives the RX 470 too much** (`3/1` in tensor parallel) overflowed at 32,000 tokens; `10/3` fit.
+- **After a reboot NVIDIA's own `nvidia-drm` is back**, and tensor parallel with VRAMShare ends in a lost device
+  ([troubleshooting](../troubleshooting.md#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission)).
+- **A model larger than the cards and RAM froze the machine** (UD-Q5_K_S, RTX 3080 alone)
+  ([troubleshooting](../troubleshooting.md#the-machine-freezes-while-llamacpp-loads-a-model-larger-than-the-cards-and-ram)).
+
+**Not tested:**
+
+- A machine with faster RAM (DDR5): the gain should be smaller there.
+- Which model file answers better beyond this short test (a longer one, KL divergence against the Q8_0).
+- Another AMD card with more memory; another board; the AMD card behind the chipset for this.
+- Tensor parallel with some layers left on the CPU (its runs here were made without VRAMShare's `nvidia-drm` loaded).
+
