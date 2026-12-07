@@ -5,7 +5,7 @@
 - **In short:** on cards CUDA cannot connect, programs that split one model across the cards ran faster with VRAMShare
   than through system RAM, with identical answers: GPT training 20-26 %, vLLM's prompts about 15 %. llama.cpp's
   prompts ran between 18 % slower and 45 % faster, depending on the cards and the slots they sit in. A single stream
-  of generated text gains little or nothing.
+  of generated text gains little or nothing. An NVIDIA card beside an AMD card: [amd.md](amd.md).
 - **Who it is for:** you own cards like the ones measured and want to know what to expect, or you want to check the
   number behind a claim.
 

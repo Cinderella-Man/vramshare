@@ -1,15 +1,16 @@
-<a id="vramshare-share-video-memory-between-nvidia-gpus-of-different-generations"></a>
-# VRAMShare: NVIDIA cards share VRAM where CUDA P2P is not possible
+<a id="vramshare-share-video-memory-between-nvidia-gpus-of-different-generations"></a><a id="vramshare-nvidia-cards-share-vram-where-cuda-p2p-is-not-possible"></a>
+# VRAMShare: NVIDIA and AMD cards share VRAM where CUDA P2P is not possible
 
-You have two or more NVIDIA cards that CUDA will not connect: cards of different generations, such as a Tesla V100
-beside an RTX 3090, or an RTX 2060 with an RTX 3060. When one model runs across them, everything one card sends the
-other takes a detour through system RAM.
+You have two or more cards that CUDA will not connect: NVIDIA cards of different generations, such as a Tesla V100
+beside an RTX 3090, or an RTX 2060 with an RTX 3060, or an NVIDIA card beside an AMD Radeon card. When one model runs
+across them, everything one card sends the other takes a detour through system RAM.
 
 VRAMShare lets the cards share video memory directly instead. That is faster than NCCL through system RAM, and your
 programs stay as they are: llama.cpp, PyTorch and vLLM.
 
-It was tested and works between cards of five generations in one machine: Maxwell, Pascal, Volta, Turing and Ampere,
-from a GTX 750 Ti to an RTX 3090.
+It was tested and works between NVIDIA cards of five generations in one machine: Maxwell, Pascal, Volta, Turing and
+Ampere, from a GTX 750 Ti to an RTX 3090. It also works across vendors, between an RTX 3080 and a Radeon RX 470: what
+that gives you, from llama.cpp to an AMD card as fast extra memory, is on [docs/amd.md](docs/amd.md).
 
 - **Two RTX 3090s, or other cards of one generation?** CUDA P2P is the simpler route for you:
   [the P2P guide](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus). The command

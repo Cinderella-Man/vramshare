@@ -1,7 +1,8 @@
 # Set up VRAMShare on this machine: instructions for an AI agent
 
-You are an AI agent. The owner of this machine asked you to set it up with VRAMShare, so that their NVIDIA cards share
-video memory directly instead of sending data through system RAM. This file tells you how to do that safely. The
+You are an AI agent. The owner of this machine asked you to set it up with VRAMShare, so that their cards share
+video memory directly instead of sending data through system RAM. This file covers NVIDIA cards; for an AMD Radeon
+card beside an NVIDIA card, follow [docs/amd.md](docs/amd.md), with the same rules as below. This file tells you how to do that safely. The
 commands themselves are in [docs/guide.md](docs/guide.md) and the pages it links: follow them as written. This file
 adds what an agent needs on top: whether VRAMShare is the right project for these cards, where you stop for the owner,
 how root commands run, how you get through the reboots, and what you never do.

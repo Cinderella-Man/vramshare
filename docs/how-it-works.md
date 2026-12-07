@@ -4,6 +4,8 @@
   part of NVIDIA's driver ([`nvidia-drm`](glossary.md#kernel-module-nvidia-drm)) does, why the change is needed, and
   what VRAMShare is not.
 - **Who it is for:** the curious. To set VRAMShare up, follow [the guide](guide.md) instead: it needs none of this.
+  Between an NVIDIA and an AMD card the change sits on the AMD side, a small module for `amdgpu`:
+  [amd.md, how it works](amd.md#how-it-works).
 - **How to use it:** read the first section for the idea, then any section you are curious about. Technical words
   link to the [glossary](glossary.md) where they first appear.
 

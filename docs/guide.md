@@ -3,6 +3,7 @@
 - **What you get:** llama.cpp, PyTorch or vLLM running one model across cards that CUDA will not connect, with the
   data going card to card instead of through [system RAM](glossary.md#the-detour-through-system-ram).
 - **Who it is for:** two or more NVIDIA cards on Ubuntu 26.04, from a GTX 750 Ti (Maxwell) to an RTX 3090 (Ampere).
+  An AMD Radeon card beside an NVIDIA card has its own page: [amd.md](amd.md).
   Step 1 tells you in a minute whether your cards need this page or [CUDA P2P](glossary.md#p2p-peer-to-peer-peer-access)
   instead.
 - **What you need first:** at least one card in a [slot wired to the CPU](glossary.md#cpu-slot-cpu-lanes-chipset-slot)
