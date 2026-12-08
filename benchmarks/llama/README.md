@@ -45,7 +45,7 @@ Two problems turned up on the way, neither caused by memory sharing:
   ([troubleshooting](../../docs/troubleshooting.md#vulkan-the-kernel-log-fills-with-dmaallocmapping_gm107-cant-alloc-va-space)).
   Speeds do not change with the fix.
 - **llama-bench crashes at exit on driver 615** (exit status 139, after printing its results) when the shader cache is
-  cold, in NVIDIA's Vulkan driver; a 30-line change to llama.cpp avoids it
+  cold, in NVIDIA's Vulkan driver; `vulkan-early-exit` from llama.cpp-patches stops it
   ([below](#llama-bench-crashes-at-exit-on-driver-615)).
 
 ## What is compared
@@ -111,7 +111,7 @@ The machine of the recorded runs, our test rig, 2026-11-25:
 | Memory sharing | VRAMShare `nvidia-drm` loaded by hand: the 580 version on 580, the 615 version on 595 and 615 ([dmabuf-drivers.md](../../docs/dmabuf-drivers.md)); before each Qwen run the driver test of [dmabuf-615.md](../../docs/dmabuf-615.md) D3 passed (1 GiB each way byte-exact, both ways 5.61-5.63 GB/s, 10 x 1 GiB soak, no driver line in the kernel log) |
 | Static BAR1 | off for both cards (`RMForceStaticBar1=0`): on 580 for all cards at once (`NVreg_RegistryDwords`), on 615 per card, on 595 per card with `nvidia.ko` rebuilt with 615's version of the per-card lookup ([why](../../docs/results/llama-vulkan.md#llamacpp-on-each-driver)). The `-static-bar1-on` folders are the runs before that, with static BAR1 still on for the RTX 3060 |
 | Machine | Ryzen 9 3900X, 8 GB RAM, Ubuntu 26.04.1, kernel 7.0.0-44, Ubuntu's `nvidia-driver-*-open` packages |
-| llama.cpp | `tools/llama.cpp` at `ab88444` (upstream `0ce7f213` + the shared-memory all-reduce), Vulkan build; the exit fix `4edab03` came after these runs |
+| llama.cpp | `tools/llama.cpp` at `ab88444` (upstream `0ce7f213` + the shared-memory all-reduce), Vulkan build; the first version of the exit fix (`4edab03`) came after these runs |
 | Model | [Qwen3.8-27B UD-Q3_K_XL](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) (12.2 GiB, sha256 `7b20f067...`), split 1:2 (`-ts 1,2`: the 2060 holds a third, the 3060 two thirds) |
 
 The window is each card's [memory window](../../docs/glossary.md#bar1-the-memory-window), the part of its memory the
@@ -152,9 +152,47 @@ speed.
 
 ## llama-bench crashes at exit on driver 615
 
-**You see:** on driver 615, `llama-bench` ends with exit status 139 (a segfault) after it has printed all its results.
-**What to do:** nothing is lost, the printed numbers are complete. The `tools/llama.cpp` of this repository carries a
-change that avoids the crash; for another llama.cpp tree, apply the diff below.
+**You see:** on driver 615, `llama-bench` (or another llama.cpp program on Vulkan) now and then ends with
+`Segmentation fault` (exit status 139) or a glibc message such as `double free or corruption` (exit status 134), after
+it has printed all its results. It happens mostly in the first runs after an update of llama.cpp or the driver.
+**What to do:** nothing is lost, the printed numbers are complete. To stop it, add `vulkan-early-exit` from
+[llama.cpp-patches](https://github.com/Cinderella-Man/llama.cpp-patches) to the patches you apply, and build again:
+
+```bash
+git clone https://github.com/Cinderella-Man/llama.cpp-patches ~/llama.cpp-patches # if not there yet
+~/llama.cpp-patches/apply.sh -C ~/llama.cpp --branch patched vulkan-allreduce-shared-vram vulkan-early-exit
+cmake -S ~/llama.cpp -B ~/llama.cpp/build-vk -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON
+cmake --build ~/llama.cpp/build-vk -j8 --target llama-server llama-bench
+```
+
+Without llama.cpp-patches, the same change is [`ggml-vulkan-release-devices-at-exit.diff`](ggml-vulkan-release-devices-at-exit.diff),
+made for llama.cpp `4e79b8616` (December 2026): `git -C ~/llama.cpp apply ggml-vulkan-release-devices-at-exit.diff`.
+The `tools/llama.cpp` copy pinned in this repository has the change's first version (`4edab03`), which makes the crash
+rarer but does not stop it.
+
+One RTX 3090, driver 615.71.09, `test-backend-ops perf -o MUL_MAT -p "n=2,"` (one minute that compiles about a hundred
+shaders), the same llama.cpp tree with and without the change:
+
+| Runs that crashed at exit | shader cache empty | shader cache full | shader cache off |
+|---|---|---|---|
+| without the change | 9 of 80 | 0 of 50 | 1 of 30 |
+| its first version (`4edab03`) | 2 of 80 | 0 of 50 | 0 of 30 |
+| **the change** | **0 of 30** | 0 of 50 | **0 of 30** |
+
+`llama-bench` with Qwen3.8-27B UD-IQ2_XXS and an empty cache crashed in 2 of 10 runs without the change, 2 of 10 with
+its first version, and 0 of 10 with the change. Upstream llama.cpp without any change crashed the same way, in 2 of 50
+runs with the cache empty. The speed does not change.
+
+**Why it happens.** NVIDIA's 615 driver compiles shaders in threads of its own. It loads the back end of its shader
+compiler at the first compile, and the compiler then registers its own clean-up for when the program exits. Exit
+clean-ups run newest first. So the compiler is dismantled while the driver's compile threads still live, often still
+compiling, and stopping those threads afterwards crashes now and then. Both sides are NVIDIA's closed Vulkan driver.
+The change releases llama.cpp's cards before the compiler goes: releasing a card makes the driver finish and stop its
+compile threads. It registers that step again after every shader it compiles, so the step always comes before the
+compiler's clean-up. In 20 runs of each build, a driver thread was still compiling when the compiler was dismantled in
+16 runs without the change, in 17 with its first version, and in none with the change.
+
+### How it was found (RTX 2060 + RTX 3060, 2026-11-25)
 
 On 615, tensor-parallel `llama-bench` with the full settings (`-p 512,2048 -n 128 -r 3`) ended with exit status 139
 (a segfault) in 5 of 11 runs, always after it had printed all its results. It never happened on 580 or 595, nor with
@@ -181,17 +219,17 @@ Vulkan driver.
 driver change do, and the unfixed `llama-bench` crashed in 3 of 4 runs. With the cache warm from earlier runs it
 did not crash (0 of 3): the driver's compiler is then idle at exit. That is why it showed up in the first runs on 615.
 
-**A workaround in llama.cpp:** [`ggml-vulkan-release-devices-at-exit.diff`](ggml-vulkan-release-devices-at-exit.diff),
-30 lines on `tools/llama.cpp`. ggml-vulkan never destroys its Vulkan devices: each device's buffer type holds a
-reference back to the device, and ggml's globals would be torn down only after NVIDIA's handler anyway
-(`libggml-vulkan` is loaded first, and exit handlers run in reverse order). The change registers an exit handler once
-the first device exists, so after the driver is loaded and before the driver's own handler runs. It waits for each
-device, drops ggml's references back to it, and so destroys the pipelines and the device while the driver is still
-there (`GGML_VK_EXIT_DEBUG=1` prints each device it releases, with 1 reference left). Same test, cold cache: crashed
-in 0 of 4 runs (the two builds alternated), same speed (18.9 tokens/s generating, both).
+**The change's first version**, 30 lines on `tools/llama.cpp`. ggml-vulkan never destroys its Vulkan devices: each
+device's buffer type holds a reference back to the device, and ggml's globals would be torn down only after NVIDIA's
+handler anyway (`libggml-vulkan` is loaded first, and exit handlers run in reverse order). The change registers an
+exit handler once the first device exists, so after the driver is loaded and before the driver's own handler runs. It
+waits for each device, drops ggml's references back to it, and so destroys the pipelines and the device while the
+driver is still there (`GGML_VK_EXIT_DEBUG=1` prints each device it releases, with 1 reference left). Same test, cold
+cache: crashed in 0 of 4 runs (the two builds alternated), same speed (18.9 tokens/s generating, both). Four runs were
+too few: on the RTX 3090 above it still crashed in 2 of 80 runs, because it registers its step when the first card is
+set up, before the compiler registers its own clean-up.
 
 It is in the llama.cpp copy as
 [`4edab03`](https://github.com/Cinderella-Man/llama.cpp-vramshare/commit/4edab03eff0937fc5d3923b8b63ec52d0baa1d24),
 the second commit on `vk-allreduce-shared-vram`, and the `tools/llama.cpp` pin includes it, so
-`git submodule update --init --depth 1 tools/llama.cpp` brings it. The diff here is the same change, for another
-llama.cpp tree.
+`git submodule update --init --depth 1 tools/llama.cpp` brings it.

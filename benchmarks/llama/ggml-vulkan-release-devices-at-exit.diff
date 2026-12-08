@@ -1,23 +1,57 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index c5cf921c1..96a275c3e 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -4573,6 +4573,30 @@
+@@ -620,6 +620,16 @@ static void ggml_vk_init_iq_grids(vk_device & device) {
+     ggml_vk_buffer_write(device->iq_grid_buf, 0, grids.get(), sizeof(vk_iq_grids));
+ }
+ 
++static void ggml_vk_release_devices_at_exit();
++
++// Exit handlers run in reverse order of registration. NVIDIA's 615 driver registers about 1,600 exit-time destructors
++// for its shader compiler (libnvidia-rtcore, libnvidia-gpucomp) only at the first pipeline compile, and a few more at
++// later compiles, from its compile worker thread. The release is registered again after every compile, so that it
++// runs before all of them, while the compiler still works (vkDestroyDevice waits for the worker); it runs once.
++static void ggml_vk_register_exit_release() {
++    std::atexit(ggml_vk_release_devices_at_exit);
++}
++
+ static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipeline, size_t spv_size, const void* spv_data, const std::string entrypoint,
+                                          uint32_t parameter_count, std::array<uint32_t, 3> wg_denoms, std::vector<uint32_t> specialization_constants,
+                                          bool disable_robustness, bool require_full_subgroups, uint32_t required_subgroup_size) {
+@@ -825,6 +835,7 @@ static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipelin
+         std::cerr << "ggml_vulkan: compute pipeline creation failed for " << pipeline->name << ": " << e.what() << std::endl;
+         throw;
+     }
++    ggml_vk_register_exit_release();
+ 
+     if (vk_instance.debug_utils_support) {
+         vk::DebugUtilsObjectNameInfoEXT duoni;
+@@ -4896,6 +4907,37 @@ static bool ggml_vk_has_rebar(const vk::PhysicalDevice & physical_device) {
  
  static void ggml_vk_device_start_keepalive(vk_device& device);
  
-+// Runs before the driver's own exit handler (see the registration in ggml_vk_get_device).
++// Registered when the first device is built and again after every pipeline compile (ggml_vk_register_exit_release),
++// so that it runs before the driver's own exit handlers; only the first call does anything.
 +static void ggml_vk_release_devices_at_exit() {
++    static std::atomic<bool> released{false};
++    if (released.exchange(true)) {
++        return;
++    }
 +    for (auto & dev : vk_instance.devices) {
 +        if (dev) {
 +            try {
 +                dev->device.waitIdle();
 +            } catch (...) {
 +            }
-+            // The device's own buffer type and staging buffer hold references back to it, so it would never be
-+            // destroyed; drop them, so that the reset below runs ~vk_device_struct (pipelines, then the device).
++            // The device's own buffer type and its staging and IQ grid buffers hold references back to it, so it
++            // would never be destroyed; drop them, so that the reset below runs ~vk_device_struct (pipelines, then
++            // the device).
 +            if (dev->buffer_type.context) {
 +                ((ggml_backend_vk_buffer_type_context *) dev->buffer_type.context)->device.reset();
 +            }
 +            dev->sync_staging.reset();
++            dev->iq_grid_buf.reset();
 +        }
 +    }
 +    for (auto & dev : vk_instance.devices) {
@@ -31,15 +65,14 @@
  vk_device ggml_vk_get_device(size_t idx) {
      VK_LOG_DEBUG("ggml_vk_get_device(" << idx << ")");
  
-@@ -5627,6 +5651,12 @@
+@@ -5966,6 +6008,11 @@ vk_device ggml_vk_get_device(size_t idx) {
          // publish the device only when it is fully built
          vk_instance.devices[idx] = device;
  
-+        // Exit handlers run in reverse order of registration. This one is registered after the Vulkan driver is
-+        // loaded, so it runs before the driver's own handler, which unloads the driver's libraries (NVIDIA 615: its
-+        // shader-compile worker could still be running then and crashed the process at exit).
++        // After the driver is loaded, so that the release runs before the driver's own exit handler (and again after
++        // every pipeline compile, see ggml_vk_register_exit_release).
 +        static std::once_flag exit_once;
-+        std::call_once(exit_once, [] { std::atexit(ggml_vk_release_devices_at_exit); });
++        std::call_once(exit_once, [] { ggml_vk_register_exit_release(); });
 +
          return device;
      }

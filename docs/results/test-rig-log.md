@@ -26,8 +26,8 @@ memory, against 13.5 with layer split. Three problems came up on the way, none c
   every card ([step 4](#4-where-the-driver-lines-come-from));
 - on driver 595 the per-card form of that option never reached one card
   ([step 5](#5-driver-595-vramshare-qwen-and-a-per-card-option-that-misses-one-card));
-- on driver 615 `llama-bench` crashed at exit, inside NVIDIA's Vulkan driver; a change to llama.cpp avoids it
-  ([step 6](#6-driver-615-vramshare-qwen-and-a-crash-at-exit)).
+- on driver 615 `llama-bench` crashed at exit, inside NVIDIA's Vulkan driver; a change to llama.cpp made it rarer,
+  and a later version of the change stops it ([step 6](#6-driver-615-vramshare-qwen-and-a-crash-at-exit)).
 
 The machine, our test rig:
 
@@ -161,6 +161,11 @@ references and destroys the devices in an exit handler that runs before NVIDIA's
 a cold cache. It is commit
 [`4edab03`](https://github.com/Cinderella-Man/llama.cpp-vramshare/commit/4edab03eff0937fc5d3923b8b63ec52d0baa1d24)
 on the llama.cpp fork, pinned as `tools/llama.cpp`.
+
+**Later, 2026-12-08:** on an RTX 3090, v2 still crashed at exit in 2 of 80 runs with an empty cache (9 of 80 without
+it). The driver registers its compiler's own exit clean-up at the first shader compile, after v2's exit handler, so the
+compiler went first. `vulkan-early-exit` in llama.cpp-patches registers the handler again after every compile: 0 of 30
+([benchmarks/llama](../../benchmarks/llama/README.md#llama-bench-crashes-at-exit-on-driver-615)).
 
 615 without any key also stops the RTX 3060 at 4 GiB (25 driver lines per failed block instead of 73): 615 relaxes the
 static BAR1 rule, and Vulkan's memory still does not qualify.
