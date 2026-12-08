@@ -234,8 +234,8 @@ applied to the newest llama.cpp. It is experimental and was measured on this mac
    git clone https://github.com/Cinderella-Man/llama.cpp-patches ~/llama.cpp-patches
    ~/llama.cpp-patches/apply.sh -C ~/llama.cpp --branch patched sched-offload-peer
    ```
-   Expected: `Applied 2 patch(es) on ...` (the offload and `llama-outputs-cap`, which it needs). If it says a patch does not apply, it prints the llama.cpp commit the
-   patches were last tested on and how to use them there.
+   Expected: `Applied 2 patch(es) on ...` (the offload and `llama-outputs-cap`, which it needs). If it says a patch
+   does not apply, it prints the llama.cpp commit the patches were last tested on and how to use them there.
 2. **Build with CUDA and Vulkan** with step 1's `cmake` lines above, in `~/llama.cpp`.
 3. **Run with the offload on and big prompt batches.**
    ```bash
@@ -243,13 +243,15 @@ applied to the newest llama.cpp. It is experimental and was measured on this mac
    GGML_SCHED_OFFLOAD_PEER=1 ~/llama.cpp/build/bin/llama-server -m model.gguf -ngl 99 -sm layer \
      -dev CUDA0,Vulkan0 -ts 4,1 -b 2048 -ub 2048 -c 32768 -ctk q8_0 -ctv q8_0 -np 1
    ```
-   `-b 2048 -ub 2048` matters: the NVIDIA card copies the AMD card's layers once per batch of prompt tokens, so big
-   batches pay. Keep `-ngl 99` and `-ts 4,1`: without them llama.cpp's automatic fit keeps a margin on each card and
-   puts part of the model on the CPU (answers at 10 tokens per second instead of 24). Without the patch, keep the
-   default batches instead: at 2,048 tokens the AMD card's working memory no
-   longer fits its 4 GB, part of it moves to system RAM, and generation drops (24 to 21 tokens per second here). `-np 1` serves one chat at a time; llama-server's default of several at once needs more working memory
-   than a 12 GB card has left here, and it then stops at start with `cudaMalloc failed: out of memory`. Check the AMD
-   card for overflow as in step 4 above.
+   - `-b 2048 -ub 2048` matters: the NVIDIA card copies the AMD card's layers once per batch of prompt tokens, so big
+     batches pay.
+   - Keep `-ngl 99` and `-ts 4,1`: without them llama.cpp's automatic fit keeps a margin on each card and puts part
+     of the model on the CPU (answers at 10 tokens per second instead of 24).
+   - `-np 1` serves one chat at a time; llama-server's default of several at once needs more working memory than a
+     12 GB card has left here, and it then stops at start with `cudaMalloc failed: out of memory`.
+   - Without the patch, keep the default batches instead: at 2,048 tokens the AMD card's working memory no longer
+     fits its 4 GB, part of it moves to system RAM, and generation drops (24 to 21 tokens per second here).
+   - Check the AMD card for overflow as in step 4 above.
 
    Expected: the server starts and answers. On the test machine a 3,400-token prompt was read at about 670 tokens per
    second (a full 2,048-token batch and a smaller one, which still pays the whole copy) and the answer came at about 24.
