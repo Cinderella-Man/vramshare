@@ -283,8 +283,12 @@ git clone https://github.com/Cinderella-Man/llama.cpp-patches ~/llama.cpp-patche
 cmake -S ~/llama.cpp -B ~/llama.cpp/build-vk -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON
 cmake --build ~/llama.cpp/build-vk -j8 --target llama-server llama-bench
 GGML_VK_ALLREDUCE_P2P=1 ~/llama.cpp/build-vk/bin/llama-server -m model.gguf -ngl 99 -sm tensor \
-  -dev Vulkan1,Vulkan0 -ts 10,3 -c 32768 -ctk q8_0 -ctv q8_0
+  -dev Vulkan1,Vulkan0 -ts 10,3 -c 32768 -ctk q8_0 -ctv q8_0 -np 1
 ```
+
+`-np 1` serves one chat at a time. With llama-server's default of several, the same line started but ran at half
+speed on the test machine (a 2,400-token prompt at 20 tokens per second, answers at 11, against 110 and 20 with
+`-np 1`): the extra working memory did not fit the AMD card.
 
 `-dev` names the NVIDIA card first: on the test machine the RX 470 was `Vulkan0` and the RTX 3080 `Vulkan1`
 (`--list-devices` shows yours). `-ts 10,3` was the split that fit a 32,000-token context on 12 GB beside 4 GB; `4,1`
