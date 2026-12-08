@@ -266,6 +266,10 @@ applied to the newest llama.cpp. It is experimental and was measured on this mac
    of context this line started but stopped at the first long prompt with `CUDA error: out of memory`; with 32,000
    the NVIDIA card has no room for 4,096-token batches at all.
 
+   A shorter context also leaves the NVIDIA card room for more layers, which speeds up prompts and answers alike: with
+   the first line (2,048-token batches), `-c 16384 -ts 54,11` read the prompt at about 740 and answered at 25, and
+   `-c 12288 -ts 55,10` at about 780 and 26. One layer more on the NVIDIA card stopped at the first long prompt.
+
 What it gave on the test machine (tokens per second, reading the prompt / generating; Qwen3.8-27B UD-IQ4_XS):
 
 | | Short chat | After a 30,700-token chat |
