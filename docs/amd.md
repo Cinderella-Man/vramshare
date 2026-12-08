@@ -156,7 +156,7 @@ Tokens per second, reading the prompt / generating:
 | NVIDIA card alone, a smaller file that fits | IQ3_XXS, 10.9 GB | 1,350 / 47 | 16,000 fit at most: 1,210 / 38 |
 | Both cards, the smaller file (CUDA + Vulkan) | IQ3_XXS | 270 / 30 | 260 / 22 |
 | **Both cards, stock llama.cpp** (CUDA + Vulkan, split by hand) | IQ4_XS | **200 / 25** | **180 / 19** |
-| **Both cards, llama.cpp with the offload patch** ([below](#both-cards-with-the-offload-patch)) | IQ4_XS | **860 / 25** (1,090 with bigger batches) | **650 / 19** (after 30,700) |
+| **Both cards, llama.cpp with the offload patch** ([below](#both-cards-with-the-offload-patch)) | IQ4_XS | **860 / 25** (1,090 with bigger batches) | **660 / 20** (after 30,700) |
 | Both cards, VRAMShare's tensor parallel | IQ4_XS | 180 / 25 | **140 / 22** |
 | Both cards, stock tensor parallel | IQ4_XS | 180 / 25 | 150 / 7 |
 | Both cards, a bigger file | Q5_K_S, 18.8 GB | 120 / 7 | does not fit: prompts past about 4,000 tokens fill the AMD card |
@@ -248,15 +248,16 @@ applied to the newest llama.cpp. It is experimental and was measured on this mac
    than a 12 GB card has left here, and it then stops at start with `cudaMalloc failed: out of memory`. Check the AMD
    card for overflow as in step 4 above.
 
-   Expected: the server starts and answers. On the test machine a 3,300-token prompt was read at about 710 tokens per
-   second (a full 2,048-token batch and a smaller one, which still pays the whole copy) and the answer came at about 22.
+   Expected: the server starts and answers. On the test machine a 3,400-token prompt was read at about 670 tokens per
+   second (a full 2,048-token batch and a smaller one, which still pays the whole copy) and the answer came at about 24.
+   Short messages and the answers run as fast as without the patch: prompts under 256 tokens stay on the AMD card.
 
    With a 16,000-token context there is room for 4,096-token batches, which read prompts faster:
    ```bash
    GGML_SCHED_OFFLOAD_PEER=1 ~/llama.cpp/build/bin/llama-server -m model.gguf -ngl 99 -sm layer \
      -dev CUDA0,Vulkan0 -ts 4,1 -b 4096 -ub 4096 -c 16384 -ctk q8_0 -ctv q8_0 -np 1
    ```
-   On the test machine the same prompt was read at about 940 tokens per second, the answer at 22. With a 32,000-token
+   On the test machine the same prompt was read at about 870 tokens per second, the answer at 24. With a 32,000-token
    context the NVIDIA card has no room for 4,096-token batches.
 
 What it gave on the test machine (tokens per second, reading the prompt / generating; Qwen3.8-27B UD-IQ4_XS):
@@ -267,7 +268,7 @@ What it gave on the test machine (tokens per second, reading the prompt / genera
 | NVIDIA card alone, set up for prompts (44 layers, `-ub 2048`) | 630 / 7 | 330 / not measured cleanly (40 layers) |
 | NVIDIA card alone, set up for prompts as llama-server can run it (48 layers, `-ub 4096`) | 880 / 8 | not measured |
 | Both cards, stock llama.cpp | 200 / 25 | 110 / 18 |
-| **Both cards, with the patch** | **860 / 25** | **650 / 19** |
+| **Both cards, with the patch** | **860 / 25** | **660 / 20** |
 | **Both cards, with the patch, `-ub 4096`** | **1,090 / 25** | does not fit next to a 30,700-token chat |
 
 `llama-bench`, which these rows come from, sets aside room for one result per prompt token that `llama-server` never

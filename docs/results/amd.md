@@ -245,12 +245,13 @@ the RTX 3080 alone set up for prompts (at best 880 tokens per second, generating
 | The patch's first version (01:00), as above: pinned / through VRAMShare / overlapped | 716-725 / 713-718 / 727-739 | 24.2-24.6 |
 | The first version, both on Vulkan (`-dev Vulkan1,Vulkan0`) | 613 | |
 
-`llama-server` (`-np 1`, q8_0 context cache, a 3,301-token prompt): with the patch at `-c 32768 -ub 2048` 704-719 / 21.4-22.1
-(first version 607-620); at `-c 16384 -b 4096 -ub 4096` 930-953 / 21.7-22.1; the RTX 3080 alone with those settings (46
-layers) 625-719 / 6.3-6.5.
+`llama-server` (`-np 1`, q8_0 context cache, chat requests): with the patch at `-c 32768 -ub 2048` a 3,366-token prompt at
+672 t/s and answers at 23.7, 80-token messages at 86-100 t/s and answers at 24.1-24.2, all as fast as stock llama.cpp
+except the long prompt (stock 205); at `-c 16384 -b 4096 -ub 4096` the long prompt at 873. The RTX 3080 alone with
+those settings (46 layers): 625-719 / 6.3-6.5 (a 3,301-token prompt).
 
 After a 30,720-token chat (q8_0 context cache, flash attention), a 2,048-token prompt: stock 106 / 17.7, with the patch
-654 / 18.8 (first version 572 / 19.1), the RTX 3080 alone set up for prompts (40 layers) 330. Perplexity in 2,048-token
+661 / 20.1 (first version 572 / 19.1), the RTX 3080 alone set up for prompts (40 layers) 330. Perplexity in 2,048-token
 chunks: 4.2713 without the patch, 4.2714 with it (79 chunks, ± 0.032), the current version identical to the first over
 20 chunks; 40 chunks of 512 tokens: 5.7705 with the pinned copy and with the overlap.
 
@@ -274,8 +275,14 @@ chunks: 4.2713 without the patch, 4.2714 with it (79 chunks, ± 0.032), the curr
   gives `llama-bench` the same: the RX 470's buffer went from 2,036 MiB to 96 MiB, and the RTX 3080 alone fit 48
   layers at 4,096-token batches (625 → 882), as `llama-server` can. With a 32K context the RTX 3080 had no room for
   4,096-token batches either way.
+- In `llama-server` the patch first cost generation ~7 % (22.2 against stock's 24.1) and read short messages three
+  times slower (80 tokens at ~30 t/s against ~90): a rule meant for prompt batches also reshuffled every generated
+  token, and every batch of 32+ tokens paid the whole copy, including short ones whose quantized cache rotation looked
+  like a large batch. Since the fix both match stock; batches under 256 tokens stay on the RX 470 (break-even here).
+- A 30-minute `llama-server` run with the patch (270 requests of 300-6,000 tokens, temperature 0): every answer the
+  same as in the first round, no errors, no Xid, memory steady.
 - Spreading the RX 470's layers out (every fifth layer by `-ot`) gave faster prompts (845) but halved generation; with
   those layers' caches on the RX 470 too, prompts fell to 640 and generation to 20. The default split stayed best.
 
 **Not tested:** another pair; a faster link for the RTX 3080 (both cards behind a PCIe switch, where the copy through
-VRAMShare and the overlap should pay); a long `llama-server` session; other models.
+VRAMShare and the overlap should pay); other model families (UD-Q3_K_XL of the same model: prompts 199 → 860).
