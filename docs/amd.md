@@ -275,7 +275,9 @@ What it gave on the test machine (tokens per second, reading the prompt / genera
 
 `llama-bench`, which these rows come from, sets aside room for one result per prompt token that `llama-server` never
 needs (2 GB at 2,048-token batches here). The rows with more layers or 4,096-token batches were measured with that
-room capped (`LLAMA_N_OUTPUTS_MAX=64`, patch `llama-outputs-cap`), so they show what `llama-server` can run.
+room capped (`LLAMA_N_OUTPUTS_MAX=64`, patch `llama-outputs-cap`), so they show what `llama-server` can run. llama.cpp
+from 2026-12-08 on fits the NVIDIA card's 48-52 layers in `llama-bench` without the cap; the AMD card still needs it at
+4,096-token batches.
 
 The same file gave the same answers with and without the patch (perplexity 4.2714 against 4.2713 in 2,048-token
 chunks).
