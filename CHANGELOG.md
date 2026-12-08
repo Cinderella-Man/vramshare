@@ -7,6 +7,13 @@
 
 ## 2026-12-08
 
+- **NCCL fork v2.32.7-vramshare.5** (`ddf53fb`, branch `2.32.7-vramshare`): programs no longer leave 70 MB files in
+  `/dev/shm` at each start, whether one process drives every card (Strata) or each card has its own (vLLM); they piled
+  up until RAM and swap ran out ([troubleshooting](docs/troubleshooting.md#nccl-ram-shrinks-after-many-restarts-devshm-holds-nccl--files)).
+  Nothing is left however the program ends. Speed as with `.4`. New:
+  `NCCL_VRAMSHARE_TIME_HOST=1` prints, for each pair of cards, how fast it is through VRAMShare and through system RAM;
+  `=2` also sends a pair through system RAM where that measured at least twice as fast
+  ([reference](docs/nccl-reference.md)).
 - **Faster prompts with an old AMD card** ([docs/amd.md](docs/amd.md#both-cards-with-the-offload-patch)): a patch for
   llama.cpp, `sched-offload-peer` from [llama.cpp-patches](https://github.com/Cinderella-Man/llama.cpp-patches), lets
   the NVIDIA card do the prompt work for the AMD card's layers. RTX 3080 + Radeon RX 470, Qwen3.8-27B: prompts 200 →

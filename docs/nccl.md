@@ -77,8 +77,8 @@ so one download serves llama.cpp, PyTorch and vLLM. Which one:
 - Both run on x86_64 Linux with glibc 2.35 or newer: Ubuntu 22.04 and newer, Debian 12 and newer.
 
 ```bash
-R=https://github.com/Cinderella-Man/nccl-vramshare/releases/download/v2.32.7-vramshare.4
-A=nccl-vramshare-2.32.7-8189a36-cuda12.9-x86_64       # or nccl-vramshare-2.32.7-8189a36-cuda13.5-x86_64
+R=https://github.com/Cinderella-Man/nccl-vramshare/releases/download/v2.32.7-vramshare.5
+A=nccl-vramshare-2.32.7-ddf53fb-cuda12.9-x86_64       # or nccl-vramshare-2.32.7-ddf53fb-cuda13.5-x86_64
 wget $R/$A.tar.xz $R/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 tar xf $A.tar.xz
@@ -91,8 +91,8 @@ What each archive holds:
 
 | Archive | GPU code for | Driver |
 |---|---|---|
-| `nccl-vramshare-2.32.7-8189a36-cuda12.9-x86_64.tar.xz` | Maxwell to Ada: GTX 750 Ti and GTX 9xx (sm_50), Pascal (sm_60 and sm_61), Tesla V100 (sm_70), Turing (sm_75), Ampere (sm_80 and sm_86), Ada (sm_89). Newer cards (Hopper, Blackwell) run its PTX, portable code that is compiled the first time a program starts: 5.6 minutes on an RTX 5070 Laptop, then 1 s from CUDA's cache | one that runs CUDA 12 |
-| `nccl-vramshare-2.32.7-8189a36-cuda13.5-x86_64.tar.xz` | Turing to Blackwell: sm_75, sm_80, sm_86, sm_89, sm_90 (Hopper), sm_100 and sm_120 (Blackwell: RTX 50xx) | 580 or newer |
+| `nccl-vramshare-2.32.7-ddf53fb-cuda12.9-x86_64.tar.xz` | Maxwell to Ada: GTX 750 Ti and GTX 9xx (sm_50), Pascal (sm_60 and sm_61), Tesla V100 (sm_70), Turing (sm_75), Ampere (sm_80 and sm_86), Ada (sm_89). Newer cards (Hopper, Blackwell) run its PTX, portable code that is compiled the first time a program starts: 5.6 minutes on an RTX 5070 Laptop, then 1 s from CUDA's cache | one that runs CUDA 12 |
+| `nccl-vramshare-2.32.7-ddf53fb-cuda13.5-x86_64.tar.xz` | Turing to Blackwell: sm_75, sm_80, sm_86, sm_89, sm_90 (Hopper), sm_100 and sm_120 (Blackwell: RTX 50xx) | 580 or newer |
 
 The archive's README lists the cards and drivers again. Its BUILDINFO says how it was built: in NVIDIA's CUDA image on
 Ubuntu 22.04, by [tools/nccl-release/build.sh](../tools/nccl-release/build.sh), which rebuilds it.

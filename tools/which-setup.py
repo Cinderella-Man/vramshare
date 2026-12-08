@@ -432,7 +432,7 @@ def ver(v):
 
 def nccl_tip_lines(gpus, intel):
     """The NCCL lines for a set CUDA pairs over P2P: with RTX 30 cards only (compute capability 8.6), VRAMShare's NCCL
-    fork first (release v2.32.7-vramshare.4: reads where every card is on an AMD CPU's lanes, all-reduce kernels of its
+    fork first (release v2.32.7-vramshare.5: reads where every card is on an AMD CPU's lanes, all-reduce kernels of its
     own); then the read setting for stock NCCL, said to be measured on RTX 3090s on an AMD board only."""
     lines = []
     if len(gpus) < 2:
@@ -440,7 +440,7 @@ def nccl_tip_lines(gpus, intel):
     rtx30 = all(getattr(g, 'cc', None) == (8, 6) for g in gpus)
     if rtx30:
         lines.append('  with RTX 30 cards only, better than stock NCCL: VRAMShare\'s NCCL fork, release '
-                     'v2.32.7-vramshare.4, a drop-in libnccl.so.2 that is faster over P2P with nothing to set. '
+                     'v2.32.7-vramshare.5, a drop-in libnccl.so.2 that is faster over P2P with nothing to set. '
                      + ('It reads instead of writing where every card is on an AMD CPU\'s lanes (NCCL_P2P_READ_ENABLE=1 '
                         'by itself) and adds' if not intel else 'It adds')
                      + ' small and mid-sized all-reduces with kernels of its own (two RTX 3090s: 38-46 % faster up to '

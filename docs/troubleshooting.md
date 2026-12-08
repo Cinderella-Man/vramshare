@@ -21,6 +21,7 @@
 | `nvidia-drm is already loaded (from the initramfs?)` | [Boot install](#boot-install-after-a-reboot-peer_vidmem_dmabuf-is-missing) |
 | The NCCL fork goes through system RAM only when run as a service or in a container: not faster, and no message | [NCCL in a service](#nccl-every-pair-goes-through-system-ram-only-in-a-service) |
 | vLLM or PyTorch is fast in one start and slower in the next, with nothing changed; small NCCL calls two to three times slower than in another run | [NCCL slower in some starts](#nccl-slower-in-some-starts-than-in-others-the-cards-were-idle-when-it-started) |
+| Free memory shrinks after each start of an NCCL program; `/dev/shm` holds many `nccl-` files of about 70 MB | [NCCL: RAM shrinks after many restarts](#nccl-ram-shrinks-after-many-restarts-devshm-holds-nccl--files) |
 | Three cards: llama.cpp's prompts slower with VRAMShare than with CUDA P2P (about 8 %), generation as fast | [Three cards: prompts behind CUDA P2P](#three-cards-prompts-behind-cuda-p2p-the-lanes-cut) |
 | An AMD card is missing from `lspci` in a split CPU slot, or the kernel log shows `broken device, retraining non-functional downstream link` or `ring gfx test failed (-110)` | [An AMD card does not come up in a split CPU slot](#an-amd-card-does-not-come-up-in-a-split-cpu-slot) |
 | An NVIDIA card reads or writes an AMD card's memory at system-RAM speed, and the AMD card got slow on that buffer; `amdgpu_gem_info` says `GTT` | [The NVIDIA card's copies into an AMD card's memory run at system-RAM speed](#the-nvidia-cards-copies-into-an-amd-cards-memory-run-at-system-ram-speed) |
@@ -534,6 +535,35 @@ only for devices NVML does not know.
 
 **How it was found:** on three RTX 3090s, 2026-12-01, while comparing NCCL builds: the same build was slow in one
 start and fast in the next ([results](results/nccl.md#every-route-release-2)).
+
+## NCCL: RAM shrinks after many restarts, `/dev/shm` holds `nccl-*` files
+
+**You see:** free memory shrinks each time a program that uses the NCCL fork starts and ends, and swap fills up over
+days. `ls -la /dev/shm` lists `nccl-` files of about 70 MB (`73138860` bytes) while no NCCL program runs.
+
+**What it means:** each start left NCCL's work files behind. NCCL keeps one 70 MB shared file for each card's helper
+thread and deletes it when the program closes NCCL. A program that ends without closing NCCL (Strata does, and so does
+any program that is killed) left them in `/dev/shm`, which lives in RAM.
+
+**What to do:** use the fork's release `v2.32.7-vramshare.5` or newer ([nccl.md, step 1](nccl.md#1-get-the-nccl-fork-download-it-or-build-it)):
+it deletes them itself. To get the memory back now, with no NCCL program running:
+
+```bash
+rm /dev/shm/nccl-*
+```
+
+Expected: `ls /dev/shm | grep -c nccl-` prints `0`, and `free -g` shows the memory back. A reboot does the same.
+
+**Cause:** NVIDIA's NCCL 2.32.7 makes such a file for each route that has a helper thread doing the copies: VRAMShare's,
+and CUDA P2P with copy engines (`NCCL_P2P_USE_CUDA_MEMCPY=1`). Plain CUDA P2P and NCCL's own route through system RAM
+make none. NCCL deletes the file's name only when every card's rank has attached to it, and a rank attaches only to the
+threads that serve its own connections: with three cards, each file got one of three. Release `.5` deletes the name
+right after making the file; ranks in other processes get the file through NCCL's own Unix socket instead of its name.
+So nothing is left however a program ends, also when vLLM stops its worker processes. Reported to NVIDIA as
+[NVIDIA/nccl#2687](https://github.com/NVIDIA/nccl/issues/2687).
+
+**How it was found:** on three RTX 3090s, 2026-12-08: a model server restarted many times a day had left 413 files in
+three days, 29 GB of RAM, with swap full. A Strata start left 6 files with release `.4` and none with `.5`; a vLLM start on VRAMShare's route left 2 with `.4`.
 
 ## Three cards: prompts behind CUDA P2P (the lanes' cut)
 
