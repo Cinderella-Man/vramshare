@@ -247,7 +247,8 @@ the RTX 3080 alone set up for prompts (at best 880 tokens per second, generating
 
 `llama-server` (`-np 1`, q8_0 context cache, chat requests): with the patch at `-c 32768 -ub 2048` a 3,366-token prompt at
 672 t/s and answers at 23.7, 80-token messages at 86-100 t/s and answers at 24.1-24.2, all as fast as stock llama.cpp
-except the long prompt (stock 205); at `-c 16384 -b 4096 -ub 4096` the long prompt at 873. The RTX 3080 alone with
+except the long prompt (stock 205); at `-c 12288 -b 4096 -ub 4096` the long prompt at 909 (at `-c 16384` a fresh build
+ran out of CUDA's scratch memory on the first long prompt; our development build did not, 873). The RTX 3080 alone with
 those settings (46 layers): 625-719 / 6.3-6.5 (a 3,301-token prompt).
 
 After a 30,720-token chat (q8_0 context cache, flash attention), a 2,048-token prompt: stock 106 / 17.7, with the patch

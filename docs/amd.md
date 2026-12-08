@@ -244,7 +244,8 @@ applied to the newest llama.cpp. It is experimental and was measured on this mac
      -dev CUDA0,Vulkan0 -ts 4,1 -b 2048 -ub 2048 -c 32768 -ctk q8_0 -ctv q8_0 -np 1
    ```
    `-b 2048 -ub 2048` matters: the NVIDIA card copies the AMD card's layers once per batch of prompt tokens, so big
-   batches pay. `-np 1` serves one chat at a time; llama-server's default of several at once needs more working memory
+   batches pay. Without the patch, keep the default batches instead: at 2,048 tokens the AMD card's working memory no
+   longer fits its 4 GB, part of it moves to system RAM, and generation drops (24 to 21 tokens per second here). `-np 1` serves one chat at a time; llama-server's default of several at once needs more working memory
    than a 12 GB card has left here, and it then stops at start with `cudaMalloc failed: out of memory`. Check the AMD
    card for overflow as in step 4 above.
 
@@ -252,13 +253,14 @@ applied to the newest llama.cpp. It is experimental and was measured on this mac
    second (a full 2,048-token batch and a smaller one, which still pays the whole copy) and the answer came at about 24.
    Short messages and the answers run as fast as without the patch: prompts under 256 tokens stay on the AMD card.
 
-   With a 16,000-token context there is room for 4,096-token batches, which read prompts faster:
+   With a 12,000-token context there is room for 4,096-token batches, which read prompts faster:
    ```bash
    GGML_SCHED_OFFLOAD_PEER=1 ~/llama.cpp/build/bin/llama-server -m model.gguf -ngl 99 -sm layer \
-     -dev CUDA0,Vulkan0 -ts 4,1 -b 4096 -ub 4096 -c 16384 -ctk q8_0 -ctv q8_0 -np 1
+     -dev CUDA0,Vulkan0 -ts 4,1 -b 4096 -ub 4096 -c 12288 -ctk q8_0 -ctv q8_0 -np 1
    ```
-   On the test machine the same prompt was read at about 870 tokens per second, the answer at 24. With a 32,000-token
-   context the NVIDIA card has no room for 4,096-token batches.
+   On the test machine the same prompt was read at about 910 tokens per second, the answer at 24. With 16,000 tokens
+   of context this line started but stopped at the first long prompt with `CUDA error: out of memory`; with 32,000
+   the NVIDIA card has no room for 4,096-token batches at all.
 
 What it gave on the test machine (tokens per second, reading the prompt / generating; Qwen3.8-27B UD-IQ4_XS):
 
