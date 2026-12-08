@@ -253,11 +253,11 @@ applied to the newest llama.cpp. It is experimental and was measured on this mac
 
    With a 16,000-token context there is room for 4,096-token batches, which read prompts faster:
    ```bash
-   LLAMA_N_OUTPUTS_MAX=64 GGML_SCHED_OFFLOAD_PEER=1 ~/llama.cpp/build/bin/llama-server -m model.gguf -ngl 99 -sm layer \
+   GGML_SCHED_OFFLOAD_PEER=1 ~/llama.cpp/build/bin/llama-server -m model.gguf -ngl 99 -sm layer \
      -dev CUDA0,Vulkan0 -ts 4,1 -b 4096 -ub 4096 -c 16384 -ctk q8_0 -ctv q8_0 -np 1
    ```
-   `LLAMA_N_OUTPUTS_MAX=64` makes the room: llama.cpp otherwise sets aside 4 GB on the AMD card for results it never
-   uses in a chat. On the test machine the same prompt was read at about 940 tokens per second, the answer at 22.
+   On the test machine the same prompt was read at about 940 tokens per second, the answer at 22. With a 32,000-token
+   context the NVIDIA card has no room for 4,096-token batches.
 
 What it gave on the test machine (tokens per second, reading the prompt / generating; Qwen3.8-27B UD-IQ4_XS):
 
@@ -265,10 +265,14 @@ What it gave on the test machine (tokens per second, reading the prompt / genera
 |---|---|---|
 | NVIDIA card alone, set up for generation (55 layers) | 440 / 11 | 320 / 4 (50 layers, after 32,500) |
 | NVIDIA card alone, set up for prompts (44 layers, `-ub 2048`) | 630 / 7 | 330 / not measured cleanly (40 layers) |
-| NVIDIA card alone, set up for prompts with `LLAMA_N_OUTPUTS_MAX=64` (48 layers, `-ub 4096`) | 880 / 8 | not measured |
+| NVIDIA card alone, set up for prompts as llama-server can run it (48 layers, `-ub 4096`) | 880 / 8 | not measured |
 | Both cards, stock llama.cpp | 200 / 25 | 110 / 18 |
 | **Both cards, with the patch** | **860 / 25** | **650 / 19** |
-| **Both cards, with the patch, `LLAMA_N_OUTPUTS_MAX=64 -ub 4096`** | **1,090 / 25** | does not fit next to a 30,700-token chat |
+| **Both cards, with the patch, `-ub 4096`** | **1,090 / 25** | does not fit next to a 30,700-token chat |
+
+`llama-bench`, which these rows come from, sets aside room for one result per prompt token that `llama-server` never
+needs (2 GB at 2,048-token batches here). The rows with more layers or 4,096-token batches were measured with that
+room capped (`LLAMA_N_OUTPUTS_MAX=64`, patch `llama-outputs-cap`), so they show what `llama-server` can run.
 
 The same file gave the same answers with and without the patch (perplexity 4.2714 against 4.2713 in 2,048-token
 chunks).

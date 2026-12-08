@@ -246,8 +246,8 @@ the RTX 3080 alone set up for prompts (at best 880 tokens per second, generating
 | The first version, both on Vulkan (`-dev Vulkan1,Vulkan0`) | 613 | |
 
 `llama-server` (`-np 1`, q8_0 context cache, a 3,301-token prompt): with the patch at `-c 32768 -ub 2048` 704-719 / 21.4-22.1
-(first version 607-620); at `-c 16384 -b 4096 -ub 4096` with `LLAMA_N_OUTPUTS_MAX=64` 930-953 / 21.7-22.1; the RTX 3080
-alone with those settings (46 layers) 625-719 / 6.3-6.5.
+(first version 607-620); at `-c 16384 -b 4096 -ub 4096` 930-953 / 21.7-22.1; the RTX 3080 alone with those settings (46
+layers) 625-719 / 6.3-6.5.
 
 After a 30,720-token chat (q8_0 context cache, flash attention), a 2,048-token prompt: stock 106 / 17.7, with the patch
 654 / 18.8 (first version 572 / 19.1), the RTX 3080 alone set up for prompts (40 layers) 330. Perplexity in 2,048-token
@@ -269,10 +269,11 @@ chunks: 4.2713 without the patch, 4.2714 with it (79 chunks, ± 0.032), the curr
 - A profile of one batch (nsys) showed the RTX 3080 waiting on 84 MB copies to system RAM, one per recurrent layer of
   the RX 470: a layer saves the last three columns of its convolution input (120 KB) into the RX 470's cache, and
   llama.cpp copies the whole input that view is cut from. Gathering those columns on the RTX 3080 first: 720 → 860.
-- With 4,096-token batches the RX 470 could not hold llama.cpp's room for results (one row per token, 4 GB here). A
-  chat reads one row: `LLAMA_N_OUTPUTS_MAX=64` (patch `llama-outputs-cap`) cut it from 2,036 MiB to 96 MiB, and the
-  RTX 3080 alone gains from the same cap (625 → 882). With a 32K context the RTX 3080 had no room for 4,096-token
-  batches either way.
+- With 4,096-token batches `llama-bench` could not fit its room for results on the RX 470 (one row per prompt token,
+  4 GB here). `llama-server` sets aside one row per chat instead. `LLAMA_N_OUTPUTS_MAX=64` (patch `llama-outputs-cap`)
+  gives `llama-bench` the same: the RX 470's buffer went from 2,036 MiB to 96 MiB, and the RTX 3080 alone fit 48
+  layers at 4,096-token batches (625 → 882), as `llama-server` can. With a 32K context the RTX 3080 had no room for
+  4,096-token batches either way.
 - Spreading the RX 470's layers out (every fifth layer by `-ot`) gave faster prompts (845) but halved generation; with
   those layers' caches on the RX 470 too, prompts fell to 640 and generation to 20. The default split stayed best.
 
