@@ -156,7 +156,7 @@ Tokens per second, reading the prompt / generating:
 | NVIDIA card alone, a smaller file that fits | IQ3_XXS, 10.9 GB | 1,350 / 47 | 16,000 fit at most: 1,210 / 38 |
 | Both cards, the smaller file (CUDA + Vulkan) | IQ3_XXS | 270 / 30 | 260 / 22 |
 | **Both cards, stock llama.cpp** (CUDA + Vulkan, split by hand) | IQ4_XS | **200 / 25** | **180 / 19** |
-| **Both cards, llama.cpp with the offload patch** ([below](#both-cards-with-the-offload-patch)) | IQ4_XS | **720 / 25** | **570 / 19** (after 30,700) |
+| **Both cards, llama.cpp with the offload patch** ([below](#both-cards-with-the-offload-patch)) | IQ4_XS | **860 / 25** (1,090 with bigger batches) | **650 / 19** (after 30,700) |
 | Both cards, VRAMShare's tensor parallel | IQ4_XS | 180 / 25 | **140 / 22** |
 | Both cards, stock tensor parallel | IQ4_XS | 180 / 25 | 150 / 7 |
 | Both cards, a bigger file | Q5_K_S, 18.8 GB | 120 / 7 | does not fit: prompts past about 4,000 tokens fill the AMD card |
@@ -168,7 +168,8 @@ Tokens per second, reading the prompt / generating:
   usable instead of dropping to 4 tokens per second.
 - **Prompts get slower** with the AMD card in stock llama.cpp: it is slow at the math. A patch moves that work to the
   NVIDIA card, which copies the AMD card's share of the model over for every prompt. Prompts then beat the NVIDIA card
-  alone (720 tokens per second against at most 630, and that only with generation at 7), and generation keeps its gain
+  alone (860 tokens per second, 1,090 with bigger batches, against at most 880, and that only with generation at 8),
+  and generation keeps its gain
   ([below](#both-cards-with-the-offload-patch)).
 - **VRAMShare's tensor parallel generates about 15 % faster than the stock split after very long prompts**, and reads
   prompts about a quarter slower. For short chats it gives nothing over stock llama.cpp. Stock tensor parallel stays at 7 tokens per
@@ -223,8 +224,8 @@ RX 470 too much. A build with Vulkan alone also works (`-DGGML_VULKAN=ON` only, 
 ### Both cards, with the offload patch (faster prompts)
 
 The AMD card speeds up generation as above, and prompts stop slowing down: the NVIDIA card does the prompt work for the
-AMD card's layers too. On the test machine, with the same file: prompts 720 tokens per second instead of 200,
-generation 25. The patch is `sched-offload-peer` from [llama.cpp-patches](https://github.com/Cinderella-Man/llama.cpp-patches),
+AMD card's layers too. On the test machine, with the same file: prompts 860 tokens per second instead of 200 (1,090
+with bigger batches), generation 25. The patch is `sched-offload-peer` from [llama.cpp-patches](https://github.com/Cinderella-Man/llama.cpp-patches),
 applied to the newest llama.cpp. It is experimental and was measured on this machine only.
 
 1. **Get llama.cpp and the patches, and apply the patch.**
@@ -233,7 +234,7 @@ applied to the newest llama.cpp. It is experimental and was measured on this mac
    git clone https://github.com/Cinderella-Man/llama.cpp-patches ~/llama.cpp-patches
    ~/llama.cpp-patches/apply.sh -C ~/llama.cpp --branch patched sched-offload-peer
    ```
-   Expected: `Applied 1 patch(es) on ...`. If it says the patch does not apply, it prints the llama.cpp commit the
+   Expected: `Applied 2 patch(es) on ...` (the offload and `llama-outputs-cap`, which it needs). If it says a patch does not apply, it prints the llama.cpp commit the
    patches were last tested on and how to use them there.
 2. **Build with CUDA and Vulkan** with step 1's `cmake` lines above, in `~/llama.cpp`.
 3. **Run with the offload on and big prompt batches.**
@@ -247,8 +248,16 @@ applied to the newest llama.cpp. It is experimental and was measured on this mac
    than a 12 GB card has left here, and it then stops at start with `cudaMalloc failed: out of memory`. Check the AMD
    card for overflow as in step 4 above.
 
-   Expected: the server starts and answers. On the test machine a 2,400-token prompt was read at about 520 tokens per
-   second (a full 2,048-token batch and a small one, which still pays the copy) and the answer came at about 22.
+   Expected: the server starts and answers. On the test machine a 3,300-token prompt was read at about 710 tokens per
+   second (a full 2,048-token batch and a smaller one, which still pays the whole copy) and the answer came at about 22.
+
+   With a 16,000-token context there is room for 4,096-token batches, which read prompts faster:
+   ```bash
+   LLAMA_N_OUTPUTS_MAX=64 GGML_SCHED_OFFLOAD_PEER=1 ~/llama.cpp/build/bin/llama-server -m model.gguf -ngl 99 -sm layer \
+     -dev CUDA0,Vulkan0 -ts 4,1 -b 4096 -ub 4096 -c 16384 -ctk q8_0 -ctv q8_0 -np 1
+   ```
+   `LLAMA_N_OUTPUTS_MAX=64` makes the room: llama.cpp otherwise sets aside 4 GB on the AMD card for results it never
+   uses in a chat. On the test machine the same prompt was read at about 940 tokens per second, the answer at 22.
 
 What it gave on the test machine (tokens per second, reading the prompt / generating; Qwen3.8-27B UD-IQ4_XS):
 
@@ -256,8 +265,10 @@ What it gave on the test machine (tokens per second, reading the prompt / genera
 |---|---|---|
 | NVIDIA card alone, set up for generation (55 layers) | 440 / 11 | 320 / 4 (50 layers, after 32,500) |
 | NVIDIA card alone, set up for prompts (44 layers, `-ub 2048`) | 630 / 7 | 330 / not measured cleanly (40 layers) |
+| NVIDIA card alone, set up for prompts with `LLAMA_N_OUTPUTS_MAX=64` (48 layers, `-ub 4096`) | 880 / 8 | not measured |
 | Both cards, stock llama.cpp | 200 / 25 | 110 / 18 |
-| **Both cards, with the patch** | **720 / 25** | **570 / 19** |
+| **Both cards, with the patch** | **860 / 25** | **650 / 19** |
+| **Both cards, with the patch, `LLAMA_N_OUTPUTS_MAX=64 -ub 4096`** | **1,090 / 25** | does not fit next to a 30,700-token chat |
 
 The same file gave the same answers with and without the patch (perplexity 4.2714 against 4.2713 in 2,048-token
 chunks).

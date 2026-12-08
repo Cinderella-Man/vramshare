@@ -217,16 +217,16 @@ What the numbers say:
 ## Radeon RX 470 + RTX 3080 12 GB: the offload patch, faster prompts (works)
 
 **In short:** with one patch from llama.cpp-patches (`sched-offload-peer`), the RTX 3080 does the prompt work for the
-RX 470's layers too, copying them over once per batch of prompt tokens. Prompts went from 200 to 720 tokens per second
-with generation unchanged at 25, so the old card no longer costs prompt speed. Against the RTX 3080 alone set up for
-prompts (630 tokens per second, generating at 7) both are faster.
+RX 470's layers too, copying them over once per batch of prompt tokens. Prompts went from 200 to 860 tokens per second
+(1,090 with 4,096-token batches) with generation unchanged at 25, so the old card no longer costs prompt speed. Against
+the RTX 3080 alone set up for prompts (at best 880 tokens per second, generating at 8) both are faster.
 
 | | |
 |---|---|
 | Cards | RTX 3080 12 GB in PCI_E3 (B550 chipset, PCIe 3.0 x4); Radeon RX 470 4 GB in PCI_E1 (CPU lanes, PCIe 3.0 x16) |
 | Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB of DDR4-2667 |
-| Software | NVIDIA 580.178.04 closed with NVIDIA's own `nvidia-drm`; llama.cpp `5c28615b8` + llama.cpp-patches (`sched-offload-peer` as of 2026-12-08), CUDA + Vulkan; for the VRAMShare copy also `amdgpu_nv_peer` |
-| Who, when | our test machine, 2026-12-07 22:57 to 2026-12-08 01:40 |
+| Software | NVIDIA 580.178.04 closed with NVIDIA's own `nvidia-drm`; llama.cpp `5c28615b8` + llama.cpp-patches (`sched-offload-peer` and `llama-outputs-cap` as of 2026-12-08 03:00), CUDA + Vulkan; for the VRAMShare copy also `amdgpu_nv_peer` |
+| Who, when | our test machine, 2026-12-07 22:57 to 2026-12-08 03:02 |
 
 **Result:** Qwen3.8-27B UD-IQ4_XS (13.4 GiB), `-dev CUDA0,Vulkan0 -ts 4,1`, `GGML_SCHED_OFFLOAD_PEER=1`,
 `llama-bench -r 3`, tokens per second, prompt of 2,048 tokens at `-ub 2048` / generation of 128:
@@ -234,16 +234,25 @@ prompts (630 tokens per second, generating at 7) both are faster.
 | Setup | Prompt | Generation |
 |---|---|---|
 | RTX 3080 alone, 55 layers (`-ub 512`; `-ub 2048` does not fit) | 433 (512 tokens) | 10.9 |
-| RTX 3080 alone, 44 layers, `-ub 2048` | 628 | 6.6 |
+| RTX 3080 alone, 44 layers, `-ub 2048` | 625-628 | 6.6 |
+| RTX 3080 alone, 52 layers, `-ub 2048`, `LLAMA_N_OUTPUTS_MAX=64` | 789 | 9.4 |
+| RTX 3080 alone, 48 layers, `-ub 4096`, `LLAMA_N_OUTPUTS_MAX=64` (4,096-token prompt) | 882 | 7.9 |
 | Both cards, stock llama.cpp | 197-203 | 24.1-24.6 |
-| Both cards, with the patch | **716-725** | **24.2-24.6** |
-| Both cards, with the patch, both on Vulkan (`-dev Vulkan1,Vulkan0`) | 613 | |
-| Both cards, with the patch and `offload-peer-vramshare` (the copy through VRAMShare) | 713-718 | 24.2-24.4 |
-| the same, overlapped with compute (`GGML_SCHED_OFFLOAD_PEER_OVERLAP=1`) | 727-739 | 24.2 |
+| Both cards, with the patch | **859** | **24.3-24.7** |
+| Both cards, with the patch, `-ub 4096`, `LLAMA_N_OUTPUTS_MAX=64` (4,096-token prompt) | **1,089** | **24.7** |
+| Both cards, with the patch and `offload-peer-vramshare` (the copy through VRAMShare) | 865 | 24.4 |
+| the same, overlapped with compute (`GGML_SCHED_OFFLOAD_PEER_OVERLAP=1`) | 882-888 | 24.3 |
+| The patch's first version (01:00), as above: pinned / through VRAMShare / overlapped | 716-725 / 713-718 / 727-739 | 24.2-24.6 |
+| The first version, both on Vulkan (`-dev Vulkan1,Vulkan0`) | 613 | |
+
+`llama-server` (`-np 1`, q8_0 context cache, a 3,301-token prompt): with the patch at `-c 32768 -ub 2048` 704-719 / 21.4-22.1
+(first version 607-620); at `-c 16384 -b 4096 -ub 4096` with `LLAMA_N_OUTPUTS_MAX=64` 930-953 / 21.7-22.1; the RTX 3080
+alone with those settings (46 layers) 625-719 / 6.3-6.5.
 
 After a 30,720-token chat (q8_0 context cache, flash attention), a 2,048-token prompt: stock 106 / 17.7, with the patch
-572 / 19.1, the RTX 3080 alone set up for prompts (40 layers) 330. Perplexity in 2,048-token chunks: 4.2713 without the
-patch, 4.2714 with it (79 chunks, ± 0.032); 40 chunks of 512 tokens: 5.7705 with the pinned copy and with the overlap.
+654 / 18.8 (first version 572 / 19.1), the RTX 3080 alone set up for prompts (40 layers) 330. Perplexity in 2,048-token
+chunks: 4.2713 without the patch, 4.2714 with it (79 chunks, ± 0.032), the current version identical to the first over
+20 chunks; 40 chunks of 512 tokens: 5.7705 with the pinned copy and with the overlap.
 
 **On the way:**
 
@@ -257,6 +266,13 @@ patch, 4.2714 with it (79 chunks, ± 0.032); 40 chunks of 512 tokens: 5.7705 wit
 - A perplexity run in 2,048-token chunks with the copy through VRAMShare ran the 8 GB machine out of memory (2 GB of
   logits in RAM plus the RX 470's own 2 GB logits buffer spilling into system RAM); the kernel stopped the desktop's
   login screen and the run. 512-token chunks fit.
+- A profile of one batch (nsys) showed the RTX 3080 waiting on 84 MB copies to system RAM, one per recurrent layer of
+  the RX 470: a layer saves the last three columns of its convolution input (120 KB) into the RX 470's cache, and
+  llama.cpp copies the whole input that view is cut from. Gathering those columns on the RTX 3080 first: 720 → 860.
+- With 4,096-token batches the RX 470 could not hold llama.cpp's room for results (one row per token, 4 GB here). A
+  chat reads one row: `LLAMA_N_OUTPUTS_MAX=64` (patch `llama-outputs-cap`) cut it from 2,036 MiB to 96 MiB, and the
+  RTX 3080 alone gains from the same cap (625 → 882). With a 32K context the RTX 3080 had no room for 4,096-token
+  batches either way.
 - Spreading the RX 470's layers out (every fifth layer by `-ot`) gave faster prompts (845) but halved generation; with
   those layers' caches on the RX 470 too, prompts fell to 640 and generation to 20. The default split stayed best.
 

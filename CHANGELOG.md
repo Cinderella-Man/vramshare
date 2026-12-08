@@ -10,7 +10,8 @@
 - **Faster prompts with an old AMD card** ([docs/amd.md](docs/amd.md#both-cards-with-the-offload-patch)): a patch for
   llama.cpp, `sched-offload-peer` from [llama.cpp-patches](https://github.com/Cinderella-Man/llama.cpp-patches), lets
   the NVIDIA card do the prompt work for the AMD card's layers. RTX 3080 + Radeon RX 470, Qwen3.8-27B: prompts 200 →
-  720 tokens per second, generation unchanged at 25 ([results](docs/results/amd.md#radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts)).
+  860 tokens per second (1,090 with 4,096-token batches and `LLAMA_N_OUTPUTS_MAX=64`), generation unchanged at 25
+  ([results](docs/results/amd.md#radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts)).
   A second patch, `offload-peer-vramshare`, copies the AMD card's layers through VRAMShare (no CPU, no system RAM):
   as fast as the copy through RAM on the test machine's slot.
 - **VRAMShare's tensor parallel in llama.cpp now comes as a patch** (`vulkan-allreduce-shared-vram` in
