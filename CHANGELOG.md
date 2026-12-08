@@ -5,6 +5,19 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-08
+
+- **Faster prompts with an old AMD card** ([docs/amd.md](docs/amd.md#both-cards-with-the-offload-patch)): a patch for
+  llama.cpp, `sched-offload-peer` from [llama.cpp-patches](https://github.com/Cinderella-Man/llama.cpp-patches), lets
+  the NVIDIA card do the prompt work for the AMD card's layers. RTX 3080 + Radeon RX 470, Qwen3.8-27B: prompts 200 →
+  720 tokens per second, generation unchanged at 25 ([results](docs/results/amd.md#radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts)).
+  A second patch, `offload-peer-vramshare`, copies the AMD card's layers through VRAMShare (no CPU, no system RAM):
+  as fast as the copy through RAM on the test machine's slot.
+- **VRAMShare's tensor parallel in llama.cpp now comes as a patch** (`vulkan-allreduce-shared-vram` in
+  llama.cpp-patches), applied to the newest llama.cpp with one script, instead of llama.cpp-vramshare's branch. Without
+  VRAMShare's `nvidia-drm` it now says so and adds up through system RAM, where the older copy stopped with
+  `device lost`.
+
 ## 2026-12-07
 
 - **An AMD card as memory for an NVIDIA card** ([docs/amd.md](docs/amd.md)). An RTX 3080 and a Radeon RX 470 read

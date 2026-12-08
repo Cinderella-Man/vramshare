@@ -4,7 +4,8 @@
 - **In short:** an RTX 3080 and a Radeon RX 470 read and write each other's video memory directly, every word checked.
   As storage, the RX 470's memory served the RTX 3080's random reads as fast as system RAM and 12 to 56 times faster
   than an NVMe SSD for rows of 64 to 256 bytes. The AMD card has to sit on CPU lanes, in a slot that is not split.
-  Running one model across both: [the second report](#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp).
+  Running one model across both: [the second report](#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp);
+  faster prompts with a llama.cpp patch: [the third](#radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts).
 - **Who it is for:** you own an NVIDIA card and an AMD card and want to know what to expect, or you want the number
   behind a claim.
 
@@ -211,3 +212,53 @@ What the numbers say:
 - Another AMD card with more memory; another board; the AMD card behind the chipset for this.
 - Tensor parallel with some layers left on the CPU (its runs here were made without VRAMShare's `nvidia-drm` loaded).
 
+
+<a id="radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts"></a>
+## Radeon RX 470 + RTX 3080 12 GB: the offload patch, faster prompts (works)
+
+**In short:** with one patch from llama.cpp-patches (`sched-offload-peer`), the RTX 3080 does the prompt work for the
+RX 470's layers too, copying them over once per batch of prompt tokens. Prompts went from 200 to 720 tokens per second
+with generation unchanged at 25, so the old card no longer costs prompt speed. Against the RTX 3080 alone set up for
+prompts (630 tokens per second, generating at 7) both are faster.
+
+| | |
+|---|---|
+| Cards | RTX 3080 12 GB in PCI_E3 (B550 chipset, PCIe 3.0 x4); Radeon RX 470 4 GB in PCI_E1 (CPU lanes, PCIe 3.0 x16) |
+| Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB of DDR4-2667 |
+| Software | NVIDIA 580.178.04 closed with NVIDIA's own `nvidia-drm`; llama.cpp `5c28615b8` + llama.cpp-patches (`sched-offload-peer` as of 2026-12-08), CUDA + Vulkan; for the VRAMShare copy also `amdgpu_nv_peer` |
+| Who, when | our test machine, 2026-12-07 22:57 to 2026-12-08 01:40 |
+
+**Result:** Qwen3.8-27B UD-IQ4_XS (13.4 GiB), `-dev CUDA0,Vulkan0 -ts 4,1`, `GGML_SCHED_OFFLOAD_PEER=1`,
+`llama-bench -r 3`, tokens per second, prompt of 2,048 tokens at `-ub 2048` / generation of 128:
+
+| Setup | Prompt | Generation |
+|---|---|---|
+| RTX 3080 alone, 55 layers (`-ub 512`; `-ub 2048` does not fit) | 433 (512 tokens) | 10.9 |
+| RTX 3080 alone, 44 layers, `-ub 2048` | 628 | 6.6 |
+| Both cards, stock llama.cpp | 197-203 | 24.1-24.6 |
+| Both cards, with the patch | **716-725** | **24.2-24.6** |
+| Both cards, with the patch, both on Vulkan (`-dev Vulkan1,Vulkan0`) | 613 | |
+| Both cards, with the patch and `offload-peer-vramshare` (the copy through VRAMShare) | 713-718 | 24.2-24.4 |
+| the same, overlapped with compute (`GGML_SCHED_OFFLOAD_PEER_OVERLAP=1`) | 727-739 | 24.2 |
+
+After a 30,720-token chat (q8_0 context cache, flash attention), a 2,048-token prompt: stock 106 / 17.7, with the patch
+572 / 19.1, the RTX 3080 alone set up for prompts (40 layers) 330. Perplexity in 2,048-token chunks: 4.2713 without the
+patch, 4.2714 with it (79 chunks, ± 0.032); 40 chunks of 512 tokens: 5.7705 with the pinned copy and with the overlap.
+
+**On the way:**
+
+- The first version of the patch slowed prompts (171 against 203) and could not allocate at `-ub 2048`: llama.cpp kept
+  four copies of every copied weight for pipeline parallelism, put the output layer's 2 GB of logits on the fast card,
+  and pinned each layer's norms to the slower card, so activations crossed back and forth five times a layer. Each
+  is changed in the patch, only while `GGML_SCHED_OFFLOAD_PEER` is set.
+- llama.cpp's own copy between two GPUs of different kinds goes through a fresh buffer in RAM for every tensor and
+  waits for the fast card first: about 1.2 GB/s here. Two pinned buffers used in turn reach the slot's limit: prompts
+  520 → 720.
+- A perplexity run in 2,048-token chunks with the copy through VRAMShare ran the 8 GB machine out of memory (2 GB of
+  logits in RAM plus the RX 470's own 2 GB logits buffer spilling into system RAM); the kernel stopped the desktop's
+  login screen and the run. 512-token chunks fit.
+- Spreading the RX 470's layers out (every fifth layer by `-ot`) gave faster prompts (845) but halved generation; with
+  those layers' caches on the RX 470 too, prompts fell to 640 and generation to 20. The default split stayed best.
+
+**Not tested:** another pair; a faster link for the RTX 3080 (both cards behind a PCIe switch, where the copy through
+VRAMShare and the overlap should pay); a long `llama-server` session; other models.

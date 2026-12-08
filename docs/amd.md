@@ -156,6 +156,7 @@ Tokens per second, reading the prompt / generating:
 | NVIDIA card alone, a smaller file that fits | IQ3_XXS, 10.9 GB | 1,350 / 47 | 16,000 fit at most: 1,210 / 38 |
 | Both cards, the smaller file (CUDA + Vulkan) | IQ3_XXS | 270 / 30 | 260 / 22 |
 | **Both cards, stock llama.cpp** (CUDA + Vulkan, split by hand) | IQ4_XS | **200 / 25** | **180 / 19** |
+| **Both cards, llama.cpp with the offload patch** ([below](#both-cards-with-the-offload-patch)) | IQ4_XS | **720 / 25** | **570 / 19** (after 30,700) |
 | Both cards, VRAMShare's tensor parallel | IQ4_XS | 180 / 25 | **140 / 22** |
 | Both cards, stock tensor parallel | IQ4_XS | 180 / 25 | 150 / 7 |
 | Both cards, a bigger file | Q5_K_S, 18.8 GB | 120 / 7 | does not fit: prompts past about 4,000 tokens fill the AMD card |
@@ -165,7 +166,10 @@ Tokens per second, reading the prompt / generating:
   it holds 32,000. Try it first if its answers are good enough for you.
 - **The AMD card pays off when the file you want does not fit.** Generation more than doubles, and long chats stay
   usable instead of dropping to 4 tokens per second.
-- **Prompts get slower** with the AMD card: it is slow at the math.
+- **Prompts get slower** with the AMD card in stock llama.cpp: it is slow at the math. A patch moves that work to the
+  NVIDIA card, which copies the AMD card's share of the model over for every prompt. Prompts then beat the NVIDIA card
+  alone (720 tokens per second against at most 630, and that only with generation at 7), and generation keeps its gain
+  ([below](#both-cards-with-the-offload-patch)).
 - **VRAMShare's tensor parallel generates about 15 % faster than the stock split after very long prompts**, and reads
   prompts about a quarter slower. For short chats it gives nothing over stock llama.cpp. Stock tensor parallel stays at 7 tokens per
   second once there is a prompt.
@@ -215,23 +219,65 @@ Leave out `-ts` only after checking step 4: llama.cpp then splits by free memory
 RX 470 too much. A build with Vulkan alone also works (`-DGGML_VULKAN=ON` only, no `-dev`), a little slower: 22 and
 19 tokens per second.
 
+<a id="both-cards-with-the-offload-patch"></a>
+### Both cards, with the offload patch (faster prompts)
+
+The AMD card speeds up generation as above, and prompts stop slowing down: the NVIDIA card does the prompt work for the
+AMD card's layers too. On the test machine, with the same file: prompts 720 tokens per second instead of 200,
+generation 25. The patch is `sched-offload-peer` from [llama.cpp-patches](https://github.com/Cinderella-Man/llama.cpp-patches),
+applied to the newest llama.cpp. It is experimental and was measured on this machine only.
+
+1. **Get llama.cpp and the patches, and apply the patch.**
+   ```bash
+   git clone https://github.com/ggml-org/llama.cpp ~/llama.cpp
+   git clone https://github.com/Cinderella-Man/llama.cpp-patches ~/llama.cpp-patches
+   ~/llama.cpp-patches/apply.sh -C ~/llama.cpp --branch patched sched-offload-peer
+   ```
+   Expected: `Applied 1 patch(es) on ...`. If it says the patch does not apply, it prints the llama.cpp commit the
+   patches were last tested on and how to use them there.
+2. **Build with CUDA and Vulkan** with step 1's `cmake` lines above, in `~/llama.cpp`.
+3. **Run with the offload on and big prompt batches.**
+   ```bash
+   export GGML_VK_VISIBLE_DEVICES=0      # the AMD card's number, as in step 2 above
+   GGML_SCHED_OFFLOAD_PEER=1 ~/llama.cpp/build/bin/llama-server -m model.gguf -ngl 99 -sm layer \
+     -dev CUDA0,Vulkan0 -ts 4,1 -b 2048 -ub 2048 -c 32768 -ctk q8_0 -ctv q8_0
+   ```
+   `-b 2048 -ub 2048` matters: the NVIDIA card copies the AMD card's layers once per batch of prompt tokens, so big
+   batches pay. Check the AMD card for overflow as in step 4 above.
+
+What it gave on the test machine (tokens per second, reading the prompt / generating; Qwen3.8-27B UD-IQ4_XS):
+
+| | Short chat | After a 30,700-token chat |
+|---|---|---|
+| NVIDIA card alone, set up for generation (55 layers) | 440 / 11 | 320 / 4 (50 layers, after 32,500) |
+| NVIDIA card alone, set up for prompts (44 layers, `-ub 2048`) | 630 / 7 | 330 / not measured cleanly (40 layers) |
+| Both cards, stock llama.cpp | 200 / 25 | 110 / 18 |
+| **Both cards, with the patch** | **720 / 25** | **570 / 19** |
+
+The same file gave the same answers with and without the patch (perplexity 4.2714 against 4.2713 in 2,048-token
+chunks).
+
+With VRAMShare's `amdgpu_nv_peer` loaded, a second patch, `offload-peer-vramshare`, lets the NVIDIA card read those
+layers straight from the AMD card's memory, with no CPU and no system RAM in the copy. On the test machine it is as
+fast as the copy through RAM, because the NVIDIA card's PCIe 3.0 x4 slot limits both. It is meant for faster links,
+such as both cards behind a PCIe switch; that case is not tested yet.
+
 <a id="vramshares-tensor-parallel-for-long-chats"></a>
 ### VRAMShare's tensor parallel, for long chats
 
 [Tensor parallel](glossary.md#tensor-parallel-tensor-split-layer-split): both cards work on every layer and add up
 their results after each one. VRAMShare lets them add straight into each other's memory instead of through system
-RAM. It needs [both directions](#the-other-direction) working, and llama.cpp from this repository updated to its
-newest commit (the AMD pair needs a fix newer than the copy the guide pins):
+RAM. It needs [both directions](#the-other-direction) working and one patch, `vulkan-allreduce-shared-vram` from
+[llama.cpp-patches](https://github.com/Cinderella-Man/llama.cpp-patches), applied to the newest llama.cpp:
 
 ```bash
 unset GGML_VK_VISIBLE_DEVICES      # if set for the stock split above: this mode needs both cards in Vulkan
-cd ~/vramshare
-git submodule update --init --depth 1 tools/llama.cpp
-git -C tools/llama.cpp fetch --depth 1 origin vk-allreduce-shared-vram
-git -C tools/llama.cpp checkout FETCH_HEAD
-cmake -S tools/llama.cpp -B tools/llama.cpp/build-vk -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON
-cmake --build tools/llama.cpp/build-vk -j8 --target llama-server llama-bench
-GGML_VK_ALLREDUCE_P2P=1 tools/llama.cpp/build-vk/bin/llama-server -m model.gguf -ngl 99 -sm tensor \
+git clone https://github.com/ggml-org/llama.cpp ~/llama.cpp                       # if not there yet
+git clone https://github.com/Cinderella-Man/llama.cpp-patches ~/llama.cpp-patches # if not there yet
+~/llama.cpp-patches/apply.sh -C ~/llama.cpp --branch patched vulkan-allreduce-shared-vram
+cmake -S ~/llama.cpp -B ~/llama.cpp/build-vk -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON
+cmake --build ~/llama.cpp/build-vk -j8 --target llama-server llama-bench
+GGML_VK_ALLREDUCE_P2P=1 ~/llama.cpp/build-vk/bin/llama-server -m model.gguf -ngl 99 -sm tensor \
   -dev Vulkan1,Vulkan0 -ts 10,3 -c 32768 -ctk q8_0 -ctv q8_0
 ```
 
@@ -240,9 +286,10 @@ GGML_VK_ALLREDUCE_P2P=1 tools/llama.cpp/build-vk/bin/llama-server -m model.gguf 
 is a little faster for short chats; `3,1` overflowed the RX 470.
 
 Expected in the log: `all-reduce writes straight into peer VRAM (dma-buf P2P)` and `P2P all-reduce: ... MiB receive
-buffer in each device's VRAM`. Check the AMD card for overflow as in step 4 above. If the log says `device lost` after
-`Not enough memory for command submission`, VRAMShare's `nvidia-drm` is not loaded: after a reboot NVIDIA's own is
-back.
+buffer in each device's VRAM`. Check the AMD card for overflow as in step 4 above. If the log says `P2P all-reduce
+needs nvidia-drm with peer_vidmem_dmabuf=1 (VRAMShare), using host memory`, VRAMShare's `nvidia-drm` is not loaded
+(after a reboot NVIDIA's own is back), and llama.cpp adds up through system RAM at the stock speed. (Older copies of
+this change stopped instead, with `device lost` after `Not enough memory for command submission`.)
 
 <a id="for-program-authors"></a>
 ## For program authors
