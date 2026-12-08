@@ -164,7 +164,7 @@ on the llama.cpp fork, pinned as `tools/llama.cpp`.
 
 **Later, 2026-12-08:** on an RTX 3090, v2 still crashed at exit in 2 of 80 runs with an empty cache (9 of 80 without
 it). The driver registers its compiler's own exit clean-up at the first shader compile, after v2's exit handler, so the
-compiler went first. `vulkan-early-exit` in llama.cpp-patches registers the handler again after every compile: 0 of 30
+compiler went first. `vulkan-early-exit` in our llama.cpp patches registers the handler again after every compile: 0 of 30
 ([benchmarks/llama](../../benchmarks/llama/README.md#llama-bench-crashes-at-exit-on-driver-615)).
 
 615 without any key also stops the RTX 3060 at 4 GiB (25 driver lines per failed block instead of 73): 615 relaxes the

@@ -231,7 +231,7 @@ upstream's, so the arithmetic is identical.
   on top of upstream's `0ce7f213`: 233 lines in five files of `ggml/src/ggml-vulkan`, on the branch
   `vk-allreduce-shared-vram`.
 - A second commit, `4edab03`, releases ggml-vulkan's devices at exit. That makes a crash at exit on driver 615
-  rarer; `vulkan-early-exit` from llama.cpp-patches stops it
+  rarer; `vulkan-early-exit` from our llama.cpp patches stops it
   ([benchmarks/llama](../benchmarks/llama/README.md#llama-bench-crashes-at-exit-on-driver-615)).
 - Four later commits are for llama.cpp's CUDA backend. They change nothing unless their settings are on
   ([nccl.md](nccl.md#faster-llamacpp-vramshares-tensor-parallel-changes)).

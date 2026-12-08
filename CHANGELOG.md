@@ -7,6 +7,10 @@
 
 ## 2026-12-08
 
+- **Our llama.cpp patches have a new address**: [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches),
+  one folder per project, the llama.cpp ones in `ggml-org/llama.cpp`. The commands on these pages say
+  `~/patches/ggml-org/llama.cpp/apply.sh`. A clone made before still pulls (GitHub forwards the old address), and its
+  old `apply.sh` forwards to the new one.
 - **NCCL fork v2.32.7-vramshare.5** (`ddf53fb`, branch `2.32.7-vramshare`): programs no longer leave 70 MB files in
   `/dev/shm` at each start, whether one process drives every card (Strata) or each card has its own (vLLM); they piled
   up until RAM and swap ran out ([troubleshooting](docs/troubleshooting.md#nccl-ram-shrinks-after-many-restarts-devshm-holds-nccl--files)).
@@ -15,7 +19,7 @@
   `=2` also sends a pair through system RAM where that measured at least twice as fast
   ([reference](docs/nccl-reference.md)).
 - **Faster prompts with an old AMD card** ([docs/amd.md](docs/amd.md#both-cards-with-the-offload-patch)): a patch for
-  llama.cpp, `sched-offload-peer` from [llama.cpp-patches](https://github.com/Cinderella-Man/llama.cpp-patches), lets
+  llama.cpp, `sched-offload-peer` from [our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp), lets
   the NVIDIA card do the prompt work for the AMD card's layers. RTX 3080 + Radeon RX 470, Qwen3.8-27B: prompts 200 →
   860 tokens per second (1,090 with 4,096-token batches), generation unchanged at 25; in `llama-server` short messages
   and generation as fast as without the patch
@@ -23,7 +27,8 @@
   A second patch, `offload-peer-vramshare`, copies the AMD card's layers through VRAMShare (no CPU, no system RAM):
   as fast as the copy through RAM on the test machine's slot.
 - **VRAMShare's tensor parallel in llama.cpp now comes as a patch** (`vulkan-allreduce-shared-vram` in
-  llama.cpp-patches), applied to the newest llama.cpp with one script, instead of llama.cpp-vramshare's branch. Without
+  [our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp)), applied to the
+  newest llama.cpp with one script, instead of llama.cpp-vramshare's branch. Without
   VRAMShare's `nvidia-drm` it now says so and adds up through system RAM, where the older copy stopped with
   `device lost`.
 

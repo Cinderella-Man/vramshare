@@ -225,14 +225,14 @@ RX 470 too much. A build with Vulkan alone also works (`-DGGML_VULKAN=ON` only, 
 
 The AMD card speeds up generation as above, and prompts stop slowing down: the NVIDIA card does the prompt work for the
 AMD card's layers too. On the test machine, with the same file: prompts 860 tokens per second instead of 200 (1,090
-with bigger batches), generation 25. The patch is `sched-offload-peer` from [llama.cpp-patches](https://github.com/Cinderella-Man/llama.cpp-patches),
+with bigger batches), generation 25. The patch is `sched-offload-peer` from [our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp),
 applied to the newest llama.cpp. It is experimental and was measured on this machine only.
 
 1. **Get llama.cpp and the patches, and apply the patch.**
    ```bash
    git clone https://github.com/ggml-org/llama.cpp ~/llama.cpp
-   git clone https://github.com/Cinderella-Man/llama.cpp-patches ~/llama.cpp-patches
-   ~/llama.cpp-patches/apply.sh -C ~/llama.cpp --branch patched sched-offload-peer
+   git clone https://github.com/Cinderella-Man/patches ~/patches
+   ~/patches/ggml-org/llama.cpp/apply.sh -C ~/llama.cpp --branch patched sched-offload-peer
    ```
    Expected: `Applied 2 patch(es) on ...` (the offload and `llama-outputs-cap`, which it needs). If it says a patch
    does not apply, it prints the llama.cpp commit the patches were last tested on and how to use them there.
@@ -301,13 +301,13 @@ such as both cards behind a PCIe switch; that case is not tested yet.
 [Tensor parallel](glossary.md#tensor-parallel-tensor-split-layer-split): both cards work on every layer and add up
 their results after each one. VRAMShare lets them add straight into each other's memory instead of through system
 RAM. It needs [both directions](#the-other-direction) working and one patch, `vulkan-allreduce-shared-vram` from
-[llama.cpp-patches](https://github.com/Cinderella-Man/llama.cpp-patches), applied to the newest llama.cpp:
+[our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp), applied to the newest llama.cpp:
 
 ```bash
 unset GGML_VK_VISIBLE_DEVICES      # if set for the stock split above: this mode needs both cards in Vulkan
 git clone https://github.com/ggml-org/llama.cpp ~/llama.cpp                       # if not there yet
-git clone https://github.com/Cinderella-Man/llama.cpp-patches ~/llama.cpp-patches # if not there yet
-~/llama.cpp-patches/apply.sh -C ~/llama.cpp --branch patched vulkan-allreduce-shared-vram
+git clone https://github.com/Cinderella-Man/patches ~/patches # if not there yet
+~/patches/ggml-org/llama.cpp/apply.sh -C ~/llama.cpp --branch patched vulkan-allreduce-shared-vram
 cmake -S ~/llama.cpp -B ~/llama.cpp/build-vk -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON
 cmake --build ~/llama.cpp/build-vk -j8 --target llama-server llama-bench
 GGML_VK_ALLREDUCE_P2P=1 ~/llama.cpp/build-vk/bin/llama-server -m model.gguf -ngl 99 -sm tensor \

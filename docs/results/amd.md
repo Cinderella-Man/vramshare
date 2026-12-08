@@ -216,7 +216,7 @@ What the numbers say:
 <a id="radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts"></a>
 ## Radeon RX 470 + RTX 3080 12 GB: the offload patch, faster prompts (works)
 
-**In short:** with one patch from llama.cpp-patches (`sched-offload-peer`), the RTX 3080 does the prompt work for the
+**In short:** with one patch from [our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp) (`sched-offload-peer`), the RTX 3080 does the prompt work for the
 RX 470's layers too, copying them over once per batch of prompt tokens. Prompts went from 200 to 860 tokens per second
 (1,090 with 4,096-token batches) with generation unchanged at 25, so the old card no longer costs prompt speed. Against
 the RTX 3080 alone set up for prompts (at best 880 tokens per second, generating at 8) both are faster.
@@ -225,7 +225,7 @@ the RTX 3080 alone set up for prompts (at best 880 tokens per second, generating
 |---|---|
 | Cards | RTX 3080 12 GB in PCI_E3 (B550 chipset, PCIe 3.0 x4); Radeon RX 470 4 GB in PCI_E1 (CPU lanes, PCIe 3.0 x16) |
 | Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB of DDR4-2667 |
-| Software | NVIDIA 580.178.04 closed with NVIDIA's own `nvidia-drm`; llama.cpp `5c28615b8` + llama.cpp-patches (`sched-offload-peer` and `llama-outputs-cap` as of 2026-12-08 03:00), CUDA + Vulkan; for the VRAMShare copy also `amdgpu_nv_peer` |
+| Software | NVIDIA 580.178.04 closed with NVIDIA's own `nvidia-drm`; llama.cpp `5c28615b8` + our llama.cpp patches (`sched-offload-peer` and `llama-outputs-cap` as of 2026-12-08 03:00), CUDA + Vulkan; for the VRAMShare copy also `amdgpu_nv_peer` |
 | Who, when | our test machine, 2026-12-07 22:57 to 2026-12-08 03:02 |
 
 **Result:** Qwen3.8-27B UD-IQ4_XS (13.4 GiB), `-dev CUDA0,Vulkan0 -ts 4,1`, `GGML_SCHED_OFFLOAD_PEER=1`,

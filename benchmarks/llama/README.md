@@ -45,7 +45,7 @@ Two problems turned up on the way, neither caused by memory sharing:
   ([troubleshooting](../../docs/troubleshooting.md#vulkan-the-kernel-log-fills-with-dmaallocmapping_gm107-cant-alloc-va-space)).
   Speeds do not change with the fix.
 - **llama-bench crashes at exit on driver 615** (exit status 139, after printing its results) when the shader cache is
-  cold, in NVIDIA's Vulkan driver; `vulkan-early-exit` from llama.cpp-patches stops it
+  cold, in NVIDIA's Vulkan driver; `vulkan-early-exit` from our llama.cpp patches stops it
   ([below](#llama-bench-crashes-at-exit-on-driver-615)).
 
 ## What is compared
@@ -156,16 +156,16 @@ speed.
 `Segmentation fault` (exit status 139) or a glibc message such as `double free or corruption` (exit status 134), after
 it has printed all its results. It happens mostly in the first runs after an update of llama.cpp or the driver.
 **What to do:** nothing is lost, the printed numbers are complete. To stop it, add `vulkan-early-exit` from
-[llama.cpp-patches](https://github.com/Cinderella-Man/llama.cpp-patches) to the patches you apply, and build again:
+[our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp) to the patches you apply, and build again:
 
 ```bash
-git clone https://github.com/Cinderella-Man/llama.cpp-patches ~/llama.cpp-patches # if not there yet
-~/llama.cpp-patches/apply.sh -C ~/llama.cpp --branch patched vulkan-allreduce-shared-vram vulkan-early-exit
+git clone https://github.com/Cinderella-Man/patches ~/patches # if not there yet
+~/patches/ggml-org/llama.cpp/apply.sh -C ~/llama.cpp --branch patched vulkan-allreduce-shared-vram vulkan-early-exit
 cmake -S ~/llama.cpp -B ~/llama.cpp/build-vk -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON
 cmake --build ~/llama.cpp/build-vk -j8 --target llama-server llama-bench
 ```
 
-Without llama.cpp-patches, the same change is [`ggml-vulkan-release-devices-at-exit.diff`](ggml-vulkan-release-devices-at-exit.diff),
+Without our llama.cpp patches, the same change is [`ggml-vulkan-release-devices-at-exit.diff`](ggml-vulkan-release-devices-at-exit.diff),
 made for llama.cpp `4e79b8616` (December 2026): `git -C ~/llama.cpp apply ggml-vulkan-release-devices-at-exit.diff`.
 The `tools/llama.cpp` copy pinned in this repository has the change's first version (`4edab03`), which makes the crash
 rarer but does not stop it.
