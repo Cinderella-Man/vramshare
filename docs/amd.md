@@ -240,10 +240,15 @@ applied to the newest llama.cpp. It is experimental and was measured on this mac
    ```bash
    export GGML_VK_VISIBLE_DEVICES=0      # the AMD card's number, as in step 2 above
    GGML_SCHED_OFFLOAD_PEER=1 ~/llama.cpp/build/bin/llama-server -m model.gguf -ngl 99 -sm layer \
-     -dev CUDA0,Vulkan0 -ts 4,1 -b 2048 -ub 2048 -c 32768 -ctk q8_0 -ctv q8_0
+     -dev CUDA0,Vulkan0 -ts 4,1 -b 2048 -ub 2048 -c 32768 -ctk q8_0 -ctv q8_0 -np 1
    ```
    `-b 2048 -ub 2048` matters: the NVIDIA card copies the AMD card's layers once per batch of prompt tokens, so big
-   batches pay. Check the AMD card for overflow as in step 4 above.
+   batches pay. `-np 1` serves one chat at a time; llama-server's default of several at once needs more working memory
+   than a 12 GB card has left here, and it then stops at start with `cudaMalloc failed: out of memory`. Check the AMD
+   card for overflow as in step 4 above.
+
+   Expected: the server starts and answers. On the test machine a 2,400-token prompt was read at about 520 tokens per
+   second (a full 2,048-token batch and a small one, which still pays the copy) and the answer came at about 22.
 
 What it gave on the test machine (tokens per second, reading the prompt / generating; Qwen3.8-27B UD-IQ4_XS):
 
