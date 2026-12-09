@@ -151,6 +151,15 @@ all-reduce, fp32 in place, time per call:
 vLLM's generation and DDP training ran at the same speed on all three, within 4 %
 ([results](../../../docs/results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 
+## Related work
+
+[HetCCL](https://github.com/mcrl/hetccl) ([paper](https://arxiv.org/abs/2601.22585), NeurIPS 2026) showed the way in:
+one library with NCCL's API, preloaded under unchanged PyTorch on both vendors' ranks, lets CUDA and ROCm processes
+form one `nccl` process group. HetCCL joins machines of one vendor each over InfiniBand and lists one machine with both
+vendors as future work. This library does the same inside one machine, with the data going card to card or through
+system RAM. Other NVIDIA + AMD training we found also joins separate machines over a network
+([the list](../../../docs/amd.md#done-before)).
+
 ## Limits
 
 - **Two cards: one NVIDIA, one AMD**, in one machine. Three or more cards are not supported.

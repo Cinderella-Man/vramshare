@@ -463,6 +463,30 @@ the rest.
 - **Not tested on this pair:** Strata (it runs all cards in one process), SGLang, DeepSpeed (it ran only with two
   NVIDIA cards in the library's test mode), fp8.
 
+<a id="done-before"></a>
+## Has this been done before?
+
+Training one job across NVIDIA and AMD cards has been done before, with code you can run. Every case we found joins
+separate machines over a network, one vendor per machine:
+
+| Project | Cards | How the two vendors connect |
+|---|---|---|
+| [HetCCL](https://github.com/mcrl/hetccl) ([paper](https://arxiv.org/abs/2601.22585), NeurIPS 2026) | machines of Tesla V100s and machines of Radeon PRO W7800s, under unchanged PyTorch and DeepSpeed | InfiniBand (a fast network) between the machines; one machine with both vendors is listed as future work |
+| [gpubridge](https://github.com/whoisaldo/gpubridge) | one Tesla V100 and one Instinct MI50 | two machines over an ordinary network (TCP) |
+| [HeteroShard](https://github.com/0xrushi/HeteroShard) | an RTX 5090 and an AMD Strix Halo | two machines over the network |
+| [A PyTorch setup with UCC on AWS](https://github.com/RafalSiwek/distributed-mlops-overview) | Tesla T4 and Radeon V520 cloud machines | the network (TCP) |
+
+Papers without published code did the same across machines: [Joint Training on AMD and NVIDIA
+GPUs](https://arxiv.org/abs/2602.18007) (an H200 machine and an MI325X machine) and
+[HETHUB](https://arxiv.org/abs/2405.16256). For vLLM, answers on [vLLM's
+forum](https://discuss.vllm.ai/t/mixed-gpu-support/2506) say that mixing vendors is not supported.
+
+What this page adds: both cards in one PC, with the data going card to card over PCIe (or through system RAM where
+that is faster), PyTorch's usual `nccl` backend on both cards, and vLLM across the two. PyTorch's own `gloo` backend
+also joins the two cards in one PC, through system RAM: in the training test of [step 3](#pytorch-and-vllm-step-3) it
+ran 2 % slower than this repository's library. We found nobody who had published either. We searched in December
+2026; if you know of earlier work, [tell us](https://github.com/Cinderella-Man/vramshare/issues) and it goes here.
+
 <a id="for-program-authors"></a>
 ## For program authors
 

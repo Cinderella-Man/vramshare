@@ -7,6 +7,9 @@
 
 ## 2026-12-09
 
+- **Has NVIDIA + AMD training been done before?** [docs/amd.md](docs/amd.md#done-before) lists the earlier work we
+  found, with code (HetCCL, gpubridge, HeteroShard, a PyTorch + UCC setup on AWS) and without: all of it joins separate
+  machines over a network, one vendor per machine. HetCCL and Schaka/rocm-gfx803 are in the README's credits.
 - **The AMD pages, ready for more than one AMD card**: [docs/amd.md](docs/amd.md) is the guide for any AMD card, with
   a table "Will it work with my AMD card?" by card family; what the Radeon RX 400/500 series needs (our ROCm build,
   its settings, values for a 4 GB card) and what an RX 470 gave are on

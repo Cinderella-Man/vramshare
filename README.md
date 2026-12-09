@@ -159,6 +159,10 @@ patched `libcuda`: [the P2P guide's issues](https://github.com/Cinderella-Man/ho
   developers: the dma-buf technique for sharing video memory between devices.
 - [NVIDIA open-gpu-kernel-modules](https://github.com/NVIDIA/open-gpu-kernel-modules): `nvidia-drm` and the driver's
   kernel interface as source, dual MIT/GPLv2.
+- [HetCCL](https://github.com/mcrl/hetccl) (Seoul National University, Moreh, Samsung): the idea of one NCCL-shaped
+  library under unchanged PyTorch on NVIDIA and AMD ranks, which the NVIDIA + AMD bridge follows inside one machine.
+- [Schaka/rocm-gfx803](https://github.com/Schaka/rocm-gfx803): the ROCm builds for the Radeon RX 400/500 that our
+  RX 470 image starts from.
 - [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp): tensor parallelism, and the Vulkan all-reduce by pwilkin
   ([PR #25051](https://github.com/ggml-org/llama.cpp/pull/25051)) that the shared-memory all-reduce builds on.
 - [TheBlueMatt](https://github.com/TheBlueMatt/llama.cpp/commit/5eb904aaad6cc865bed2b30aad2559ef90558563): the first
