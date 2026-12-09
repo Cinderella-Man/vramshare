@@ -40,6 +40,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -309,7 +310,13 @@ struct Params {
   uint64_t slotBytes;
   int nc;
   uint64_t chunkElems;  // elements per chunk for this call (<= a slot), the same on both ranks
-  uint64_t* counters;  // [2*nc + 1]: chunks sent / received per channel so far (this GPU's memory), then a stopped mark
+  uint64_t* counters;  // [3*nc + 1]: chunks sent / received per channel so far (this GPU's memory), a stopped mark,
+                       // then per channel the chunks its sending block has read in an in-place call (waitSend)
+  int split;           // 1: 2*nc blocks, the first nc send and the others receive, so both directions of the link run
+                       // at once; 0: nc blocks, each alternating its send and its receive (XCCL_SPLIT=0)
+  int waitSend;        // with split, an in-place call (the output is the input: DDP's all-reduce): the receiving block
+                       // writes a chunk only after the sending block has read it. Without this the receiving block can
+                       // run ahead and overwrite data not yet sent (the two cards' results then differ).
   uint64_t timeout;    // in now_ticks() units
   int* errFlag;        // host-mapped: 1 = timeout
   volatile int* abortFlag;
@@ -320,7 +327,12 @@ struct Params {
 template <class T>
 __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
   typedef typename Arith<T>::A A;
-  const int c = blockIdx.x, nc = p.nc;
+  const int nc = p.nc;
+  // With split, block c sends channel c and block nc + c receives it: a block that sends never waits for incoming data,
+  // so the card writes to the peer and reads from it at the same time (a PCIe link carries both directions at full
+  // speed). Without it, each block alternates, and the link carries one direction at a time.
+  const bool sends = !p.split || (int)blockIdx.x < nc, recvs = !p.split || (int)blockIdx.x >= nc;
+  const int c = p.split && (int)blockIdx.x >= nc ? (int)blockIdx.x - nc : (int)blockIdx.x;
   const uint64_t chunk = p.chunkElems;
   __shared__ int stop;
   __shared__ double sc;
@@ -347,9 +359,13 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
     }
   }
   const uint64_t nOut = (p.outCount + chunk - 1) / chunk, nIn = (p.inCount + chunk - 1) / chunk;
-  const uint64_t myOut = c < (int64_t)nOut ? (nOut - c + nc - 1) / nc : 0;
-  const uint64_t myIn = c < (int64_t)nIn ? (nIn - c + nc - 1) / nc : 0;
+  const uint64_t myOut = sends && c < (int64_t)nOut ? (nOut - c + nc - 1) / nc : 0;
+  const uint64_t myIn = recvs && c < (int64_t)nIn ? (nIn - c + nc - 1) / nc : 0;
+  const uint64_t nOutC = c < (int64_t)nOut ? (nOut - c + nc - 1) / nc : 0;  // the chunks channel c sends in this call
+  // With waitSend only the receiving block writes counters[c], at its end (after block c has read every chunk), so
+  // both blocks read the same sendBase here.
   const uint64_t sendBase = p.counters[c], recvBase = p.counters[nc + c];
+  uint64_t* sentProg = p.counters + 2 * nc + 1 + c;
   uint64_t* sReady = lane_ready(p.sendBase, p.dataBytes, c);
   uint64_t* sAck = lane_ack(p.sendBase, p.dataBytes, c);
   uint64_t* rReady = lane_ready(p.recvBase, p.dataBytes, c);
@@ -384,6 +400,7 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
       if (threadIdx.x == 0) {
         __threadfence_system();
         st_rel(sReady, step + 1);
+        if (p.waitSend) st_rel(sentProg, step + 1);  // every thread has read its part of the chunk (the barrier above)
       }
     }
     if (j < myIn) {
@@ -393,6 +410,15 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
         while (ld_acq(rReady) < step + 1) {
           if (*p.abortFlag || now_ticks() - t0 > p.timeout) {
             if (ld_acq(rReady) >= step + 1) break;  // it arrived meanwhile (a peer that finished and left)
+            stop = 1; *p.errFlag = 1; p.counters[2 * nc] = 1; break;
+          }
+        }
+        // in place: this chunk of the output is the input, so wait until this channel's sending block has read it
+        // (block c, launched before this one: it runs). It stops when that block stopped (the stopped mark).
+        const uint64_t want = sendBase + j + 1;
+        while (p.waitSend && !stop && ld_acq(sentProg) < want) {
+          if (((volatile uint64_t*)p.counters)[2 * nc] || *p.abortFlag || now_ticks() - t0 > p.timeout) {
+            if (ld_acq(sentProg) >= want) break;
             stop = 1; *p.errFlag = 1; p.counters[2 * nc] = 1; break;
           }
         }
@@ -410,8 +436,9 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
     }
   }
   if (threadIdx.x == 0) {
-    p.counters[c] = sendBase + myOut;
-    p.counters[nc + c] = recvBase + myIn;
+    if (sends && !p.waitSend) p.counters[c] = sendBase + myOut;
+    if (recvs) p.counters[nc + c] = recvBase + myIn;
+    if (recvs && p.waitSend) p.counters[c] = sendBase + nOutC;  // block c has read all of them (the last wait above)
   }
 }
 
@@ -587,6 +614,45 @@ static std::mutex g_opMu;
 static std::vector<PremulOp> g_premul;
 
 static uint64_t env_u64(const char* n, uint64_t d) { return getenv(n) ? strtoull(getenv(n), nullptr, 10) : d; }
+
+// This rank's GPU's PCI address ("0000:2b:00.0", lower case), or "-" when the runtime can't say.
+static std::string my_pci_bus(int dev) {
+  char bus[64] = {0};
+  if (GPU(DeviceGetPCIBusId)(bus, sizeof bus, dev) != GPU(Success)) return "-";
+  for (char* q = bus; *q; q++) *q = (char)tolower((unsigned char)*q);
+  return bus[0] ? std::string(bus) : std::string("-");
+}
+
+// The PCI devices from the root port down to `bus` ("0000:00:01.2", "0000:02:00.0", ..., the device itself), read from
+// its sysfs path; empty when sysfs doesn't know it.
+static std::vector<std::string> pci_chain(const std::string& bus) {
+  std::vector<std::string> v;
+  char real[4096];
+  if (bus == "-" || !realpath(("/sys/bus/pci/devices/" + bus).c_str(), real)) return v;
+  char* save = nullptr;
+  for (char* t = strtok_r(real, "/", &save); t; t = strtok_r(nullptr, "/", &save)) {
+    unsigned a, b, d, f;
+    if (strlen(t) == 12 && sscanf(t, "%4x:%2x:%2x.%1x", &a, &b, &d, &f) == 4) v.push_back(t);
+  }
+  return v;
+}
+
+// auto's first choice, on the NVIDIA rank. The VRAMShare lane is the AMD card writing straight into the NVIDIA card's
+// memory; the host lane is the AMD card writing system RAM and the NVIDIA card reading it from there. With the NVIDIA
+// card behind a chipset or PCIe switch that the AMD card is not under, the direct writes cross into that chipset, and
+// they were the slower path (an RTX 3080 behind a B550 chipset, a Radeon RX 470 on CPU lanes: 1.95 against 2.8 GB/s
+// one way, all-reduce 1.61 against 1.72). With the NVIDIA card on a CPU root port, or both cards under one switch,
+// VRAMShare's lane stays first; so it does when the layout can't be read.
+static bool auto_prefers_vram(const std::string& nvBus, const std::string& amdBus, std::string& why) {
+  const std::vector<std::string> nv = pci_chain(nvBus), amd = pci_chain(amdBus);
+  if (nv.size() < 2) { why = "the NVIDIA card's place in the PCI tree is unknown"; return true; }
+  if (nv.size() == 2) { why = "the NVIDIA card sits on a CPU root port"; return true; }
+  size_t common = 0;
+  while (common < nv.size() && common < amd.size() && nv[common] == amd[common]) common++;
+  if (common >= 2) { why = "both cards are under the same PCIe switch"; return true; }
+  why = "the NVIDIA card (" + nvBus + ") is behind a chipset or PCIe switch the AMD card (" + amdBus + ") is not under";
+  return false;
+}
 
 #if XCCL_CUDA
 // ---- the NVIDIA side's allocations: host memfd lanes and a Vulkan VRAM lane
@@ -856,15 +922,18 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
 #endif
   const int myNcSet = (int)env_u64("XCCL_CHANNELS", 0), myNcSuggest = std::max(4, std::min(32, sms / 4));
   const unsigned long long myMinSet = env_u64("XCCL_MIN_CHUNK_KB", 0);
-  if (!msg_send(c->sock, -1, "HELLO %s %d %d %llu %s %llu", myVendor, myNcSet, myNcSuggest,
-                (unsigned long long)env_u64("XCCL_SLOT_KB", 1024), tr, myMinSet))
+  const std::string myBus = my_pci_bus(c->dev);
+  if (!msg_send(c->sock, -1, "HELLO %s %d %d %llu %s %llu %s", myVendor, myNcSet, myNcSuggest,
+                (unsigned long long)env_u64("XCCL_SLOT_KB", 1024), tr, myMinSet, myBus.c_str()))
     return fail(ncclSystemError, "bootstrap send");
   std::string hello;
   if (!msg_recv(c->sock, hello)) return fail(ncclSystemError, "bootstrap: peer gone");
   char pv[16], ptr[16];
   int pncSet = 0, pncSuggest = 8;
   unsigned long long pslot, pminSet = 0;
-  if (sscanf(hello.c_str(), "HELLO %15s %d %d %llu %15s %llu", pv, &pncSet, &pncSuggest, &pslot, ptr, &pminSet) != 6) return fail(ncclInternalError, "bad hello '%s' (the same xccl on both ranks?)", hello.c_str());
+  char pbus[64] = "-";  // the peer's PCI address (a build from before 2026-12-09 doesn't send it: 6 fields)
+  const int nf = sscanf(hello.c_str(), "HELLO %15s %d %d %llu %15s %llu %63s", pv, &pncSet, &pncSuggest, &pslot, ptr, &pminSet, pbus);
+  if (nf != 6 && nf != 7) return fail(ncclInternalError, "bad hello '%s' (the same xccl on both ranks?)", hello.c_str());
   if (strcmp(pv, myVendor) == 0) return fail(ncclInvalidUsage, "both ranks are %s cards: this prototype pairs one NVIDIA and one AMD card", pv);
   if (peerRole && strcmp(pv, "nvidia") != 0) return fail(ncclInvalidUsage, "the peer is a %s card: one rank must be the NVIDIA card that owns the lanes", pv);
   // rank 0's settings
@@ -885,6 +954,15 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   // which the peer exports and we map through VRAMShare (each card then reads only its own VRAM and writes the other's)
   const bool fallback = c->transport == "auto";
   std::string want = fallback ? "vram" : c->transport;
+  if (fallback) {
+    std::string why;
+    if (!auto_prefers_vram(myBus, pbus, why)) {
+      want = "host";
+      logf("%s: host-memory lanes, the faster path in that layout (XCCL_TRANSPORT=vram for VRAMShare's)", why.c_str());
+    } else if (dbg()) {
+      logf("auto: %s: the VRAMShare lane first", why.c_str());
+    }
+  }
   char *n2a = nullptr, *a2n = nullptr;
   for (int attempt = 0;; attempt++) {
   int fdN2A = -1, fdA2N = -1;
@@ -1022,8 +1100,8 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
 #endif
   *c->errHost = 0;
   *c->abortHost = 0;
-  GCHECK(GPU(Malloc)((void**)&c->counters, (2 * c->nc + 1) * sizeof(uint64_t)));  // + the stopped mark
-  GCHECK(GPU(Memset)(c->counters, 0, (2 * c->nc + 1) * sizeof(uint64_t)));
+  GCHECK(GPU(Malloc)((void**)&c->counters, (3 * c->nc + 1) * sizeof(uint64_t)));  // + the stopped mark + waitSend's
+  GCHECK(GPU(Memset)(c->counters, 0, (3 * c->nc + 1) * sizeof(uint64_t)));
   GCHECK(GPU(DeviceSynchronize)());
   std::string ready;
   msg_send(c->sock, -1, "READY");
@@ -1118,7 +1196,11 @@ static ncclResult_t launch_t(ncclComm* c, Params& p, gpuStream_t st) {
   if (cb < c->minChunk) cb = c->minChunk;  // a smaller call on fewer channels (XCCL_MIN_CHUNK_KB)
   if (cb > c->slot) cb = c->slot;
   p.chunkElems = cb / sizeof(T);
-  xfer_kernel<T><<<c->nc, 256, 0, st>>>(p);
+  // In place, a receiving block waits for its sending block's chunk, so the two directions overlap only across chunks:
+  // with one chunk a channel the wait made 1-8 MiB all-reduces up to 9 % slower than the alternating schedule (RTX 3080
+  // + RX 470, 8 channels); from two a channel it kept the gain (16 MiB 7 % faster, DDP's steps 5 % shorter).
+  if (p.waitSend && (bytes + cb - 1) / cb < 2 * (uint64_t)c->nc) p.split = p.waitSend = 0;
+  xfer_kernel<T><<<p.split ? 2 * c->nc : c->nc, 256, 0, st>>>(p);
   GCHECK(GPU(GetLastError)());
   return order_after(c, st, o);
 }
@@ -1239,6 +1321,19 @@ static ncclResult_t launch(ncclComm* c, const Xfer& x, gpuStream_t st) {
   p.slotBytes = c->slot;
   p.nc = c->nc;
   p.counters = c->counters;
+  // Each side's own choice (the lanes, slots and flags are the same either way). Split from XCCL_SPLIT_MIN_KB (default
+  // 1024) up: on an RTX 3080 behind a chipset x4 link it made 4-16 MiB all-reduces 8-12 % faster and 32-128 KiB ones
+  // slower (the receiving blocks poll the link while the sending ones write). XCCL_SPLIT=0: never. An in-place call splits
+  // with waitSend, from two chunks a channel (launch_t); one whose output overlaps its input otherwise does not split.
+  static const int splitOn = getenv("XCCL_SPLIT") ? atoi(getenv("XCCL_SPLIT")) != 0 : 1;
+  static const uint64_t splitMin = env_u64("XCCL_SPLIT_MIN_KB", 1024) << 10;
+  {
+    const uint64_t es = type_size(x.type), ob = x.outCount * es, ib = x.inCount * es;
+    const uintptr_t o0 = (uintptr_t)x.outSrc, i0 = (uintptr_t)x.inDst;
+    const bool overlap = ob && ib && o0 < i0 + ib && i0 < o0 + ob, inPlace = overlap && o0 == i0 && ob == ib;
+    p.split = splitOn && (ob > ib ? ob : ib) >= splitMin && (!overlap || inPlace);
+    p.waitSend = p.split && inPlace;
+  }
   p.timeout = c->timeout;
   p.errFlag = c->errDev;
   p.abortFlag = c->abortDev;

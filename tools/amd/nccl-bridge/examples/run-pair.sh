@@ -12,7 +12,7 @@
 #   AMD_IMAGE        the AMD side's container image                                  default: gfx803-next/rocm10.2-ours:latest
 #   AMD_PY           instead of a container: the AMD side's python on this machine (a ROCm PyTorch)
 #   MODELS           the folder models are read from (Hugging Face cache)            default: ~/.cache/huggingface
-#   XCCL_TRANSPORT   auto: VRAMShare when it is loaded, else system RAM; vram; host  default: auto
+#   XCCL_TRANSPORT   auto: VRAMShare when it is loaded and the slots suit it, else system RAM; vram; host  default: auto
 #   XMEM_NVIDIA, XMEM_AMD   each card's GPU memory share for vllm_pair.py (the cards differ in size)
 #   VLLM_PP_LAYER_PARTITION layers per stage for vLLM's pipeline parallel, NVIDIA card first (e.g. 28,4)
 #   GFX8             1: the three settings an RX 400/500 card needs    default: 1 when AMD_IMAGE is a gfx803 image

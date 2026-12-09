@@ -314,6 +314,7 @@ against 1.2 on the RTX 3080 with part of it in system RAM, with the RTX 3080's o
 | `torch_check.py`: every `torch.distributed` operation | 471 checks, 0 failed, on both cards |
 | `train_check.py`: DDP, 30 steps of a 42 M-parameter model | about 120-130 ms a step; the two cards' parameters within 7.5e-9 of each other at the end |
 | All-reduce, fp16 | 2 bytes in 44 µs; 8 MiB in 5.4 ms (1.56 GB/s) |
+| The same, with sending and receiving at once (`XCCL_SPLIT`, added later that day), fp32, through system RAM | into another buffer (vLLM's): 8-12 % faster at 4-16 MiB (16 MiB in 9.8 ms against 11.0); in place (PyTorch's): 4-6 % faster at 16-64 MiB; DDP 120 ms a step against 126; the suite again 1,106 checks, 0 failed, and DDP's parameters again within 7.5e-9 |
 
 vLLM 0.35, greedy decoding, fp16, one run each:
 
@@ -331,7 +332,10 @@ vLLM 0.35, greedy decoding, fp16, one run each:
 The same runs through VRAMShare and through system RAM (`XCCL_TRANSPORT`), same session: equal generation (52.0
 against 51.3 tok/s eager, 127.0 against 127.8 with graphs, Qwen3-0.6B tensor parallel); prompts about 9 % slower through
 VRAMShare (1,198 against 1,309). In this layout the RX 470 writes into the RTX 3080's memory across the chipset at
-1.9 GB/s, while the RTX 3080 reads system RAM at about 3.3 GB/s.
+1.9 GB/s, while the RTX 3080 reads system RAM at about 2.8 GB/s; the slot itself carries 3.3 GB/s one way, but only
+about 1.8 each way when both directions run at once. Since then the library sees this layout and takes system RAM by
+itself (`XCCL_TRANSPORT=auto`); with it, Qwen3-0.6B tensor parallel with graphs ran at 132 tok/s and Yi-1.5-6B at
+37.2, with the same tokens as before.
 
 **On the way:**
 
@@ -352,7 +356,13 @@ VRAMShare (1,198 against 1,309). In this layout the RX 470 writes into the RTX 3
   was built for when a model has more than 4 query heads per key-value head. Fixed in the gfx803 patches (`0005`).
 - With the stock `nvidia-drm`, a run that asked for the VRAMShare lane failed with `IMPORT_DMABUF: Cannot allocate
   memory` and left the shared buffer in the kernel until the next reboot. The library now refuses that lane unless
-  VRAMShare's `nvidia-drm` is loaded, and `auto` falls back to system RAM.
+  VRAMShare's `nvidia-drm` is loaded, and `auto` falls back to system RAM. The buffer that stays behind is a Linux
+  7.0 bug in amdgpu's import error path, fixed upstream on 2026-11-04 ("drm/amdgpu: drop the dma-buf reference when a
+  KFD import fails", in Linux 7.4, 7.3.5 and 6.18.64).
+- The first version of sending and receiving at once broke DDP: the two cards' parameters ended 3.7e-4 apart instead
+  of equal. PyTorch reduces DDP's gradients in place, and a receiving block could overwrite part of a gradient before
+  the sending block had sent it. The test suite's in-place checks never hit that timing; DDP did at once. Fixed before
+  release: in place, a receiving block waits for its sending block (above: within 7.5e-9 again).
 
 **Not tested:** another AMD card (RX 6000 and later would use AMD's own ROCm PyTorch); the RTX 3080 on CPU lanes, where
 VRAMShare's lane may pay off; three or more cards; vLLM's server; Strata; models larger than 12 GB on this pair.

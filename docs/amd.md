@@ -446,8 +446,9 @@ the rest.
 - **The pair runs at the slower card's pace.** Put most of the model on the NVIDIA card.
 - **vLLM's Python API only.** vLLM's server (`vllm serve`) was not tested across the pair.
 - **VRAMShare's memory sharing did not make it faster on the test machine.** The RTX 3080 sits behind the chipset
-  there, and the RX 470 writes into its memory at about 2 GB/s, while the RTX 3080 reads system RAM at about 3 GB/s.
-  With the NVIDIA card on CPU lanes this may change; it is not measured.
+  there, and the RX 470 writes into its memory at about 2 GB/s, while the RTX 3080 reads system RAM at about 2.8 GB/s.
+  The library sees such a layout and takes system RAM by itself (it says so when it starts). With the NVIDIA card on
+  CPU lanes this may change; it is not measured.
 - **Not tested on this pair:** Strata (it runs all cards in one process), SGLang, DeepSpeed (it ran only with two
   NVIDIA cards in the library's test mode), fp8.
 

@@ -311,14 +311,17 @@ int main(int argc, char** argv) {
   printf("[rank %d] correctness: %d checks, %d failed, async error %d, %.1f s\n", g_rank, g_checks, g_fails, ae, now() - t0);
   fflush(stdout);
 
-  // speed: all-reduce fp32 and the moves, bytes per call -> time and bandwidth (algbw = bytes / time)
+  // speed: all-reduce fp32 and the moves, bytes per call -> time and bandwidth (algbw = bytes / time). The all-reduce
+  // is in place (as PyTorch's); XTEST_OUT_OF_PLACE=1: into another buffer (as vLLM's)
+  const bool oop = getenv("XTEST_OUT_OF_PLACE") && atoi(getenv("XTEST_OUT_OF_PLACE"));
   if (!quick) {
+    printf("[rank %d] all-reduce %s\n", g_rank, oop ? "out of place" : "in place");
     printf("[rank %d] %12s %12s %12s %12s %12s %12s\n", g_rank, "bytes", "allreduce us", "GB/s", "allgather us", "sendrecv us", "GB/s(sr)");
     for (size_t b = 4; b <= (256u << 20); b *= 4) {
       size_t n = b / 4;
       Buf a(b), o(2 * b);
       int it = b <= (1 << 20) ? 200 : b <= (16 << 20) ? 20 : 5;
-      double tar = timed(it, [&] { NC(ncclAllReduce(a.d, a.d, n, ncclFloat32, ncclSum, g_comm, g_st)); });
+      double tar = timed(it, [&] { NC(ncclAllReduce(a.d, oop ? o.d : a.d, n, ncclFloat32, ncclSum, g_comm, g_st)); });
       double tag = timed(it, [&] { NC(ncclAllGather(a.d, o.d, n, ncclFloat32, g_comm, g_st)); });
       double tsr = timed(it, [&] {
         NC(ncclGroupStart());

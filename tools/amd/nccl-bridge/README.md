@@ -73,12 +73,14 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `XCCL_TRANSPORT` | `auto` | `auto`: the VRAMShare lane when VRAMShare's `nvidia-drm` is loaded, otherwise system RAM; `vram`, `host`: exactly that, failing otherwise; `vram2`: both lanes in the receiving card's video memory (two NVIDIA cards in the test mode only) |
+| `XCCL_TRANSPORT` | `auto` | `auto`: the VRAMShare lane when VRAMShare's `nvidia-drm` is loaded and the layout suits it, otherwise system RAM (below); `vram`, `host`: exactly that, failing otherwise; `vram2`: both lanes in the receiving card's video memory (two NVIDIA cards in the test mode only) |
 | `XCCL_CHANNELS` | from the cards | parallel channels (one GPU block each); default: the smaller card's compute units / 4 (4-32): RX 470 8, RTX 3090 20 |
 | `XCCL_SLOT_KB` | 1024 | slot size per channel (two slots a channel) |
 | `XCCL_MIN_CHUNK_KB` | 64 / 4 | a call goes over as many channels as give each at least this much (64 above 8 channels, else 4) |
 | `XCCL_TIMEOUT` | 300 | seconds a transfer waits for the other card's process before it fails (a process that exits is noticed at once); 0: no limit |
 | `XCCL_INIT_TIMEOUT` | 1800 | seconds the start waits for the other side to connect (PyTorch creates its groups lazily, so one side can be minutes later); 0: no limit |
+| `XCCL_SPLIT` | 1 | 1: from `XCCL_SPLIT_MIN_KB` up, separate GPU blocks send and receive, so both directions of the link run at once (a call whose result overwrites its input, as PyTorch's all-reduce: from two chunks per channel, 16 MiB on the test machine); 0: each block alternates |
+| `XCCL_SPLIT_MIN_KB` | 1024 | the call size from which the split is used (below it the alternating schedule was faster) |
 | `XCCL_DEBUG` | 0 | 1: one line per call |
 | `XCCL_VERSION` | 22903 / 23007 | the NCCL / RCCL version reported |
 | `XCCL_ROLE` | - | `peer`: test mode, a second NVIDIA card plays the AMD side |
@@ -99,7 +101,7 @@ screen when it happens ("a transfer timed out waiting for the peer").
 
 | Program | What it checks |
 |---|---|
-| `xccl_test` | every collective x data type x operation x size against values on the CPU, then a hash of every output compared across the two sides; timings (`quick` or `full`) |
+| `xccl_test` | every collective x data type x operation x size against values on the CPU, then a hash of every output compared across the two sides; timings without `quick` (the all-reduce in place; `XTEST_OUT_OF_PLACE=1`: into another buffer) |
 | `graph_test` | calls captured in CUDA / HIP graphs and replayed with new inputs, the way vLLM decodes |
 | `split_test` | `ncclCommSplit`, one-rank communicators, groups on two streams, destroyed streams |
 | `abort_test` | `timeout`, `abort`, `exit`, `destroy`, `queued`, `abort2`, `splitabort`, `reinit`: what happens when the other side stops taking part |
@@ -115,9 +117,20 @@ the test suite 1,106 checks, 0 failed, through VRAMShare and through system RAM;
 both sides; vLLM 0.35 tensor and pipeline parallel with every token the RTX 3080's own; a model too big for the RTX 3080
 at 40 tokens per second across both. Details: [docs/results/amd.md](../../../docs/results/amd.md).
 
-On this machine the VRAMShare lane is no faster than system RAM: the RX 470 writes into the RTX 3080's memory at
-1.9 GB/s across the chipset, while the RTX 3080 reads system RAM at about 3.3 GB/s. With two NVIDIA cards on CPU lanes
-in the test mode, both lanes in video memory matched NCCL with direct P2P.
+**Which lane `auto` takes.** The VRAMShare lane is the AMD card writing straight into the NVIDIA card's memory. The
+system-RAM lane is the AMD card writing RAM and the NVIDIA card reading it from there. When the NVIDIA card sits
+behind a chipset or PCIe switch that the AMD card is not under, the direct writes have to cross into that chipset,
+and on the test machine that was the slower path: the RX 470 wrote into the RTX 3080's memory at 1.95 GB/s, while the
+RTX 3080 read system RAM at 2.8 GB/s. So `auto` takes system RAM there, and says so on the screen. With the NVIDIA card
+in a CPU slot, or both cards under one PCIe switch, it takes the VRAMShare lane. (With two NVIDIA cards on CPU lanes in
+the test mode, both lanes in video memory matched NCCL with direct P2P.)
+
+**What limits a pair whose NVIDIA card is behind the chipset.** One direction alone reached the slot's full speed
+(3.3 GB/s on PCIe 3.0 x4). Both directions at once shared about 3.6 GB/s between them, about 1.8 each way, and an
+all-reduce needs both. So from 1 MiB up the library sends and receives with separate GPU blocks (`XCCL_SPLIT`). On the
+test machine, all-reduces into another buffer (vLLM's) ran 8-12 % faster at 4-16 MiB (16 MiB: 1.71 against 1.53
+GB/s). All-reduces in place (PyTorch's) must send each part before overwriting it, so they split from two chunks per
+channel: 4-6 % faster at 16-64 MiB, and DDP training steps 5 % shorter (120 against 126 ms).
 
 ## Limits
 

@@ -13,6 +13,10 @@
   generated 37-40 tokens per second across it and a Radeon RX 470, against 1.2 with part of it in system RAM.
 - **The Radeon RX 400/500 software** for it, ROCm, PyTorch and vLLM built from upstream sources with reviewed patches:
   [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/gfx803/tools/gfx803-build), branch `gfx803`.
+- **The bridge, faster when the NVIDIA card sits behind the chipset**: `auto` reads the slot layout and takes system RAM
+  where that is the faster path (it was on the test machine), and from 1 MiB up the library sends and receives at
+  once. On the test machine all-reduces of 4-16 MiB ran 8-12 % faster (vLLM's) and DDP steps 5 % shorter
+  ([tools/amd/nccl-bridge](tools/amd/nccl-bridge/README.md#measured)).
 
 ## 2026-12-08
 
