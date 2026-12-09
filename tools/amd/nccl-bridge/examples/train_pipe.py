@@ -1,0 +1,308 @@
+# train_pipe.py: full fine-tuning of a model too big for any one of your cards, split across all of them as a pipeline:
+# one stage per card, NVIDIA and AMD mixed, any number of cards. Start it with run-group.sh (one rank per card, in the
+# order the stages should go) or run-pair.sh (two cards).
+#
+# The model: a Qwen3 model folder (config.json, model.safetensors or its shards) read with plain PyTorch, so the same
+# code runs on every card. Stage 0 holds the embedding table, the last stage the final norm and the output layer (a
+# copy of the table, trained apart, when the model ties them); the decoder layers in between are split by each card's
+# free memory (or --layers). Standard recipe: fp32 weights, gradients and AdamW's two moments (16 bytes per parameter),
+# autocast to bf16 on cards that have it (fp32 on the others: V100 and older), gradient checkpointing per layer,
+# cross-entropy in chunks. The pipeline: GPipe (every micro-batch forward, then every one backward), activations and
+# their gradients handed on with send / receive in fp32.
+#
+#   run-group.sh train_pipe.py --model <Qwen3 folder> [--layers 6,10,12] [--accum 8] [--seq 1024] [--steps 12]
+#   python train_pipe.py --model <folder>        # one card alone (world size 1): the reference for the losses
+#
+# Each step prints the loss (on the last stage), the time and tokens per second; the end prints "RESULT ... tokens/s"
+# and each stage's memory. Data: --text FILE (needs the tokenizers package), otherwise random token ids (seeded, the
+# same on every rank).
+import os
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+import argparse, json, struct, sys, time
+import torch, torch.nn as nn, torch.nn.functional as F
+import torch.distributed as dist
+from torch.utils.checkpoint import checkpoint
+
+p = argparse.ArgumentParser()
+p.add_argument("--model", required=True, help="a Qwen3 model folder (config.json, model.safetensors or shards)")
+p.add_argument("--layers", default="", help="decoder layers per stage, comma-separated (default: by free memory)")
+p.add_argument("--text", help="a text file to train on (default: random token ids)")
+p.add_argument("--seq", type=int, default=1024)
+p.add_argument("--accum", type=int, default=8, help="micro-batches per optimizer step (the pipeline's depth)")
+p.add_argument("--steps", type=int, default=12)
+p.add_argument("--warm", type=int, default=2, help="steps left out of the median")
+p.add_argument("--lr", type=float, default=1e-5)
+p.add_argument("--chunk", type=int, default=512, help="cross-entropy chunk, tokens")
+p.add_argument("--reserve", type=float, default=1.5, help="GiB per card kept free when splitting by memory")
+p.add_argument("--compute", default="auto", choices=["auto", "bf16", "fp32"],
+               help="each card's compute: auto = bf16 autocast where the card has bf16, fp32 elsewhere")
+a = p.parse_args()
+torch.manual_seed(0)
+
+world = int(os.environ.get("WORLD_SIZE", "1"))
+rank = int(os.environ.get("RANK", "0"))
+dev = torch.device("cuda", 0)
+torch.cuda.set_device(dev)
+name = torch.cuda.get_device_name(0)
+if world > 1:
+    dist.init_process_group("nccl", rank=rank, world_size=world)
+
+
+def log(*x):
+    print(f"[stage {rank}/{world} {name} {time.strftime('%H:%M:%S')}]", *x, flush=True)
+
+
+def gib(x):
+    return f"{x / 2**30:.2f} GiB"
+
+
+cfg = json.load(open(os.path.join(a.model, "config.json")))
+H, I, V, L = cfg["hidden_size"], cfg["intermediate_size"], cfg["vocab_size"], cfg["num_hidden_layers"]
+NH, NKV = cfg["num_attention_heads"], cfg["num_key_value_heads"]
+HD = cfg.get("head_dim", H // NH)
+EPS, THETA = cfg["rms_norm_eps"], cfg.get("rope_theta", 1e6)
+idx_file = os.path.join(a.model, "model.safetensors.index.json")
+WMAP = json.load(open(idx_file))["weight_map"] if os.path.exists(idx_file) else None
+
+
+def st_load(want):  # the tensors asked for, from model.safetensors or its shards
+    files = {}
+    for k in want:
+        files.setdefault(WMAP[k] if WMAP else "model.safetensors", []).append(k)
+    out = {}
+    dts = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
+    for fn, ks in files.items():
+        with open(os.path.join(a.model, fn), "rb") as f:
+            n = struct.unpack("<Q", f.read(8))[0]
+            hdr = json.loads(f.read(n))
+            for k in ks:
+                s, e = hdr[k]["data_offsets"]
+                f.seek(8 + n + s)
+                raw = bytearray(f.read(e - s))
+                out[k] = torch.frombuffer(raw, dtype=dts[hdr[k]["dtype"]]).view(hdr[k]["shape"]).clone()
+    return out
+
+
+class RMSNorm(nn.Module):
+    def __init__(s, d):
+        super().__init__(); s.weight = nn.Parameter(torch.ones(d))
+
+    def forward(s, x):
+        xf = x.float()
+        return s.weight * (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + EPS)).to(x.dtype)
+
+
+def rot_half(x):
+    x1, x2 = x.chunk(2, dim=-1)
+    return torch.cat((-x2, x1), dim=-1)
+
+
+class Layer(nn.Module):  # Qwen3's decoder layer
+    def __init__(s):
+        super().__init__()
+        s.q_proj = nn.Linear(H, NH * HD, bias=False); s.k_proj = nn.Linear(H, NKV * HD, bias=False)
+        s.v_proj = nn.Linear(H, NKV * HD, bias=False); s.o_proj = nn.Linear(NH * HD, H, bias=False)
+        s.q_norm = RMSNorm(HD); s.k_norm = RMSNorm(HD)
+        s.gate_proj = nn.Linear(H, I, bias=False); s.up_proj = nn.Linear(H, I, bias=False)
+        s.down_proj = nn.Linear(I, H, bias=False)
+        s.input_layernorm = RMSNorm(H); s.post_attention_layernorm = RMSNorm(H)
+
+    def forward(s, x, cos, sin):
+        b, t, _ = x.shape
+        h = s.input_layernorm(x)
+        q = s.q_norm(s.q_proj(h).view(b, t, NH, HD)).transpose(1, 2)
+        k = s.k_norm(s.k_proj(h).view(b, t, NKV, HD)).transpose(1, 2)
+        v = s.v_proj(h).view(b, t, NKV, HD).transpose(1, 2)
+        q, k = q.to(v.dtype), k.to(v.dtype)
+        c, sn = cos.to(q.dtype), sin.to(q.dtype)
+        q, k = q * c + rot_half(q) * sn, k * c + rot_half(k) * sn
+        o = F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
+        x = x + s.o_proj(o.transpose(1, 2).reshape(b, t, NH * HD))
+        h = s.post_attention_layernorm(x)
+        return x + s.down_proj(F.silu(s.gate_proj(h)) * s.up_proj(h))
+
+
+LAYER_NAMES = ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj", "self_attn.q_norm",
+               "self_attn.k_norm", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj", "input_layernorm",
+               "post_attention_layernorm")
+per_layer = H * NH * HD + 2 * H * NKV * HD + NH * HD * H + 3 * H * I + 2 * HD + 2 * H  # parameters of one layer
+per_table = V * H
+
+
+# ---- the split: which layers each stage holds
+def split_by_memory():
+    free = torch.cuda.mem_get_info()[0] / 2**30 - a.reserve
+    t = torch.tensor([free], dtype=torch.float64, device=dev)
+    allf = [torch.zeros_like(t) for _ in range(world)]
+    dist.all_gather(allf, t)
+    free = [x.item() for x in allf]
+    act = a.accum * a.seq * H * 4 / 2**30  # each layer's checkpointed input, every micro-batch, fp32
+    lay = per_layer * 16 / 2**30 + act      # a layer's training state + its checkpoints
+    fixed = [0.0] * world
+    fixed[0] += per_table * 16 / 2**30                                   # the embedding table
+    fixed[-1] += per_table * 16 / 2**30 + a.chunk * V * 4 * 3 / 2**30   # the output layer, its logits in chunks
+    room = [max(0.0, f - x) for f, x in zip(free, fixed)]
+    if sum(room) < L * lay:
+        sys.exit(f"the model needs about {L * lay + sum(fixed):.1f} GiB across the cards; they have {sum(free):.1f} GiB "
+                 f"free (each keeps {a.reserve} GiB): use more cards, a smaller --seq or --accum, or a smaller model")
+    want = [L * r / sum(room) for r in room]
+    n = [min(int(w), int(r // lay)) for w, r in zip(want, room)]
+    while sum(n) < L:  # the rest to the cards with the most room left
+        i = max(range(world), key=lambda j: room[j] - n[j] * lay)
+        n[i] += 1
+    return n, free
+
+
+if world > 1:
+    if a.layers:
+        counts = [int(x) for x in a.layers.split(",")]
+        if len(counts) != world or sum(counts) != L:
+            sys.exit(f"--layers lists {len(counts)} stages with {sum(counts)} layers; the run has {world} stages and "
+                     f"the model {L} layers")
+        frees = None
+    else:
+        counts, frees = split_by_memory()
+else:
+    counts, frees = [L], None
+first = sum(counts[:rank])
+mine = range(first, first + counts[rank])
+is_first, is_last = rank == 0, rank == world - 1
+if a.compute == "auto":
+    try:
+        bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
+    except TypeError:
+        bf16 = torch.cuda.is_bf16_supported()
+else:
+    bf16 = a.compute == "bf16"
+adt = torch.bfloat16 if bf16 else None
+if rank == 0:
+    log(f"model {os.path.basename(a.model.rstrip('/'))}: {L} layers, hidden {H}, vocab {V}; layers per stage {counts}"
+        + (f" (free GiB per card {[round(f + a.reserve, 1) for f in frees]})" if frees else ""))
+
+
+class Stage(nn.Module):
+    def __init__(s):
+        super().__init__()
+        s.embed = nn.Embedding(V, H) if is_first else None
+        s.layers = nn.ModuleList(Layer() for _ in mine)
+        s.norm = RMSNorm(H) if is_last else None
+        s.lm_head = nn.Linear(H, V, bias=False) if is_last else None
+
+    def load(s):
+        want = [f"model.layers.{i}.{n}.weight" for i in mine for n in LAYER_NAMES]
+        if is_first or is_last:
+            want.append("model.embed_tokens.weight")
+        if is_last:
+            want.append("model.norm.weight")
+            if "lm_head.weight" in (WMAP or {}):
+                want.append("lm_head.weight")
+        sd = st_load(want)
+        for j, l in enumerate(s.layers):
+            for n, prm in l.named_parameters():
+                top = n.split(".")[0]
+                pre = "mlp." if top in ("gate_proj", "up_proj", "down_proj") else (
+                    "self_attn." if top in ("q_proj", "k_proj", "v_proj", "o_proj", "q_norm", "k_norm") else "")
+                prm.data.copy_(sd[f"model.layers.{first + j}.{pre}{n}"].float())
+        if is_first:
+            s.embed.weight.data.copy_(sd["model.embed_tokens.weight"].float())
+        if is_last:
+            s.norm.weight.data.copy_(sd["model.norm.weight"].float())
+            s.lm_head.weight.data.copy_(sd.get("lm_head.weight", sd["model.embed_tokens.weight"]).float())
+
+    def forward(s, x, y=None):  # x: token ids (first stage) or the previous stage's activations
+        if is_first:
+            x = s.embed(x)
+        t = x.shape[1]
+        cos, sin = rope(t, x.device)
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=adt is not None):
+            for l in s.layers:
+                x = checkpoint(l, x, cos, sin, use_reentrant=False)
+            if not is_last:
+                return x.float()
+
+            def ce(hc, yc):
+                return F.cross_entropy(s.lm_head(s.norm(hc)).float().view(-1, V), yc.reshape(-1), reduction="sum")
+            tot = 0
+            for i in range(0, t, a.chunk):
+                tot = tot + checkpoint(ce, x[:, i:i + a.chunk], y[:, i:i + a.chunk], use_reentrant=False)
+            return tot
+
+
+def rope(t, device):
+    inv = 1.0 / (THETA ** (torch.arange(0, HD, 2, device=device, dtype=torch.float32) / HD))
+    fr = torch.arange(t, device=device, dtype=torch.float32)[:, None] * inv[None]
+    emb = torch.cat((fr, fr), -1)
+    return emb.cos()[None, None], emb.sin()[None, None]
+
+
+model = Stage()
+model.load()
+model.to(dev)
+nparams = sum(q.numel() for q in model.parameters())
+opt = torch.optim.AdamW(model.parameters(), lr=a.lr, fused=True)
+log(f"layers {mine.start}-{mine.stop - 1}{' + embedding' if is_first else ''}{' + norm and output layer' if is_last else ''}: "
+    f"{nparams / 1e9:.3f} B parameters, {'bf16' if adt else 'fp32'} compute")
+
+if a.text:
+    from tokenizers import Tokenizer
+    ids = torch.tensor(Tokenizer.from_file(os.path.join(a.model, "tokenizer.json")).encode(
+        open(a.text, encoding="utf-8").read()).ids)
+else:
+    ids = torch.randint(0, V, (1 << 20,), generator=torch.Generator().manual_seed(1))
+NTOK = ids.numel()
+
+
+def batch(step, mb):  # the same tokens on every rank
+    idx = (torch.arange(a.seq + 1) + (step * a.accum + mb) * a.seq) % NTOK
+    t = ids[idx][None]
+    return t[:, :-1].to(dev), t[:, 1:].to(dev)
+
+
+times, peak = [], 0
+for step in range(a.steps):
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    ins, outs = [], []
+    for mb in range(a.accum):  # every micro-batch forward
+        x, y = batch(step, mb)
+        if not is_first:
+            x = torch.empty(1, a.seq, H, device=dev)
+            dist.recv(x, src=rank - 1)
+            x.requires_grad_()
+        o = model(x, y if is_last else None)
+        if is_last:
+            o = o / (a.accum * a.seq)
+        else:
+            dist.send(o.detach(), dst=rank + 1)
+        ins.append(x)
+        outs.append(o)
+    for mb in reversed(range(a.accum)):  # every micro-batch backward, the last first
+        if is_last:
+            outs[mb].backward()
+        else:
+            g = torch.empty(1, a.seq, H, device=dev)
+            dist.recv(g, src=rank + 1)
+            outs[mb].backward(g)
+        if not is_first:
+            dist.send(ins[mb].grad, dst=rank - 1)
+    opt.step()
+    opt.zero_grad(set_to_none=True)
+    loss = sum(o.detach() for o in outs) if is_last else torch.zeros((), device=dev)
+    if world > 1:
+        dist.broadcast(loss, src=world - 1)
+    torch.cuda.synchronize()
+    dt = time.perf_counter() - t0
+    if step >= a.warm:
+        times.append(dt)
+    peak = max(peak, torch.cuda.max_memory_allocated())
+    if rank == 0:
+        log(f"step {step:3d} loss {loss.item():.5f}  {dt:6.2f} s  {a.accum * a.seq / dt:7.0f} tokens/s")
+
+if times:
+    med = sorted(times)[len(times) // 2]
+    if rank == 0:
+        log(f"RESULT {world} stage(s): median {med:.2f} s a step, {a.accum * a.seq / med:.0f} tokens/s")
+log(f"peak memory {gib(peak)} of {gib(torch.cuda.get_device_properties(0).total_memory)}")
+if world > 1:
+    dist.barrier()
+    dist.destroy_process_group()

@@ -5,6 +5,20 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-10
+
+- **The NCCL bridge takes more than two cards** ([tools/amd/nccl-bridge](tools/amd/nccl-bridge/README.md#more-than-two-cards)):
+  any number of NVIDIA and AMD cards in one job, one process per card; the cards of one vendor talk through that
+  vendor's own NCCL or RCCL, the two vendors through the bridge. `examples/run-group.sh` starts a script on every card;
+  `tests/group_test.cpp` checks every collective on any number of ranks. Tested on three RTX 3090s, one playing the AMD
+  card; not yet with a real AMD card among three or more.
+- `examples/train_pipe.py`: full fine-tuning of a model too big for any one card, as a pipeline across all of them
+  (stages split by each card's free memory).
+- `examples/train_check.py`: any number of ranks, `--rows` (each card its own share of the batch, the training still
+  the same as one card's), `--compress bf16`, `--accum`. `examples/torch_check.py`: any number of ranks.
+- `build.sh` builds for several card generations at once (`cuda sm_50,sm_61,sm_70,sm_75,sm_86`, `hip gfx803,gfx1030`);
+  the CUDA side now also builds for Maxwell and Pascal cards (sm_50-62; not yet run on one).
+
 ## 2026-12-09
 
 - **An hour under load** on the RX 6800 XT + RTX 3080: 96 rounds of the bridge's checks, PyTorch's distributed

@@ -426,6 +426,24 @@ The loss was the same, step for step. PyTorch's own gloo backend, without this r
 took 3 GB of the RX 470's 4 GB; a model that needs more moved would put layers on the AMD card, at its pace (not
 measured). All numbers, and what was not measured: [RX 400/500: training](amd/rx-400-500.md#training).
 
+<a id="more-than-two-cards"></a>
+**More than two cards.** The library also makes one job of three or more cards, NVIDIA and AMD mixed, one process per
+card ([how](../tools/amd/nccl-bridge/README.md#more-than-two-cards)). `examples/run-group.sh` starts a script on every
+card (NVIDIA cards first, then AMD cards, or the order in `CARDS`), and
+[`examples/train_pipe.py`](../tools/amd/nccl-bridge/examples/train_pipe.py) trains a model too big for any one of them
+as a pipeline across all of them, each card holding as many layers as its free memory allows:
+
+```bash
+CUDA_PY=~/venv-cuda/bin/python examples/run-group.sh examples/torch_check.py
+M=$(ls -d ~/.cache/huggingface/hub/models--Qwen--Qwen3-1.7B/snapshots/*/ | head -1)
+CUDA_PY=~/venv-cuda/bin/python examples/run-group.sh examples/train_pipe.py --model $M
+```
+
+Expected: `... checks, 0 failed` from every card, then the layers each card took and a line per step with the loss.
+Tested so far on three RTX 3090s, one of them playing the AMD card: Qwen3-1.7B (2 billion parameters with its own
+output layer, about 32 GB of training state) trained across the three at 4,960 tokens per second, and ran out of memory
+on one alone. With a real AMD card among three or more cards: not tested yet.
+
 <a id="pytorch-and-vllm-step-4"></a>
 ### Step 4: one model in vLLM
 
@@ -464,7 +482,9 @@ the rest.
 <a id="pytorch-and-vllm-limits"></a>
 ### Limits of this part
 
-- **One NVIDIA card and one AMD card.** Three or more cards in one job are not supported.
+- **Tested with real cards as pairs: one NVIDIA card, one AMD card.** Three or more cards in one job work in the
+  library ([above](#more-than-two-cards)), tested with three NVIDIA cards, one playing the AMD card; not yet with a real
+  AMD card among them.
 - **Tested pairs:** [which AMD card](#which-amd-card). Newer AMD cards would use AMD's own ROCm PyTorch instead of
   our image.
 - **The pair runs at the slower card's pace.** Put most of the model on the NVIDIA card.

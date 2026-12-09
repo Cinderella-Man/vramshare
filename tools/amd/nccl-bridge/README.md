@@ -3,7 +3,9 @@
 - **What you get:** PyTorch training and vLLM run one job across an NVIDIA card and an AMD card in one machine, with no
   change to them. On the test machine a model too big for vLLM on the RTX 3080 ran across it and a Radeon RX 470 at
   37-40 tokens per second, against 5 with vLLM's own CPU offload (llama.cpp runs that model on the RTX 3080 alone).
-- **Who it is for:** you have one NVIDIA card and one AMD card, and a program that uses NCCL on NVIDIA pairs
+- **More than two cards:** any number of NVIDIA and AMD cards in one job, one process per card
+  ([below](#more-than-two-cards)).
+- **Who it is for:** you have an NVIDIA card and an AMD card (or more of either), and a program that uses NCCL on NVIDIA pairs
   (PyTorch's `nccl` backend, vLLM, DeepSpeed). The steps for people are on [docs/amd.md](../../../docs/amd.md#pytorch-and-vllm-across-both-cards);
   this page is the reference.
 - **What you need first:** a CUDA PyTorch for the NVIDIA card and a ROCm PyTorch for the AMD card; `nvcc` and the
@@ -30,9 +32,11 @@ ROCm's import functions refuse memory that another driver shared.
 ```bash
 ./build.sh cuda sm_86      # NVIDIA side (sm_86: RTX 30xx; sm_75 RTX 20xx, sm_89 RTX 40xx): build-cuda/libnccl.so.2
 ./build.sh hip gfx803      # AMD side, in the ROCm environment (gfx803: RX 470/480/570/580; gfx1030: RX 6800/6800 XT/6900 XT): build-hip/librccl.so.1
+./build.sh cuda sm_50,sm_61,sm_70,sm_75,sm_86   # several card generations in one machine (CUDA 12.x: CUDA 13 builds sm_75 and up only)
+./build.sh hip gfx803,gfx1030                    # two AMD chips
 ```
 
-Expected: each prints its folder with the library and four test programs. The CUDA build includes
+Expected: each prints its folder with the library and five test programs. The CUDA build includes
 [`../vramshare_cuda.h`](../vramshare_cuda.h) and links `libvulkan.so.1`; set `VULKAN_INC=<dir>` when the Vulkan
 headers are not installed.
 
@@ -67,12 +71,14 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
 
 | File | What it checks or does |
 |---|---|
-| [`examples/torch_check.py`](examples/torch_check.py) | every `torch.distributed` operation through the `nccl` backend, against values computed on the CPU: 471 checks |
-| [`examples/train_check.py`](examples/train_check.py) | a small training job with DDP or FSDP2 across both cards, against the same job on one card |
+| [`examples/torch_check.py`](examples/torch_check.py) | every `torch.distributed` operation through the `nccl` backend, against values computed on the CPU, on any number of ranks (about 470 checks on two, 515 on three) |
+| [`examples/train_check.py`](examples/train_check.py) | a small training job with DDP or FSDP2 across the cards, against the same job on one card; `--rows` for cards of different speeds, `--compress bf16` (half the bytes on the link), `--accum` |
 | [`examples/one_process.cpp`](examples/one_process.cpp) | both vendors in one process: the CUDA and the ROCm build of this library loaded side by side, a thread per card, one communicator; all-reduce checked on both cards |
+| [`examples/train_pipe.py`](examples/train_pipe.py) | full fine-tuning of a model too big for any one card, as a pipeline across any number of cards: each card a stage, its share of the layers by its free memory |
 | [`examples/train_big.py`](examples/train_big.py) | full fine-tuning of a model too big for the NVIDIA card, its embedding table on the AMD card (`--mode pair`), or in system RAM, or on the NVIDIA card alone, for comparison ([results](../../../docs/results/amd.md#training-a-model-too-big-for-the-rtx-3080-every-way-measured)) |
 | [`examples/vllm_pair.py`](examples/vllm_pair.py) | one model in vLLM on one card, or across both (`--tp 2`, `--pp 2`); prints the token ids per prompt and the speed |
 | [`examples/run-pair.sh`](examples/run-pair.sh) | starts a script on both cards with the library and the settings |
+| [`examples/run-group.sh`](examples/run-group.sh) | the same for three or more cards, one rank per card |
 
 <a id="both-vendors-in-one-process"></a>
 ## Both vendors in one process
@@ -94,6 +100,42 @@ ROCm lib folder is `/opt/rocm/lib` with ROCm installed, or AMD's image's own run
 6800 XT and an RTX 3080 it was right on every route and as fast as two processes (64 MiB: 27.4 ms over `vram`, 34.0 ms
 through system RAM).
 
+<a id="more-than-two-cards"></a>
+## More than two cards
+
+Three or more cards (or two of the same vendor) make one job the same way: one process per card, the library preloaded
+in each. Inside, the cards of one vendor talk through that vendor's own library: NCCL among the NVIDIA cards (on
+GeForce cards VRAMShare's NCCL fork moves their data card to card, stock NCCL through system RAM), RCCL among the AMD
+cards. Between the vendors, every NVIDIA and AMD pair has this library's two-card link. Each call is made of the two:
+an all-reduce is the NVIDIA cards' all-reduce and the AMD cards' all-reduce, then the two lowest ranks' all-reduce
+across the vendors, then each vendor's broadcast. Every collective, send and receive (in groups too) and
+`ncclCommSplit` work this way, with every rank's result checked against the CPU.
+
+[`examples/run-group.sh`](examples/run-group.sh) starts one Python script on every card (NVIDIA cards first, then AMD
+cards, or the list in `CARDS`), with the library preloaded:
+
+```bash
+CUDA_PY=~/venv-cuda/bin/python AMD_IMAGE=rocm/pytorch:... examples/run-group.sh examples/torch_check.py
+CARDS="nvidia:0 nvidia:1 amd:0" MEM_CAP=2500M examples/run-group.sh examples/train_check.py --mode ddp --backend nccl --rows 64,32,16
+```
+
+Expected: each rank's lines with `[r<rank> nvidia:<i>]` or `[r<rank> amd:<i>]` in front, `... checks, 0 failed` on
+every rank, then `exit: 0 0 0`. `--rows` gives each card its own share of every batch (a fast card more); the loss is
+weighted so the training is the same as one card on all the rows. `MEM_CAP` keeps each rank under a memory cap, for a
+machine with little RAM.
+
+The vendor's own library: `XCCL_GROUP_LIB` (NVIDIA) or `AMD_GROUP_LIB` (AMD) in `run-group.sh`, or by default the one
+that came with the rank's PyTorch. PyTorch loads that one itself at `import torch`, where its calls would meet this
+library's; so the library loads a private copy of it, made once in `~/.cache/vramshare` (about 240 MB for NCCL) and
+shared by every rank.
+
+Tested on three RTX 3090s (PCIe 4.0 x8 and x4), one of them playing the AMD card (the test mode below), in six
+orders: every check of `group_test` and `torch_check.py` right on every rank (one skipped: PyTorch 2.13 passes a bf16
+premul factor wrongly, and stock NCCL gives the same wrong result), DDP and FSDP2 losses the same as one card's at
+every printed digit, with even and uneven batches. With a real AMD card among three or more cards: not tested yet.
+Speed on that machine: an all-reduce of 16 MiB took 6.7 ms across the three (2.5 GB/s), against 2.7 ms for the two
+NVIDIA cards alone through NCCL, because the parts run one after the other.
+
 ## Settings (environment; rank 0's value wins where both must agree)
 
 | Variable | Default | Meaning |
@@ -110,6 +152,8 @@ through system RAM).
 | `XCCL_DEBUG` | 0 | 1: one line per call |
 | `XCCL_VERSION` | 22903 / 23007 | the NCCL / RCCL version reported |
 | `XCCL_ROLE` | - | `peer`: test mode, a second NVIDIA card plays the AMD side |
+| `XCCL_GROUP_LIB` | PyTorch's | more than two cards: the vendor's own library for the cards of that vendor (NCCL's `libnccl.so.2`, RCCL's `librccl.so.1`) |
+| `XCCL_CACHE_DIR` | `~/.cache/vramshare` | where the private copy of that library is kept |
 
 ## What is supported
 
@@ -132,6 +176,7 @@ what it read ("block 0, channel 0, receiving: the peer's data: waited for 4, rea
 | `graph_test` | calls captured in CUDA / HIP graphs and replayed with new inputs, the way vLLM decodes |
 | `split_test` | `ncclCommSplit`, one-rank communicators, groups on two streams, destroyed streams |
 | `abort_test` | `timeout`, `abort`, `exit`, `destroy`, `queued`, `abort2`, `splitabort`, `reinit`: what happens when the other side stops taking part |
+| `group_test` | any number of ranks (`RANK`, `WORLD_SIZE`): every collective, seven data types, every root, send and receive rings, all-to-all, split, against values on the CPU; then the time of an all-reduce |
 
 Run each as two processes with the same id file: `RANK=0 build-cuda/xccl_test /tmp/id quick` on the NVIDIA side and
 `RANK=1 build-hip/xccl_test /tmp/id quick` on the AMD side (in its container, with `/tmp` shared). Expected:
@@ -183,7 +228,8 @@ system RAM. Other NVIDIA + AMD training we found also joins separate machines ov
 
 ## Limits
 
-- **Two cards: one NVIDIA, one AMD**, in one machine. Three or more cards are not supported.
+- **One machine.** Two cards, or more ([above](#more-than-two-cards): tested with three NVIDIA cards, one playing the
+  AMD card; not yet with a real AMD card among three or more).
 - **Two AMD cards tested, each with an RTX 3080:** a Radeon RX 470 (gfx803) and an RX 6800 XT (gfx1030). On an RX 6000
   or newer, `vram` and `vram2` need `amdgpu_nv_peer` built with `pahole` (it maps the NVIDIA card's memory uncached
   there; without it the checks fail from 4 MiB up). With the RX 6800 XT, DDP training ran 20 % faster over `vram` than

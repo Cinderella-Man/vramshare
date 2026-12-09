@@ -1,15 +1,19 @@
-"""train_check.py: one training job across a CUDA rank and a ROCm rank.
+"""train_check.py: one training job across cards of any vendor, one process per card (two or more).
 
-A student MLP learns a fixed teacher MLP (MSE). Every step draws a global batch of 2*B rows on the CPU from a seed
-(identical on every rank and build); rank r trains on rows r*B..(r+1)*B. The single-card run trains on all 2*B rows
-and prints the loss of each half, so its numbers line up with the two ranks' numbers line by line.
+A student MLP learns a fixed teacher MLP (MSE). Every step draws a global batch on the CPU from a seed (identical on
+every rank and build); rank r trains on its own rows of it (--batch each, or --rows per rank for cards of different
+speeds: each rank's loss is then weighted by its share, so the gradient is still the mean over all rows). The
+single-card run trains on all the rows and prints the loss of each rank's part, so its numbers line up with the
+ranks' numbers line by line.
 
-  python train_check.py --mode single                    # one card, all rows
-  RANK=.. WORLD_SIZE=2 MASTER_ADDR=.. MASTER_PORT=.. python train_check.py --mode ddp --backend gloo|nccl
-  ... --mode fsdp --backend nccl                         # FSDP2 (fully_shard)
+  python train_check.py --mode single [--ranks N] [--rows ...]      # one card, all rows
+  RANK=.. WORLD_SIZE=.. MASTER_ADDR=.. MASTER_PORT=.. python train_check.py --mode ddp --backend gloo|nccl
+  ... --mode fsdp --backend nccl                                    # FSDP2 (fully_shard)
+  ... --compress bf16      DDP sends the gradients in bf16 (PyTorch's own hook): half the bytes on the link
+  ... --accum 4            4 micro-batches a step, one all-reduce (DDP's no_sync on the others)
 
-Prints one line per step (loss of each half, step time) and at the end the median step time and, for DDP, the
-largest parameter difference between the ranks (compared on the CPU over a gloo group).
+Prints one line per step (loss of each part, step time) and at the end the median step time and rows per second and,
+for DDP, the largest parameter difference between the ranks (compared on the CPU over a gloo group).
 """
 import argparse
 import os
@@ -37,6 +41,14 @@ p.add_argument("--dtype", default="float32", choices=["float32", "float16"])
 p.add_argument("--bucket-mb", type=float, default=25.0)
 p.add_argument("--device-id", action="store_true",
                help="init_process_group(device_id=...): eager NCCL init, so new groups are made by ncclCommSplit")
+p.add_argument("--compress", choices=["none", "bf16", "fp16"], default="none",
+               help="ddp: send the gradients in bf16 / fp16 (PyTorch's own DDP comm hook): half the bytes on the link")
+p.add_argument("--rows", default="",
+               help="rows per rank, comma-separated (e.g. 64,32,16 for a fast, a middle and a slow card); each rank's "
+                    "loss is weighted by its share, so the gradient is still the mean over all rows (default: --batch each)")
+p.add_argument("--ranks", type=int, default=2, help="single: how many ranks' data the one-card run stands for")
+p.add_argument("--accum", type=int, default=1,
+               help="micro-batches per optimizer step; ddp all-reduces only on the last one (no_sync on the others)")
 p.add_argument("--hsdp", action="store_true",
                help="fsdp on a 2-D mesh (1 x world: replicate x shard), so PyTorch makes a one-rank group too")
 args = p.parse_args()
@@ -81,6 +93,9 @@ if args.mode != "single":
         from torch.nn.parallel import DistributedDataParallel as DDP
 
         model = DDP(student, device_ids=[0], bucket_cap_mb=args.bucket_mb)
+        if args.compress != "none":
+            from torch.distributed.algorithms.ddp_comm_hooks import default_hooks as dh
+            model.register_comm_hook(None, dh.bf16_compress_hook if args.compress == "bf16" else dh.fp16_compress_hook)
     else:
         from torch.distributed.device_mesh import init_device_mesh
         from torch.distributed.fsdp import fully_shard
@@ -97,31 +112,46 @@ else:
 
 opt = torch.optim.SGD(model.parameters(), lr=args.lr, momentum=0.9)
 B = args.batch
+W = world if world > 1 else args.ranks
+rows = [int(v) for v in args.rows.split(",")] if args.rows else [B] * W
+assert len(rows) == W, f"--rows lists {len(rows)} ranks, the run has {W}"
+off = [sum(rows[:r]) for r in range(W)]
+total = sum(rows)
+weight = rows[rank] * world / total if world > 1 else 1.0  # DDP / FSDP average over ranks: this makes it the row mean
 print(f"[rank {rank}] {name}, {build}, mode {args.mode}, backend {args.backend if world > 1 else '-'}, "
-      f"{nparams/1e6:.1f} M parameters, {B} rows per rank", flush=True)
+      f"{nparams/1e6:.1f} M parameters, rows per rank {rows}", flush=True)
 
+import contextlib
+
+A = args.accum
 times = []
 for step in range(args.steps):
-    g = torch.Generator().manual_seed(1000 + step)
-    x = torch.randn(2 * B, args.din, generator=g)
-    with torch.no_grad():
-        y = teacher(x.to(dev))
-    if world > 1:
-        xs, ys = x[rank * B:(rank + 1) * B].to(dev), y[rank * B:(rank + 1) * B]
-    else:
-        xs, ys = x.to(dev), y
+    batches = []
+    for k in range(A):
+        g = torch.Generator().manual_seed(1000 + step * A + k)
+        x = torch.randn(total, args.din, generator=g)
+        with torch.no_grad():
+            y = teacher(x.to(dev))
+        if world > 1:
+            a, b = off[rank], off[rank] + rows[rank]
+            batches.append((x[a:b].to(dev), y[a:b]))
+        else:
+            batches.append((x.to(dev), y))
     torch.cuda.synchronize()
     t0 = time.perf_counter()
     opt.zero_grad(set_to_none=True)
-    out = model(xs)
-    if world > 1:
-        loss = nn.functional.mse_loss(out, ys)
-        halves = [loss.detach()]
-    else:
-        loss = nn.functional.mse_loss(out, ys)  # the mean over 2B rows = the mean of the two halves' means
-        with torch.no_grad():
-            halves = [nn.functional.mse_loss(out[:B], ys[:B]), nn.functional.mse_loss(out[B:], ys[B:])]
-    loss.backward()
+    for k, (xs, ys) in enumerate(batches):
+        last = k == A - 1
+        ctx = model.no_sync() if (args.mode == "ddp" and not last) else contextlib.nullcontext()
+        with ctx:
+            out = model(xs)
+            loss = nn.functional.mse_loss(out, ys)  # this rank's rows (one card: all of them)
+            if world > 1:
+                halves = [loss.detach()]
+            else:
+                with torch.no_grad():  # each rank's part, to compare with the ranks' own losses
+                    halves = [nn.functional.mse_loss(out[o:o + n], ys[o:o + n]) for o, n in zip(off, rows)]
+            (loss * weight / A).backward()
     opt.step()
     torch.cuda.synchronize()
     dt = time.perf_counter() - t0
@@ -131,7 +161,8 @@ for step in range(args.steps):
           flush=True)
 
 med = statistics.median(times) if times else float("nan")
-print(f"[rank {rank}] median step {med*1e3:.2f} ms over steps 3-{args.steps-1}", flush=True)
+print(f"[rank {rank}] median step {med*1e3:.2f} ms over steps 3-{args.steps-1}; {total * A / med:.0f} rows/s "
+      f"(both ranks; accum {A}, compress {args.compress})", flush=True)
 
 if args.mode == "ddp":
     flat = torch.cat([q.detach().reshape(-1).double().cpu() for q in model.module.parameters()])

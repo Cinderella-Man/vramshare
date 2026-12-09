@@ -128,12 +128,26 @@ static uint64_t lane_bytes(int nc, uint64_t slot) {  // rounded to 2 MiB: ROCr r
 
 // ---------------------------------------------------------------- device side
 #if XCCL_CUDA
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700
+// Maxwell and Pascal (sm_50-62) have no ld.acquire / st.release: a volatile access and a system-wide fence after the
+// load, before the store, as NCCL did for them
+__device__ inline uint64_t ld_acq(uint64_t* p) {
+  uint64_t v = *(volatile uint64_t*)p;
+  __threadfence_system();
+  return v;
+}
+__device__ inline void st_rel(uint64_t* p, uint64_t v) {
+  __threadfence_system();
+  *(volatile uint64_t*)p = v;
+}
+#else
 __device__ inline uint64_t ld_acq(uint64_t* p) {
   uint64_t v;
   asm volatile("ld.acquire.sys.global.u64 %0, [%1];" : "=l"(v) : "l"(p) : "memory");
   return v;
 }
 __device__ inline void st_rel(uint64_t* p, uint64_t v) { asm volatile("st.release.sys.global.u64 [%0], %1;" ::"l"(p), "l"(v) : "memory"); }
+#endif
 __device__ inline uint64_t now_ticks() {
   uint64_t t;
   asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
@@ -581,8 +595,10 @@ struct RelaxedCapture {
 };
 
 // ---------------------------------------------------------------- the communicator
+struct Multi;  // multi.h: three or more ranks, or two of one vendor
 struct ncclComm {
   int rank = 0, nranks = 2, dev = 0;
+  Multi* multi = nullptr;
   uint64_t nonce = 0;  // from the unique id: the same on both ranks (orders communicators within a group)
   int sock = -1;
   int nc = 8;
@@ -916,13 +932,17 @@ static void comm_free(ncclComm* c, bool abort);
 static void sweep_aborted();
 static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body, int rank);
 
+static ncclResult_t multi_init(ncclComm_t* out, int nranks, const IdBody& body, int rank);
+static ncclResult_t multi_same_vendor(ncclComm* c, ncclComm_t* out, int rank, const char* vendor);
+
 static ncclResult_t comm_init(ncclComm_t* out, int nranks, const ncclUniqueId& id, int rank) {
   if (nranks == 1 && rank == 0) return comm_init_single(out);
-  if (nranks != 2) return fail(ncclInvalidUsage, "this prototype serves 1 or 2 ranks (got %d)", nranks);
-  if (rank < 0 || rank > 1) return fail(ncclInvalidArgument, "rank %d", rank);
+  if (nranks < 1) return fail(ncclInvalidArgument, "%d ranks", nranks);
   IdBody body;
   memcpy(&body, id.internal, sizeof body);
   if (memcmp(body.magic, "XCCL0001", 8) != 0) return fail(ncclInvalidArgument, "unique id not from xccl (another NCCL on the other rank?)");
+  if (nranks > 2) return multi_init(out, nranks, body, rank);  // multi.h
+  if (rank < 0 || rank > 1) return fail(ncclInvalidArgument, "rank %d", rank);
   auto* c = new ncclComm();
   c->rank = rank;
   c->nonce = body.nonce;
@@ -987,7 +1007,7 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   char pbus[64] = "-";  // the peer's PCI address (a build from before 2026-12-09 doesn't send it: 6 fields)
   const int nf = sscanf(hello.c_str(), "HELLO %15s %d %d %llu %15s %llu %63s", pv, &pncSet, &pncSuggest, &pslot, ptr, &pminSet, pbus);
   if (nf != 6 && nf != 7) return fail(ncclInternalError, "bad hello '%s' (the same xccl on both ranks?)", hello.c_str());
-  if (strcmp(pv, myVendor) == 0) return fail(ncclInvalidUsage, "both ranks are %s cards: this prototype pairs one NVIDIA and one AMD card", pv);
+  if (strcmp(pv, myVendor) == 0) return multi_same_vendor(c, out, rank, myVendor);  // both NVIDIA or both AMD: multi.h
   if (peerRole && strcmp(pv, "nvidia") != 0) return fail(ncclInvalidUsage, "the peer is a %s card: one rank must be the NVIDIA card that owns the lanes", pv);
   // rank 0's settings
   const int ncSet0 = rank == 0 ? myNcSet : pncSet, ncSet1 = rank == 0 ? pncSet : myNcSet;
@@ -1568,9 +1588,13 @@ static ncclResult_t submit(ncclComm* c, int kind, const Xfer& x, gpuStream_t st,
   return launch(c, x, st);
 }
 
+static ncclResult_t flush_ops(std::vector<Pending>& ops);
 static ncclResult_t flush_group() {
   std::vector<Pending> ops;
   ops.swap(g_pending);
+  return flush_ops(ops);
+}
+static ncclResult_t flush_ops(std::vector<Pending>& ops) {
   // collectives in order; per communicator, the i-th send and the i-th receive in one kernel. Across communicators
   // by their unique id's nonce, the same on both ranks: NCCL lets ranks list a group's calls in any order
   std::stable_sort(ops.begin(), ops.end(), [](const Pending& a, const Pending& b) { return a.comm->nonce < b.comm->nonce; });
@@ -1660,6 +1684,9 @@ static ncclResult_t flush_group() {
   return ncclSuccess;
 }
 
+XAPI ncclResult_t ncclGetUniqueId(ncclUniqueId* id);
+#include "multi.h"
+
 // ---------------------------------------------------------------- the API
 XAPI ncclResult_t ncclGetVersion(int* v) {
   if (dbg()) logf("ncclGetVersion");
@@ -1724,6 +1751,11 @@ static void release_resources(ncclComm* c);
 // current), in relaxed capture mode (another thread may be capturing a graph).
 static void comm_free(ncclComm* c, bool abort) {
   if (!c) return;
+  if (c->multi) {  // its pairs and its group free themselves
+    multi_release(c, abort);
+    delete c;
+    return;
+  }
   RelaxedCapture relaxed;
   int prevDev = -1;
   if (GPU(GetDevice)(&prevDev) == GPU(Success) && prevDev != c->dev) (void)GPU(SetDevice)(c->dev);
@@ -1838,6 +1870,7 @@ XAPI ncclResult_t ncclCommCuDevice(const ncclComm_t c, int* d) {
 XAPI ncclResult_t ncclCommUserRank(const ncclComm_t c, int* r) {
   if (dbg()) logf("ncclCommUserRank"); *r = c->rank; return ncclSuccess; }
 XAPI ncclResult_t ncclCommGetAsyncError(ncclComm_t c, ncclResult_t* e) {
+  if (c && c->multi) return m_async_error(c, e);
   if (c && c->errHost && __atomic_load_n(c->errHost, __ATOMIC_ACQUIRE)) {
     report_stop(c);
     c->asyncErr = ncclRemoteError;
@@ -1859,20 +1892,27 @@ XAPI ncclResult_t ncclGroupEnd() {
   if (dbg()) logf("ncclGroupEnd");
   if (g_groupDepth <= 0) return fail(ncclInvalidUsage, "ncclGroupEnd without ncclGroupStart");
   if (--g_groupDepth > 0) return ncclSuccess;
-  return flush_group();
+  ncclResult_t r = flush_group();
+  std::vector<MOp> mo;
+  mo.swap(g_mpending);
+  if (r == ncclSuccess && !mo.empty()) r = m_flush(mo);  // N-rank communicators' sends and receives (multi.h)
+  return r;
 }
 XAPI ncclResult_t ncclGroupSimulateEnd(void*) {
   if (g_groupDepth > 0) g_groupDepth--;
   g_pending.clear();
+  g_mpending.clear();
   return ncclSuccess;
 }
 
 XAPI ncclResult_t ncclAllReduce(const void* send, void* recv, size_t count, ncclDataType_t t, ncclRedOp_t op, ncclComm_t c, gpuStream_t st) {
+  if (c && c->multi) return m_allreduce(c->multi, send, recv, count, t, op, st);
   Xfer x;
   x.outSrc = send; x.outCount = count; x.inDst = recv; x.inLocal = send; x.inCount = count; x.type = t; x.op = op;
   return submit(c, 0, x, st, "ncclAllReduce");
 }
 XAPI ncclResult_t ncclBroadcast(const void* send, void* recv, size_t count, ncclDataType_t t, int root, ncclComm_t c, gpuStream_t st) {
+  if (c && c->multi) return m_broadcast(c->multi, send, recv, count, t, root, st);
   Xfer x;
   x.type = t;
   if (c->rank == root) { x.outSrc = send; x.outCount = count; x.lcSrc = send; x.lcDst = recv; x.lcBytes = count * type_size(t); }
@@ -1883,6 +1923,7 @@ XAPI ncclResult_t ncclBcast(void* buf, size_t count, ncclDataType_t t, int root,
   return ncclBroadcast(buf, buf, count, t, root, c, st);
 }
 XAPI ncclResult_t ncclReduce(const void* send, void* recv, size_t count, ncclDataType_t t, ncclRedOp_t op, int root, ncclComm_t c, gpuStream_t st) {
+  if (c && c->multi) return m_reduce(c->multi, send, recv, count, t, op, root, st);
   Xfer x;
   x.type = t; x.op = op;
   if (c->rank == root) { x.inDst = recv; x.inLocal = send; x.inCount = count; }
@@ -1890,6 +1931,7 @@ XAPI ncclResult_t ncclReduce(const void* send, void* recv, size_t count, ncclDat
   return submit(c, 0, x, st, "ncclReduce");
 }
 XAPI ncclResult_t ncclAllGather(const void* send, void* recv, size_t count, ncclDataType_t t, ncclComm_t c, gpuStream_t st) {
+  if (c && c->multi) return m_allgather(c->multi, send, recv, count, t, st);
   Xfer x;
   size_t ts = type_size(t);
   int peer = 1 - c->rank;
@@ -1900,6 +1942,7 @@ XAPI ncclResult_t ncclAllGather(const void* send, void* recv, size_t count, nccl
   return submit(c, 0, x, st, "ncclAllGather");
 }
 XAPI ncclResult_t ncclReduceScatter(const void* send, void* recv, size_t count, ncclDataType_t t, ncclRedOp_t op, ncclComm_t c, gpuStream_t st) {
+  if (c && c->multi) return m_reducescatter(c->multi, send, recv, count, t, op, st);
   Xfer x;
   size_t ts = type_size(t);
   int peer = 1 - c->rank;
@@ -1910,6 +1953,7 @@ XAPI ncclResult_t ncclReduceScatter(const void* send, void* recv, size_t count, 
 }
 XAPI ncclResult_t ncclSend(const void* buf, size_t count, ncclDataType_t t, int peer, ncclComm_t c, gpuStream_t st) {
   if (!c) return fail(ncclInvalidArgument, "null communicator");
+  if (c->multi) return m_p2p(c, 1, peer, buf, nullptr, count, t, st);
   if (peer != c->rank && (c->nranks == 1 || peer != 1 - c->rank)) return fail(ncclInvalidArgument, "send to peer %d", peer);
   Xfer x;
   x.type = t; x.outSrc = buf; x.outCount = count;
@@ -1917,12 +1961,18 @@ XAPI ncclResult_t ncclSend(const void* buf, size_t count, ncclDataType_t t, int 
 }
 XAPI ncclResult_t ncclRecv(void* buf, size_t count, ncclDataType_t t, int peer, ncclComm_t c, gpuStream_t st) {
   if (!c) return fail(ncclInvalidArgument, "null communicator");
+  if (c->multi) return m_p2p(c, 2, peer, nullptr, buf, count, t, st);
   if (peer != c->rank && (c->nranks == 1 || peer != 1 - c->rank)) return fail(ncclInvalidArgument, "receive from peer %d", peer);
   Xfer x;
   x.type = t; x.inDst = buf; x.inCount = count;
   return submit(c, peer == c->rank ? 4 : 2, x, st, "ncclRecv");
 }
 XAPI ncclResult_t ncclAllToAll(const void* send, void* recv, size_t count, ncclDataType_t t, ncclComm_t c, gpuStream_t st) {
+  if (c && c->multi) {
+    std::vector<size_t> n(c->nranks, count), d(c->nranks);
+    for (int r = 0; r < c->nranks; r++) d[r] = (size_t)r * count;
+    return m_alltoallv(c, send, n.data(), d.data(), recv, n.data(), d.data(), t, st);
+  }
   Xfer x;
   size_t ts = type_size(t);
   int peer = 1 - c->rank;
@@ -1937,6 +1987,7 @@ XAPI ncclResult_t ncclAlltoAll(const void* send, void* recv, size_t count, ncclD
 }
 XAPI ncclResult_t ncclAllToAllv(const void* send, const size_t sendcounts[], const size_t sdispls[], void* recv,
                                 const size_t recvcounts[], const size_t rdispls[], ncclDataType_t t, ncclComm_t c, gpuStream_t st) {
+  if (c && c->multi) return m_alltoallv(c, send, sendcounts, sdispls, recv, recvcounts, rdispls, t, st);
   Xfer x;
   size_t ts = type_size(t);
   int r = c->rank, peer = 1 - r;
@@ -1957,6 +2008,7 @@ XAPI ncclResult_t ncclAlltoAllv(const void* send, const size_t sendcounts[], con
   return ncclAllToAllv(send, sendcounts, sdispls, recv, recvcounts, rdispls, t, c, st);
 }
 XAPI ncclResult_t ncclGather(const void* send, void* recv, size_t count, ncclDataType_t t, int root, ncclComm_t c, gpuStream_t st) {
+  if (c && c->multi) return m_gather(c, send, recv, count, t, root, st);
   Xfer x;
   size_t ts = type_size(t);
   x.type = t;
@@ -1970,7 +2022,11 @@ XAPI ncclResult_t ncclGather(const void* send, void* recv, size_t count, ncclDat
 }
 
 XAPI ncclResult_t ncclRedOpCreatePreMulSum(ncclRedOp_t* op, void* scalar, ncclDataType_t t, ncclScalarResidence_t res, ncclComm_t) {
-  if (dbg()) logf("ncclRedOpCreatePreMulSum");
+  if (dbg()) {
+    const unsigned char* b = (const unsigned char*)scalar;
+    if (res == ncclScalarHostImmediate) logf("ncclRedOpCreatePreMulSum type %d host scalar bytes %02x %02x %02x %02x", t, b[0], b[1], b[2], b[3]);
+    else logf("ncclRedOpCreatePreMulSum type %d device scalar %p", t, scalar);
+  }
   PremulOp o{};
   o.type = t;
   o.used = true;
@@ -2020,6 +2076,7 @@ XAPI ncclResult_t ncclCommSplit(ncclComm_t c, int color, int key, ncclComm_t* nc
   if (dbg()) logf("ncclCommSplit color %d key %d", color, key);
   if (!c || !nc) return fail(ncclInvalidArgument, "ncclCommSplit: null argument");
   *nc = nullptr;
+  if (c->multi) return m_split(c, color, key, nc);
   if (c->nranks == 1) return color == NCCL_SPLIT_NOCOLOR ? ncclSuccess : comm_init_single(nc);
   std::string m;
   if (!msg_send(c->sock, -1, "SPLIT %d %d", color, key) || !msg_recv(c->sock, m, nullptr, c->wakeFd)) return fail(ncclSystemError, "ncclCommSplit: peer gone or communicator aborted");

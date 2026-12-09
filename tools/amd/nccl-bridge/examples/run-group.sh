@@ -1,0 +1,106 @@
+#!/bin/bash
+# run-group.sh: one Python script as a job over several cards, one rank per card, NVIDIA and AMD mixed, with the
+# bridge preloaded on every rank. NVIDIA ranks run on this machine (CUDA_PY); AMD ranks run in a ROCm container
+# (AMD_IMAGE) or, with AMD_PY set, on this machine too. Two cards: run-pair.sh does the same.
+#
+# usage: run-group.sh <script.py> [args...]
+#   Paths given in args (a model folder) must be the same everywhere: a container sees MODELS, this folder and the
+#   script's folder at their own paths.
+#
+# Settings (environment):
+#   CARDS            the ranks in order, as vendor:index, e.g. "nvidia:0 nvidia:1 amd:0" (the index among that vendor's
+#                    cards: nvidia-smi's for NVIDIA, ROCm's for AMD)          default: every NVIDIA card, then every AMD card
+#                    (nvidia-peer:<i>: an NVIDIA card in the bridge's test mode, playing an AMD card, for testing)
+#   CUDA_PY          the NVIDIA ranks' python (CUDA PyTorch)                    default: python3
+#   CUDA_PY_<i>      for NVIDIA card i only (an older card may need a PyTorch built for it)
+#   AMD_IMAGE        the AMD ranks' container image                             default: gfx803-next/rocm10.2-ours:latest
+#   AMD_PY           instead of a container: the AMD ranks' python on this machine (a ROCm PyTorch)
+#   MODELS           the folder models are read from (Hugging Face cache)       default: ~/.cache/huggingface
+#   XCCL_TRANSPORT   auto: VRAMShare when it is loaded and the slots suit it, else system RAM; vram; host  default: auto
+#   XCCL_GROUP_LIB   the NCCL the NVIDIA cards use among themselves             default: the one CUDA_PY's PyTorch came with
+#   AMD_GROUP_LIB    the RCCL two or more AMD cards use among themselves        default: the one in the AMD ranks' PyTorch
+#   MEM_CAP          a cap on each rank's system memory, e.g. 2500M: NVIDIA ranks in a systemd scope, AMD containers
+#                    with --memory (a machine with little RAM: a rank over its cap is stopped, not the machine)
+#   GFX8             1: the three settings an RX 400/500 card needs    default: 1 when AMD_IMAGE is a gfx803 image
+#   MASTER_PORT      default: 29513
+#   TORCH_DIST_USE_NCCL2  PyTorch 2.15+: 0 (default here) keeps the classic process group, so 2.15 and 2.14 can meet
+#
+# Output: each rank's lines, prefixed [r<rank> nvidia:<i>] / [r<rank> amd:<i>]; the exit code is non-zero when any
+# rank failed.
+set -u
+[ $# -ge 1 ] || { sed -n 2,32p "$0"; exit 1; }
+HERE=$(cd "$(dirname "$0")/.." && pwd)                 # tools/amd/nccl-bridge
+SCRIPT=$(realpath "$1"); shift
+SDIR=$(dirname "$SCRIPT")
+CUDA_PY=${CUDA_PY:-python3}
+AMD_IMAGE=${AMD_IMAGE:-gfx803-next/rocm10.2-ours:latest}
+AMD_PY=${AMD_PY:-}
+MODELS=${MODELS:-$HOME/.cache/huggingface}
+CACHE=${PAIR_CACHE:-$HOME/.cache/vramshare-pair}
+VCACHE=${XCCL_CACHE_DIR:-$HOME/.cache/vramshare}  # private copies of a vendor's library (the bridge makes them)
+if [ -z "${GFX8:-}" ]; then GFX8=0; [ -z "$AMD_PY" ] && [[ $AMD_IMAGE == *gfx803* ]] && GFX8=1; fi
+
+if [ -z "${CARDS:-}" ]; then
+  CARDS=""
+  n=$(nvidia-smi --query-gpu=index --format=csv,noheader 2>/dev/null | wc -l)
+  for ((i = 0; i < n; i++)); do CARDS+="nvidia:$i "; done
+  a=0
+  for f in /sys/class/kfd/kfd/topology/nodes/*/gpu_id; do [ -f "$f" ] && [ "$(cat "$f")" != 0 ] && a=$((a + 1)); done
+  for ((i = 0; i < a; i++)); do CARDS+="amd:$i "; done
+fi
+N=$(echo $CARDS | wc -w)
+[ "$N" -ge 2 ] || { echo "run-group.sh: $N card(s) in CARDS ('$CARDS'): two or more are needed"; exit 1; }
+for c in $CARDS; do
+  case ${c%%:*} in
+    nvidia|nvidia-peer) f=$HERE/build-cuda/libnccl.so.2 ;;
+    amd) f=$HERE/build-hip/librccl.so.1 ;;
+    *) echo "run-group.sh: '$c' in CARDS: nvidia:<i>, amd:<i> (or nvidia-peer:<i>)"; exit 1 ;;
+  esac
+  [ -f "$f" ] || { echo "missing $f: build the bridge first (build.sh cuda ..., build.sh hip ...)"; exit 1; }
+done
+mkdir -p /tmp/vllm-ipc "$CACHE" "$VCACHE"
+echo "run-group.sh: $N ranks: $CARDS"
+
+COMMON=(MASTER_ADDR=127.0.0.1 "MASTER_PORT=${MASTER_PORT:-29513}" "WORLD_SIZE=$N" LOCAL_RANK=0 GLOO_SOCKET_IFNAME=lo
+        PYTHONUNBUFFERED=1 "HF_HOME=$MODELS" "XCCL_TRANSPORT=${XCCL_TRANSPORT:-auto}" "XCCL_CACHE_DIR=$VCACHE"
+        VLLM_ENABLE_V1_MULTIPROCESSING=0 VLLM_RPC_BASE_PATH=/tmp/vllm-ipc VLLM_PP_TRANSPORT=nccl
+        "TORCH_DIST_USE_NCCL2=${TORCH_DIST_USE_NCCL2:-0}")
+[ -n "${VLLM_PP_LAYER_PARTITION:-}" ] && COMMON+=("VLLM_PP_LAYER_PARTITION=$VLLM_PP_LAYER_PARTITION")
+[ -n "${XCCL_TIMEOUT:-}" ] && COMMON+=("XCCL_TIMEOUT=$XCCL_TIMEOUT")
+G8=(); [ "$GFX8" = 1 ] && G8=(GPU_PINNED_MIN_XFER_SIZE=100000 HSA_ENABLE_SDMA=0 HSA_ENABLE_INTERRUPT=0)
+CAP=(); [ -n "${MEM_CAP:-}" ] && CAP=(systemd-run --scope --quiet -p "MemoryMax=$MEM_CAP" -p MemorySwapMax=0)
+
+r=0; pids=(); xs=()
+for c in $CARDS; do
+  v=${c%%:*}; i=${c##*:}; x=$(mktemp); xs+=("$x"); tag="[r$r $v:$i] "
+  if [ $v != amd ]; then
+    py=CUDA_PY_$i; py=${!py:-$CUDA_PY}
+    role=(); [ $v = nvidia-peer ] && role=(XCCL_ROLE=peer)
+    ( env "${COMMON[@]}" "${role[@]}" RANK=$r CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$i \
+        ${XCCL_GROUP_LIB:+XCCL_GROUP_LIB=$XCCL_GROUP_LIB} "VLLM_CACHE_ROOT=$CACHE/nvidia$i/vllm" \
+        "LD_PRELOAD=$HERE/build-cuda/libnccl.so.2" "VLLM_NCCL_SO_PATH=$HERE/build-cuda/libnccl.so.2" \
+        "${CAP[@]}" $py -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$x" ) | sed -u "s/^/$tag/" &
+  else
+    AE=("${COMMON[@]}" "${G8[@]}" RANK=$r HIP_VISIBLE_DEVICES=$i ${AMD_GROUP_LIB:+XCCL_GROUP_LIB=$AMD_GROUP_LIB}
+        "LD_PRELOAD=$HERE/build-hip/librccl.so.1" "VLLM_NCCL_SO_PATH=$HERE/build-hip/librccl.so.1"
+        "TRITON_CACHE_DIR=$CACHE/amd$i/triton" "VLLM_CACHE_ROOT=$CACHE/amd$i/vllm")
+    if [ -n "$AMD_PY" ]; then
+      ( env "${AE[@]}" "${CAP[@]}" "$AMD_PY" -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$x" ) | sed -u "s/^/$tag/" &
+    else
+      EV=(); for e in "${AE[@]}"; do EV+=(-e "$e"); done
+      DM=(); [ -n "${MEM_CAP:-}" ] && DM=(--memory "$MEM_CAP" --memory-swap "$MEM_CAP")
+      MOUNTS=(-v "$HERE:$HERE:ro" -v "$SDIR:$SDIR:ro" -v "$MODELS:$MODELS" -v /tmp/vllm-ipc:/tmp/vllm-ipc -v "$CACHE:$CACHE"
+              -v "$VCACHE:$VCACHE")
+      [ -n "${AMD_GROUP_LIB:-}" ] && MOUNTS+=(-v "$(dirname "$AMD_GROUP_LIB"):$(dirname "$AMD_GROUP_LIB"):ro")
+      ( docker run --rm --network host --ipc host --device=/dev/kfd --device=/dev/dri --group-add video \
+          --security-opt seccomp=unconfined "${DM[@]}" "${EV[@]}" "${MOUNTS[@]}" "$AMD_IMAGE" \
+          python3 -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$x" ) | sed -u "s/^/$tag/" &
+    fi
+  fi
+  pids+=($!); r=$((r + 1))
+done
+for p in "${pids[@]}"; do wait $p; done
+codes=""; bad=0
+for x in "${xs[@]}"; do e=$(cat "$x" 2>/dev/null); e=${e:-1}; codes+="$e "; [ "$e" = 0 ] || bad=1; rm -f "$x"; done
+echo "exit: $codes(rank 0 first)"
+[ $bad = 0 ]
