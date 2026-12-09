@@ -14,6 +14,10 @@
   `ncclAlltoAllv` (PyTorch 2.15's ROCm build calls it); `run-pair.sh` sets `TORCH_DIST_USE_NCCL2=0` so PyTorch 2.15
   meets an older PyTorch. The AMD guide's step 4 now keeps the card awake: an idle AMD card copies its video memory into
   system RAM.
+- **Both vendors in one process:** `tools/amd/nccl-bridge/examples/one_process.cpp` loads the bridge's CUDA and ROCm builds
+  side by side in one process, a thread per card, one communicator; right on every route with an RX 6800 XT and an RTX
+  3080, as fast as two processes. An MoE across that pair: a plain layer split was faster than parking experts on the
+  AMD card (85 against 55 tokens per second), in the sixth AMD report.
 - **`train_big.py --amd-layers N`**: the AMD card also trains the first N decoder layers (a two-stage pipeline). With an
   RX 6800 XT, six layers made the pair 6-7 % faster than the embedding table alone, the same losses in the same
   precision.

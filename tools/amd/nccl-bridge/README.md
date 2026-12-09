@@ -69,9 +69,30 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
 |---|---|
 | [`examples/torch_check.py`](examples/torch_check.py) | every `torch.distributed` operation through the `nccl` backend, against values computed on the CPU: 471 checks |
 | [`examples/train_check.py`](examples/train_check.py) | a small training job with DDP or FSDP2 across both cards, against the same job on one card |
+| [`examples/one_process.cpp`](examples/one_process.cpp) | both vendors in one process: the CUDA and the ROCm build of this library loaded side by side, a thread per card, one communicator; all-reduce checked on both cards |
 | [`examples/train_big.py`](examples/train_big.py) | full fine-tuning of a model too big for the NVIDIA card, its embedding table on the AMD card (`--mode pair`), or in system RAM, or on the NVIDIA card alone, for comparison ([results](../../../docs/results/amd.md#training-a-model-too-big-for-the-rtx-3080-every-way-measured)) |
 | [`examples/vllm_pair.py`](examples/vllm_pair.py) | one model in vLLM on one card, or across both (`--tp 2`, `--pp 2`); prints the token ids per prompt and the speed |
 | [`examples/run-pair.sh`](examples/run-pair.sh) | starts a script on both cards with the library and the settings |
+
+<a id="both-vendors-in-one-process"></a>
+## Both vendors in one process
+
+PyTorch and vLLM run one process per card, because each of their builds is for one vendor. A program that drives both
+cards itself can keep both in one process: load the CUDA build and the ROCm build of this library side by side with
+`dlopen(..., RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND)`, so that each keeps its own `nccl*` functions, call each through
+its own function pointers, and run one rank per card in its own thread. [`examples/one_process.cpp`](examples/one_process.cpp)
+does exactly that:
+
+```bash
+g++ -O2 -std=c++17 examples/one_process.cpp -o one_process -ldl -lpthread
+LD_LIBRARY_PATH=<ROCm lib folder> ./one_process build-cuda/libnccl.so.2 build-hip/librccl.so.1 <ROCm lib folder>/libamdhip64.so
+```
+
+Expected: `communicator up` from both sides, `0 wrong` at every size, then `ALL OK: both vendors in one process`. The
+ROCm lib folder is `/opt/rocm/lib` with ROCm installed, or AMD's image's own runtime copied out
+(`docker cp <container>:/usr/local/lib/python3.12/dist-packages/_rocm_sdk_core <dir>`, then `<dir>/lib`). With an RX
+6800 XT and an RTX 3080 it was right on every route and as fast as two processes (64 MiB: 27.4 ms over `vram`, 34.0 ms
+through system RAM).
 
 ## Settings (environment; rank 0's value wins where both must agree)
 

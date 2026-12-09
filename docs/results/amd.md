@@ -705,6 +705,30 @@ plain path on RDNA 2. With the moved layers in bf16, the precision the RTX 3080 
 table-only run's within 0.001 at every step (12.08013 against 12.08039 after 12 steps); in fp32 they fall a little
 faster (12.069 with six layers).
 
+**Both vendors in one process** ([`examples/one_process.cpp`](../../tools/amd/nccl-bridge/examples/one_process.cpp)):
+one process loaded the bridge's CUDA build and its ROCm build side by side, with a thread per card and one communicator.
+All-reduce was right on both cards at 1, 1,000, 262,144, 4 M and 16 M floats on every route, and as fast as two
+processes: 16 M floats (64 MiB) took 34.0 ms through system RAM, 27.4 ms with `vram`, 37.5 ms with `vram2`.
+
+**An MoE model across both** (Qwen3.6-35B-A3B Q4_K_M, 19.5 GB, 40 layers, 256 experts of which 8 run per token;
+llama.cpp's Vulkan build for both cards, because its CUDA build stopped on this model with `CUDA error: invalid
+argument` in `ggml_cuda_mul_mat_q`; `llama-bench -p 512 -n 128 -r 3`, tokens per second):
+
+| Setup | Prompt / generating |
+|---|---|
+| Layer split, half the layers on each card (`-ts 1/1`) | **2,565 / 85.3** |
+| Layer split, more on the RX 6800 XT (`-ts 3/4`) | 2,481 / 82.6 |
+| Every layer on the RTX 3080, the experts of layers 0-22 on the RX 6800 XT (`-ts 1/0 -ot ...ffn_(up\|gate\|down)_exps=Vulkan1`) | 1,396 / 55.4 |
+| ... the experts of layers 0-27 | 1,144 / 47.7 |
+| ... the experts of layers 0-32 | 1,033 / 42.3 |
+
+Parking experts on the AMD card was slower than a plain layer split, and slower the more were parked: each parked
+layer sends every token's activations to the AMD card and back, through system RAM, against one crossing for the
+layer split. llama.cpp keeps all of a layer's experts in one tensor, so it parks whole layers' experts. With a slower
+AMD card, which a layer split gives whole layers, the result may differ; not tested. The experts in system RAM instead
+(`--n-cpu-moe`), the usual way on a small card, needs more RAM than this 8 GB machine has: it ran the machine out of
+memory, paging from the SSD.
+
 **On the way:**
 
 - **Wrong results card to card.** The bridge's checks failed on `vram` (115-189 of 1,106) and `vram2` (23-63), from 4 MiB
