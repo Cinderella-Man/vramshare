@@ -601,20 +601,20 @@ it. The card itself is fine.
    off fully before starting it again. The BIOS then gives the card its large memory window at power-on, and `amdgpu`
    does not have to move it while it starts the card. Expected: `lspci` lists the card and `sudo dmesg | grep amdgpu`
    ends with `Initialized amdgpu`.
-2. If it still does not come up: another full power-off and start (the link does not train every time, see below).
+2. If it still does not come up: another full power-off and start.
 3. Otherwise put the AMD card in a slot that is not split, with the BIOS lane setting at "Auto" or x16. A chipset slot
    works too, but its memory is then read slowly ([below](#reading-an-amd-card-behind-the-chipset-about-05-gbs)).
 
 Once a card has dropped off, only a full power-off brings it back; a reset from Linux did not.
 
-**Cause:** in part known. In the one split boot where the link came up with Re-Size BAR off, the card stopped
-answering within about 50 ms of `amdgpu` enlarging its memory window (moving the slot's address window); with
-Re-Size BAR on there is nothing to move, and the card started and ran every test. In the other boots the link never
-came up at all, at Gen3 and at Gen2, on two ports of the splitter and in the slot itself, while NVIDIA cards linked
-on the same ports. Why the link sometimes doesn't train is not known.
+**Cause:** the BIOS's Re-Size BAR setting. Every boot with it off failed: the link did not come up (at Gen3 and at
+Gen2, on two ports of the splitter and in the slot itself), or, the one time it did, the card stopped answering within
+about 50 ms of `amdgpu` enlarging its memory window itself. Every boot with it on worked, starting with the first boot
+after it was turned on. NVIDIA cards linked on the same ports either way. Why the setting also decides whether the
+link comes up at power-on is not known.
 
 **How it was found:** a Radeon RX 470 on the test rig's B550 board, slot split x4x4x4x4: five boots in four places at
-Gen3 with Re-Size BAR off (2026-12-07), two at Gen2 and one at Gen3 with Re-Size BAR on (2026-12-09). It came up at
+Gen3 and two at Gen2, all with Re-Size BAR off; then two with it on, both of which worked (2026-12-07 and 2026-12-09). It came up at
 x16 in the same slot with the lane setting at "Auto" ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb), and
 [on the split slot](results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 

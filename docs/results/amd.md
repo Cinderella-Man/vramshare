@@ -396,10 +396,11 @@ BAR on.
 | BIOS | Result |
 |---|---|
 | Gen3, Re-Size BAR off (2026-12-07) | linked at PCIe 3.0 x4; amdgpu found the 4 GB, then the card stopped answering about 50 ms after amdgpu enlarged its memory window |
-| Gen2, the RX 470 on either of two splitter ports (today, twice) | no link at all; the RTX 3080 linked on both ports |
+| Gen2, Re-Size BAR still off, the RX 470 on either of two splitter ports (today, twice) | no link at all; the RTX 3080 linked on both ports |
 | **Gen3, Re-Size BAR on** (today) | **linked and started**: the BIOS gave the card its 4 GB window at power-on, so amdgpu did not move it; everything below ran on this boot, no PCIe errors logged |
 
-We don't know yet how often a cold boot links; the evidence for Re-Size BAR as the cure is one boot against one.
+Both Gen2 boots were with Re-Size BAR still off, like every boot of 2026-12-07; with it on, the card has come up on
+both cold boots since (the second after a power cycle). So Re-Size BAR is the setting that matters, not the speed.
 
 **As storage** (`xv_lookup`: the RTX 3080's kernel gathers random rows from a 1 GiB table, two runs within 1 %):
 
