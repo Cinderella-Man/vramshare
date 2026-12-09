@@ -30,6 +30,8 @@ struct VLib {  // the vendor's own library, for the ranks of one class
   ncclResult_t (*CommGetAsyncError)(void*, ncclResult_t*) = nullptr;
   ncclResult_t (*AllReduce)(const void*, void*, size_t, ncclDataType_t, ncclRedOp_t, void*, gpuStream_t) = nullptr;
   ncclResult_t (*Broadcast)(const void*, void*, size_t, ncclDataType_t, int, void*, gpuStream_t) = nullptr;
+  ncclResult_t (*ReduceScatter)(const void*, void*, size_t, ncclDataType_t, ncclRedOp_t, void*, gpuStream_t) = nullptr;
+  ncclResult_t (*AllGather)(const void*, void*, size_t, ncclDataType_t, void*, gpuStream_t) = nullptr;
   ncclResult_t (*Send)(const void*, size_t, ncclDataType_t, int, void*, gpuStream_t) = nullptr;
   ncclResult_t (*Recv)(void*, size_t, ncclDataType_t, int, void*, gpuStream_t) = nullptr;
   ncclResult_t (*GroupStart)() = nullptr;
@@ -175,7 +177,7 @@ static VLib* group_lib(std::string& err) {
     ok = false;                                                                        \
   }
   VSYM(GetUniqueId) VSYM(CommInitRank) VSYM(CommDestroy) VSYM(CommAbort) VSYM(CommGetAsyncError) VSYM(AllReduce)
-  VSYM(Broadcast) VSYM(Send) VSYM(Recv) VSYM(GroupStart) VSYM(GroupEnd) VSYM(GetErrorString)
+  VSYM(Broadcast) VSYM(ReduceScatter) VSYM(AllGather) VSYM(Send) VSYM(Recv) VSYM(GroupStart) VSYM(GroupEnd) VSYM(GetErrorString)
 #undef VSYM
   if (!ok) {
     dlclose(h);
@@ -197,6 +199,10 @@ struct Multi {
   std::vector<int> socks;        // rank 0: one per rank (-1 for itself); the others: [0], to rank 0
   void* scratch = nullptr;
   size_t scratchBytes = 0;
+  // the pipelined all-reduce (m_allreduce_pipe): the group's calls on sv, the leaders' pair on sp, events between
+  gpuStream_t sv = nullptr, sp = nullptr;
+  std::vector<GPU(Event_t)> ev;
+  uint64_t pipeB = 8192 << 10, chunkB = 4096 << 10;  // rank 0's XCCL_MULTI_PIPE_KB / _CHUNK_KB: every rank must cut alike
   int leader(int k) const { return mem[k].empty() ? -1 : mem[k][0]; }
   int other() const { return 1 - myCls; }
   bool hasOther() const { return !mem[1 - myCls].empty(); }
@@ -241,6 +247,9 @@ static void multi_release(ncclComm* c, bool abort) {
     m->vcomm = nullptr;
   }
   if (m->scratch) (void)GPU(Free)(m->scratch);
+  for (auto e : m->ev) (void)GPU(EventDestroy)(e);
+  if (m->sv) (void)GPU(StreamDestroy)(m->sv);
+  if (m->sp) (void)GPU(StreamDestroy)(m->sp);
   for (int s : m->socks)
     if (s >= 0) close(s);
   delete m;
@@ -390,8 +399,12 @@ static ncclResult_t multi_init(ncclComm_t* out, int nranks, const IdBody& body, 
     close(l);
     std::string list;
     for (int r = 0; r < nranks; r++) list += (char)('0' + m->cls[r]);
+    m->pipeB = env_u64("XCCL_MULTI_PIPE_KB", 8192) << 10;
+    m->chunkB = std::max<uint64_t>(env_u64("XCCL_MULTI_CHUNK_KB", 4096), 64) << 10;
     for (int r = 1; r < nranks; r++)
-      if (!msg_send(m->socks[r], -1, "MROSTER %d %s", nranks, list.c_str())) return bad(fail(ncclSystemError, "start-up: rank %d gone", r));
+      if (!msg_send(m->socks[r], -1, "MROSTER %d %s %llu %llu", nranks, list.c_str(), (unsigned long long)m->pipeB,
+                    (unsigned long long)m->chunkB))
+        return bad(fail(ncclSystemError, "start-up: rank %d gone", r));
   } else {
     int s = sock_connect(name, t_deadline);
     if (s < 0) return bad(fail(ncclSystemError, "start-up: connecting to rank 0 (@%s): %s", name, strerror(errno)));
@@ -400,8 +413,12 @@ static ncclResult_t multi_init(ncclComm_t* out, int nranks, const IdBody& body, 
     std::string h;
     int n = 0;
     char list[512] = "";
-    if (!msg_recv(s, h) || sscanf(h.c_str(), "MROSTER %d %511s", &n, list) != 2 || n != nranks || (int)strlen(list) != nranks)
-      return bad(fail(ncclInternalError, "start-up: bad roster '%s'", h.c_str()));
+    unsigned long long pb = 0, cb = 0;
+    if (!msg_recv(s, h) || sscanf(h.c_str(), "MROSTER %d %511s %llu %llu", &n, list, &pb, &cb) != 4 || n != nranks ||
+        (int)strlen(list) != nranks)
+      return bad(fail(ncclInternalError, "start-up: bad roster '%s' (the same bridge on every rank?)", h.c_str()));
+    m->pipeB = pb;
+    m->chunkB = cb;
     for (int r = 0; r < nranks; r++) m->cls[r] = list[r] - '0';
   }
   ncclResult_t r = multi_connect(c, m, body.nonce);
@@ -515,11 +532,141 @@ static ncclResult_t m_allreduce_core(Multi* m, const void* in, void* out, size_t
   return ncclSuccess;
 }
 
+// A large all-reduce in chunks, its three steps overlapped: while the leaders' pair moves chunk i, the group reduces
+// chunk i+1 and broadcasts chunk i-1. The group's calls go on stream sv in one order on every rank (NCCL needs the same
+// order everywhere): AR 0, AR 1, BC 0, AR 2, BC 1, ..., BC K-1; on the leader each BC waits for its chunk's pair call
+// (stream sp). Both streams fork from the caller's stream and join it again, so graph capture follows them.
+// XCCL_MULTI_CHUNK_KB (default 4096) per chunk; from XCCL_MULTI_PIPE_KB (default 8192) up; 0: never. Rank 0's values,
+// sent with the roster: a rank that cut differently would call the group in another order and wait for ever.
+static ncclResult_t m_allreduce_pipe(Multi* m, const void* in, void* out, size_t count, ncclDataType_t t, ncclRedOp_t op,
+                                     gpuStream_t st) {
+  const size_t ts = type_size(t);
+  const size_t ce = std::max<size_t>(m->chunkB / ts / 256 * 256, 256);
+  const size_t K = (count + ce - 1) / ce;
+  if (!m->sv) {
+    GCHECK(GPU(StreamCreateWithFlags)(&m->sv, GPU(StreamNonBlocking)));
+    GCHECK(GPU(StreamCreateWithFlags)(&m->sp, GPU(StreamNonBlocking)));
+  }
+  while (m->ev.size() < 2 * K + 3) {
+    GPU(Event_t) e;
+    GCHECK(GPU(EventCreateWithFlags)(&e, GPU(EventDisableTiming)));
+    m->ev.push_back(e);
+  }
+  GPU(Event_t) fork = m->ev[0], joinV = m->ev[1], joinP = m->ev[2];
+  auto evA = [&](size_t i) { return m->ev[3 + 2 * i]; };
+  auto evP = [&](size_t i) { return m->ev[4 + 2 * i]; };
+  const bool pairs = m->hasOther() && m->isLeader(), group = m->vcomm != nullptr, bcast = group && m->hasOther();
+  const int lead = m->grank[m->leader(m->myCls)];
+  GCHECK(GPU(EventRecord)(fork, st));
+  GCHECK(GPU(StreamWaitEvent)(m->sv, fork, 0));
+  GCHECK(GPU(StreamWaitEvent)(m->sp, fork, 0));
+  auto ci = [&](size_t i, size_t& n) { n = std::min(ce, count - i * ce); return i * ce * ts; };
+  auto bc = [&](size_t i) -> ncclResult_t {
+    size_t n;
+    const size_t o = ci(i, n);
+    if (pairs) GCHECK(GPU(StreamWaitEvent)(m->sv, evP(i), 0));
+    return vchk(m, m->lib->Broadcast((char*)out + o, (char*)out + o, n, t, lead, m->vcomm, m->sv), "the group's broadcast");
+  };
+  for (size_t i = 0; i < K; i++) {
+    size_t n;
+    const size_t o = ci(i, n);
+    if (group) MCHK(vchk(m, m->lib->AllReduce((const char*)in + o, (char*)out + o, n, t, op, m->vcomm, m->sv), "the group's all-reduce"));
+    else MCHK(m_copy((char*)out + o, (const char*)in + o, n * ts, m->sv));
+    if (pairs) {
+      GCHECK(GPU(EventRecord)(evA(i), m->sv));
+      GCHECK(GPU(StreamWaitEvent)(m->sp, evA(i), 0));
+      Xfer x;
+      x.outSrc = (char*)out + o; x.outCount = n; x.inDst = (char*)out + o; x.inLocal = (char*)out + o; x.inCount = n;
+      x.type = t; x.op = op;
+      MCHK(launch(m->pair[m->leader(m->other())], x, m->sp));
+      GCHECK(GPU(EventRecord)(evP(i), m->sp));
+    }
+    if (bcast && i >= 1) MCHK(bc(i - 1));
+  }
+  if (bcast) MCHK(bc(K - 1));
+  GCHECK(GPU(EventRecord)(joinV, m->sv));
+  GCHECK(GPU(EventRecord)(joinP, m->sp));
+  GCHECK(GPU(StreamWaitEvent)(st, joinV, 0));
+  GCHECK(GPU(StreamWaitEvent)(st, joinP, 0));
+  return ncclSuccess;
+}
+
+// One card of one vendor and two or more of the other (the usual mix: several NVIDIA cards and an AMD card), a large
+// all-reduce: the group reduce-scatters, so each of its cards holds one slice of the sum; each of them all-reduces its
+// own slice with the single card (its pair); the group all-gathers. No card's link carries the whole buffer across the
+// vendors but the single card's (which must), and the group moves less than an all-reduce and a broadcast. In chunks, the
+// steps overlapped as in m_allreduce_pipe: the group's calls on sv (RS 0, RS 1, AG 0, RS 2, AG 1, ..., AG K-1, the same
+// order on every rank), the pairs on sp; the single card all-reduces each chunk with every member in rank order.
+// Elements past a multiple of the group's size go the leaders' way (m_allreduce_core).
+static ncclResult_t m_allreduce_slices(Multi* m, int gc, const void* in, void* out, size_t count, ncclDataType_t t,
+                                       ncclRedOp_t op, gpuStream_t st) {
+  const size_t ts = type_size(t), ka = m->mem[gc].size();
+  const bool inG = m->myCls == gc;
+  const int single = m->mem[1 - gc][0], j = m->grank[m->me];
+  const size_t unit = ka * 256, ce = std::max(unit, m->chunkB / ts / unit * unit);
+  const size_t mainN = count / ka * ka, tail = count - mainN, K = (mainN + ce - 1) / ce;
+  if (!m->sv) {
+    GCHECK(GPU(StreamCreateWithFlags)(&m->sv, GPU(StreamNonBlocking)));
+    GCHECK(GPU(StreamCreateWithFlags)(&m->sp, GPU(StreamNonBlocking)));
+  }
+  while (m->ev.size() < 2 * K + 3) {
+    GPU(Event_t) e;
+    GCHECK(GPU(EventCreateWithFlags)(&e, GPU(EventDisableTiming)));
+    m->ev.push_back(e);
+  }
+  GPU(Event_t) fork = m->ev[0], joinV = m->ev[1], joinP = m->ev[2];
+  auto evA = [&](size_t i) { return m->ev[3 + 2 * i]; };
+  auto evP = [&](size_t i) { return m->ev[4 + 2 * i]; };
+  GCHECK(GPU(EventRecord)(fork, st));
+  GCHECK(GPU(StreamWaitEvent)(m->sv, fork, 0));
+  GCHECK(GPU(StreamWaitEvent)(m->sp, fork, 0));
+  auto ag = [&](size_t i) -> ncclResult_t {
+    const size_t o = i * ce, q = std::min(ce, mainN - o) / ka;
+    GCHECK(GPU(StreamWaitEvent)(m->sv, evP(i), 0));
+    return vchk(m, m->lib->AllGather((char*)out + (o + j * q) * ts, (char*)out + o * ts, q, t, m->vcomm, m->sv),
+                "the group's all-gather");
+  };
+  auto pairAR = [&](ncclComm* pc, char* p, size_t n) -> ncclResult_t {
+    Xfer x;
+    x.outSrc = p; x.outCount = n; x.inDst = p; x.inLocal = p; x.inCount = n; x.type = t; x.op = op;
+    return launch(pc, x, m->sp);
+  };
+  for (size_t i = 0; i < K; i++) {
+    const size_t o = i * ce, n = std::min(ce, mainN - o), q = n / ka;
+    if (inG) {
+      MCHK(vchk(m, m->lib->ReduceScatter((const char*)in + o * ts, (char*)out + (o + j * q) * ts, q, t, op, m->vcomm, m->sv),
+                "the group's reduce-scatter"));
+      GCHECK(GPU(EventRecord)(evA(i), m->sv));
+      GCHECK(GPU(StreamWaitEvent)(m->sp, evA(i), 0));
+      MCHK(pairAR(m->pair[single], (char*)out + (o + j * q) * ts, q));
+      GCHECK(GPU(EventRecord)(evP(i), m->sp));
+      if (i >= 1) MCHK(ag(i - 1));
+    } else {
+      MCHK(m_copy((char*)out + o * ts, (const char*)in + o * ts, n * ts, m->sv));
+      GCHECK(GPU(EventRecord)(evA(i), m->sv));
+      GCHECK(GPU(StreamWaitEvent)(m->sp, evA(i), 0));
+      for (size_t jj = 0; jj < ka; jj++) MCHK(pairAR(m->pair[m->mem[gc][jj]], (char*)out + (o + jj * q) * ts, q));
+      GCHECK(GPU(EventRecord)(evP(i), m->sp));
+    }
+  }
+  if (inG && K) MCHK(ag(K - 1));
+  GCHECK(GPU(EventRecord)(joinV, m->sv));
+  GCHECK(GPU(EventRecord)(joinP, m->sp));
+  GCHECK(GPU(StreamWaitEvent)(st, joinV, 0));
+  GCHECK(GPU(StreamWaitEvent)(st, joinP, 0));
+  if (tail) MCHK(m_allreduce_core(m, (const char*)in + mainN * ts, (char*)out + mainN * ts, tail, t, op, st));
+  return ncclSuccess;
+}
+
 static ncclResult_t m_allreduce(Multi* m, const void* in, void* out, size_t count, ncclDataType_t t, ncclRedOp_t op,
                                 gpuStream_t st) {
   double post;
   MCHK(m_op(m, in, out, count, t, op, post, st));
-  MCHK(m_allreduce_core(m, in, out, count, t, op, st));
+  const bool big = m->pipeB && count * type_size(t) >= m->pipeB && m->hasOther();
+  const int gc = m->mem[0].size() >= 2 && m->mem[1].size() == 1 ? 0 : m->mem[1].size() >= 2 && m->mem[0].size() == 1 ? 1 : -1;
+  if (big && gc >= 0) MCHK(m_allreduce_slices(m, gc, in, out, count, t, op, st));
+  else if (big && (m->vcomm || m->isLeader())) MCHK(m_allreduce_pipe(m, in, out, count, t, op, st));
+  else MCHK(m_allreduce_core(m, in, out, count, t, op, st));
   if (post != 1) MCHK(m_scale(out, out, count, post, t, st));
   return ncclSuccess;
 }

@@ -133,8 +133,12 @@ Tested on three RTX 3090s (PCIe 4.0 x8 and x4), one of them playing the AMD card
 orders: every check of `group_test` and `torch_check.py` right on every rank (one skipped: PyTorch 2.13 passes a bf16
 premul factor wrongly, and stock NCCL gives the same wrong result), DDP and FSDP2 losses the same as one card's at
 every printed digit, with even and uneven batches. With a real AMD card among three or more cards: not tested yet.
-Speed on that machine: an all-reduce of 16 MiB took 6.7 ms across the three (2.5 GB/s), against 2.7 ms for the two
-NVIDIA cards alone through NCCL, because the parts run one after the other.
+Large all-reduces with one card of one vendor and several of the other (the usual mix) go in slices: the group
+reduce-scatters, each of its cards all-reduces its own slice with the single card, the group all-gathers, in chunks
+whose steps overlap. Speed on that machine: an all-reduce of 64 MiB took 22.4 ms across the three (3.0 GB/s; 27.8 ms
+one step after another), against 11 ms for the two NVIDIA cards alone through NCCL; a DDP step of train_check.py 62.5
+ms (73.3 before), 35.0 ms with `--compress bf16`. `XCCL_MULTI_PIPE_KB` (8192) is the size from which calls go this
+way, `XCCL_MULTI_CHUNK_KB` (4096) the chunk; rank 0's values count.
 
 ## Settings (environment; rank 0's value wins where both must agree)
 
@@ -154,6 +158,8 @@ NVIDIA cards alone through NCCL, because the parts run one after the other.
 | `XCCL_ROLE` | - | `peer`: test mode, a second NVIDIA card plays the AMD side |
 | `XCCL_GROUP_LIB` | PyTorch's | more than two cards: the vendor's own library for the cards of that vendor (NCCL's `libnccl.so.2`, RCCL's `librccl.so.1`) |
 | `XCCL_CACHE_DIR` | `~/.cache/vramshare` | where the private copy of that library is kept |
+| `XCCL_MULTI_PIPE_KB` | 8192 | more than two cards: all-reduces from this size on go in overlapped chunks (in slices when one vendor has a single card); 0: never |
+| `XCCL_MULTI_CHUNK_KB` | 4096 | the chunk size for those |
 
 ## What is supported
 
