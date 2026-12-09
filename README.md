@@ -10,7 +10,8 @@ programs stay as they are: llama.cpp, PyTorch and vLLM.
 
 It was tested and works between NVIDIA cards of five generations in one machine: Maxwell, Pascal, Volta, Turing and
 Ampere, from a GTX 750 Ti to an RTX 3090. It also works across vendors, between an RTX 3080 and a Radeon RX 470: what
-that gives you, from llama.cpp to an AMD card as fast extra memory, is on [docs/amd.md](docs/amd.md).
+that gives you, from llama.cpp, PyTorch and vLLM across both cards to an AMD card as fast extra memory, is on
+[docs/amd.md](docs/amd.md).
 
 - **Two RTX 3090s, or other cards of one generation?** CUDA P2P is the simpler route for you:
   [the P2P guide](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus). The command
@@ -65,7 +66,7 @@ The exact numbers, with each machine and driver: [docs/results](docs/results/REA
 | Two Tesla V100s | **works** |
 | Three RTX 3090s | **works**; CUDA P2P works for these too and is the simpler route, and the NCCL fork is faster than NVIDIA's NCCL over it ([nccl.md](docs/nccl.md#faster-over-cuda-p2p-rtx-30-cards-on-one-machine)) |
 | Five cards of five generations in one machine | **works** |
-| An AMD Radeon card beside an NVIDIA card (tested: Radeon RX 470 with an RTX 3080) | **works**: the NVIDIA card reads the AMD card's memory as fast as system RAM on the test machine; 30-55x faster than an NVMe SSD for 64-byte pieces, even with it at 4 KB. One model across both in llama.cpp: about 15 % faster generation after long prompts than stock llama.cpp's own split, slower prompts ([docs/amd.md](docs/amd.md)) |
+| An AMD Radeon card beside an NVIDIA card (tested: Radeon RX 470 with an RTX 3080) | **works**: the NVIDIA card reads the AMD card's memory as fast as system RAM on the test machine; 30-55x faster than an NVMe SSD for 64-byte pieces, even with it at 4 KB. One model across both in llama.cpp: about 15 % faster generation after long prompts than stock llama.cpp's own split, slower prompts. PyTorch and vLLM across both: a model too big for the RTX 3080 at 37-40 tokens per second, against 1 with part of it in system RAM ([docs/amd.md](docs/amd.md)) |
 | RTX 40, RTX 50 and H100 cards | not tested yet; they run on the same driver code as the cards above |
 | Two cards behind the same chipset | **does not work**: nothing arrives, and nothing says so. Keep at most one card there |
 | Cards behind the PCIe switches of a mining board | **does not work**: the board drops the traffic |

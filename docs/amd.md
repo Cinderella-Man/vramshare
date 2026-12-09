@@ -14,6 +14,10 @@
   a smaller model file on the NVIDIA card alone was faster still.
   That part is stock llama.cpp; VRAMShare adds a mode for long chats. All options, honestly compared:
   [one model across both cards](#one-model-across-both-cards).
+- **Running PyTorch or vLLM?** A small library from this repository lets them run one job across the NVIDIA and the
+  AMD card, unchanged. On the test machine a model too big for the RTX 3080 generated 37 to 40 tokens per second
+  across both cards, against 1 with part of it in system RAM:
+  [PyTorch and vLLM across both cards](#pytorch-and-vllm-across-both-cards).
 
 **No lookup program uses it yet.** The storage numbers come from test programs. A program that keeps a table in the
 AMD card's memory needs a few lines of code for it ([how](#for-program-authors)).
@@ -60,8 +64,9 @@ needs nothing from this page. Every number, the machine and the second slot layo
 - **The kernel must allow it.** Ubuntu's kernels do: `CONFIG_PCI_P2PDMA` and `CONFIG_DMABUF_MOVE_NOTIFY` set.
 - **NVIDIA's driver as it is.** Tested with NVIDIA's closed driver 580. Nothing of NVIDIA's is replaced for this
   direction: the NVIDIA card reading the AMD card.
-- **Two vendors, two programming models.** CUDA programs and NCCL cannot run on the AMD card. They do not need to: the
-  NVIDIA card does the reading.
+- **Two vendors, two builds.** CUDA programs cannot run on the AMD card. For storage they do not need to: the NVIDIA
+  card does the reading. PyTorch and vLLM run one copy per card, the CUDA build on the NVIDIA card and the
+  [ROCm](glossary.md#rocm-hip) build on the AMD card ([below](#pytorch-and-vllm-across-both-cards)).
 
 <a id="try-it"></a>
 ## Try it
@@ -328,6 +333,124 @@ needs nvidia-drm with peer_vidmem_dmabuf=1 (VRAMShare), using host memory`, VRAM
 (after a reboot NVIDIA's own is back), and llama.cpp adds up through system RAM at the stock speed. (Older copies of
 this change stopped instead, with `device lost` after `Not enough memory for command submission`.)
 
+<a id="pytorch-and-vllm-across-both-cards"></a>
+## PyTorch and vLLM across both cards
+
+- **What you get:** PyTorch training and vLLM run one job across your NVIDIA card and your AMD card, with no change to
+  them, the way they run across two NVIDIA cards. The gain is memory: a model too big for the NVIDIA card runs across
+  both, far faster than with the rest of it in system RAM.
+- **Who it is for:** one NVIDIA card and one AMD card, and a model or a training job that does not fit the NVIDIA card.
+- **What you need first:** Docker; a CUDA PyTorch on the machine (and vLLM 0.35.0 for step 4); `nvcc` and the Vulkan
+  headers; a ROCm PyTorch for the AMD card. AMD no longer ships one for the Radeon RX 400/500 series (RX 470, 480,
+  570, 580): build ours, once, with
+  [one command](https://github.com/Cinderella-Man/patches/tree/gfx803/tools/gfx803-build) (several hours of
+  compiling). VRAMShare's `nvidia-drm` change is optional: without it the data goes through system RAM, which on the
+  test machine was as fast ([why](#pytorch-and-vllm-limits)).
+
+| Yi-1.5-6B (12 GB in fp16), vLLM 0.35, on the test machine | Generating, tokens per second | Reading a 768-token prompt |
+|---|---|---|
+| RTX 3080 alone | does not fit | |
+| RTX 3080, 2 GB of the model in system RAM (vLLM's CPU offload) | 1.2 | 145 tokens per second |
+| **RTX 3080 + Radeon RX 470**, 28 of its 32 layers on the RTX 3080 | **37** (40 with graphs) | 745 tokens per second |
+
+Every token was the same as on the RTX 3080 alone. A model that fits the NVIDIA card gets slower across both: the
+pair runs at the AMD card's pace (Qwen3-0.6B: about 400 tokens per second on the RTX 3080 alone, 130 across both).
+All numbers: [the report](results/amd.md#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards).
+
+**How it works, in one paragraph.** Each card runs its own copy of the program: the CUDA build on the NVIDIA card, the
+ROCm build on the AMD card ([one process per card](glossary.md#one-process-for-all-cards-or-one-process-per-card)).
+Both load a small library from this repository in place of [NCCL](glossary.md#nccl) (and AMD's RCCL), and their
+calls meet in it. The data goes through system RAM, or straight into the NVIDIA card's memory when VRAMShare's
+`nvidia-drm` change is loaded. Reference: [tools/amd/nccl-bridge](../tools/amd/nccl-bridge/README.md).
+
+<a id="pytorch-and-vllm-step-1"></a>
+### Step 1: build the library for both cards
+
+What it gets you: the library each side loads instead of NCCL. Run in this repository's folder. The second command
+builds the AMD side inside the AMD card's image (`gfx803-next/rocm10.2-ours:latest` for an RX 400/500).
+
+```bash
+cd tools/amd/nccl-bridge
+./build.sh cuda sm_86
+docker run --rm -v "$PWD/..:$PWD/.." -w "$PWD" --entrypoint ./build.sh gfx803-next/rocm10.2-ours:latest hip gfx803
+```
+
+Expected: `build-cuda/libnccl.so.2` and `build-hip/librccl.so.1`, each with four test programs. `sm_86` is the RTX 30
+series; use `sm_75` for the RTX 20 series and `sm_89` for the RTX 40 series.
+
+<a id="pytorch-and-vllm-step-2"></a>
+### Step 2: check that the two cards work together
+
+What it gets you: every operation PyTorch uses between cards, checked against values computed on the CPU.
+`run-pair.sh` starts a Python script on both cards: the NVIDIA side with `CUDA_PY`, the AMD side in its container.
+
+```bash
+CUDA_PY=~/venv-cuda/bin/python examples/run-pair.sh examples/torch_check.py
+```
+
+Expected: `[nvidia] ... 471 checks, 0 failed`, `[amd] ... 471 checks, 0 failed`, then `exit: nvidia rank 0, amd rank
+0`. If it stops or fails: [troubleshooting](troubleshooting.md#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails).
+
+<a id="pytorch-and-vllm-step-3"></a>
+### Step 3: a training job
+
+What it gets you: a small training job with PyTorch's DDP across both cards, compared with the same job on one card.
+
+```bash
+CUDA_PY=~/venv-cuda/bin/python examples/run-pair.sh examples/train_check.py --mode ddp --backend nccl
+```
+
+Expected: a `median step` line from each card and `exit: nvidia rank 0, amd rank 0`. Your own training script runs the
+same way: `run-pair.sh your_script.py`, with `torch.distributed.init_process_group("nccl")` as on NVIDIA cards.
+`--mode fsdp` runs FSDP2.
+
+<a id="pytorch-and-vllm-step-4"></a>
+### Step 4: one model in vLLM
+
+What it gets you: a model split across both cards, most of it on the NVIDIA card. vLLM 0.35 needs one patch on the
+NVIDIA side to split a model this way (pipeline parallel); the AMD image has it already.
+
+```bash
+git clone -b gfx803 https://github.com/Cinderella-Man/patches.git ~/patches
+patch -p1 -d "$(~/venv-cuda/bin/python -c 'import site; print(site.getsitepackages()[0])')" \
+  < ~/patches/vllm-project/vllm/next/patches/0002-V1-Pipeline-parallelism-with-the-external_launcher-backend.patch
+XMEM_NVIDIA=0.95 XMEM_AMD=0.92 VLLM_PP_LAYER_PARTITION=28,4 CUDA_PY=~/venv-cuda/bin/python \
+  examples/run-pair.sh examples/vllm_pair.py --model <model folder> --pp 2 \
+  --max-batched 1024 --blocks 128 --arch MistralForCausalLM
+```
+
+Expected: the patch prints `patching file ...` for each file; the run prints the same `ids-sha` for each prompt on
+both cards, then `decode: 128 tokens in ... tok/s`.
+
+- `VLLM_PP_LAYER_PARTITION` gives the NVIDIA card (the first number) most of the layers. The AMD card's share must
+  leave it room to work: on a 4 GB card about 2 GB of the model. Yi-1.5-6B has 32 layers; 28,4 put 9.5 GB on the
+  RTX 3080 and 1.8 GB on the RX 470.
+- `XMEM_NVIDIA` and `XMEM_AMD` are each card's share of its own memory.
+- `--max-batched 1024 --blocks 128` keep a 4 GB card from running out of memory on long prompts.
+- `--arch MistralForCausalLM` is for Llama-architecture models (Llama, Yi): it runs them on vLLM's own code. Leave it
+  out for Qwen models.
+- `--graphs` captures CUDA and HIP graphs: faster generation, a slower start.
+- `--tp 2` instead of `--pp 2` splits every layer across both cards (tensor parallel). It needs each card to hold half
+  the model, so it suits models that fit both cards evenly.
+
+Your own program: [`examples/vllm_pair.py`](../tools/amd/nccl-bridge/examples/vllm_pair.py) shows the settings vLLM
+needs (`distributed_executor_backend="external_launcher"`, `disable_custom_all_reduce=True`), and `run-pair.sh` sets
+the rest.
+
+<a id="pytorch-and-vllm-limits"></a>
+### Limits of this part
+
+- **One NVIDIA card and one AMD card.** Three or more cards in one job are not supported.
+- **One pair tested:** a Radeon RX 470 4 GB with an RTX 3080 12 GB. Newer AMD cards are not tested; they would use
+  AMD's own ROCm PyTorch instead of our image.
+- **The pair runs at the slower card's pace.** Put most of the model on the NVIDIA card.
+- **vLLM's Python API only.** vLLM's server (`vllm serve`) was not tested across the pair.
+- **VRAMShare's memory sharing did not make it faster on the test machine.** The RTX 3080 sits behind the chipset
+  there, and the RX 470 writes into its memory at about 2 GB/s, while the RTX 3080 reads system RAM at about 3 GB/s.
+  With the NVIDIA card on CPU lanes this may change; it is not measured.
+- **Not tested on this pair:** Strata (it runs all cards in one process), SGLang, DeepSpeed (it ran only with two
+  NVIDIA cards in the library's test mode), fp8.
+
 <a id="for-program-authors"></a>
 ## For program authors
 
@@ -366,8 +489,8 @@ each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it
   slower and a single read took 5 instead of 3 microseconds. Step 4 holds the card at full speed, at the cost of its
   idle power.
 - **Several AMD cards add room, not speed** for one NVIDIA card: its own slot stays the limit.
-- **Not NCCL.** NCCL cannot include the AMD card in a group of cards. That would take a library on both sides, and
-  this page does not provide one.
+- **NCCL programs in pairs only.** PyTorch and vLLM run across one NVIDIA and one AMD card with the library of
+  [PyTorch and vLLM across both cards](#pytorch-and-vllm-across-both-cards); three or more cards are not supported.
 - **Not needed to run one model across both cards.** Stock llama.cpp already splits a model across an NVIDIA and an
   AMD card. VRAMShare adds a tensor-parallel mode that is about 15 % faster at generating after very long prompts,
   and slower at reading them ([the comparison](#one-model-across-both-cards)).

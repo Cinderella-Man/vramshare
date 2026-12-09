@@ -28,6 +28,7 @@
 | An AMD card imports an NVIDIA card's memory, then its first copy fails: `Not enough memory for command submission`, `VK_ERROR_DEVICE_LOST` | [An AMD card cannot use an NVIDIA card's memory](#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission) |
 | An NVIDIA card reads an AMD card's memory at about 0.5 GB/s, whatever the size | [Reading an AMD card behind the chipset](#reading-an-amd-card-behind-the-chipset-about-05-gbs) |
 | llama.cpp across an NVIDIA and an AMD card generates at a few tokens per second; the AMD card's `mem_info_gtt_used` grew | [llama.cpp with an AMD card: generation crawls](#llamacpp-with-an-amd-card-generation-crawls-at-about-5-tokens-a-second) |
+| PyTorch or vLLM across an NVIDIA and an AMD card: both sides wait without a message; `VRAMShare's nvidia-drm is not loaded`; `hipErrorLaunchOutOfResources` on a 4 GB AMD card; `a transfer timed out waiting for the peer` | [PyTorch or vLLM across an NVIDIA and an AMD card](#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails) |
 | An NVIDIA card's Vulkan import of an AMD card's buffer fails: `VK_ERROR_OUT_OF_DEVICE_MEMORY` (`ErrorOutOfDeviceMemory`) | [The NVIDIA card cannot import an AMD buffer](#the-nvidia-card-cannot-import-an-amd-buffer-vk_error_out_of_device_memory) |
 | llama.cpp's tensor parallel with VRAMShare: `radv/amdgpu: Not enough memory for command submission.`, then `device lost on Vulkan0` | [An AMD card cannot use an NVIDIA card's memory](#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission) |
 | The machine stops answering for many minutes while llama.cpp loads a big model, then llama.cpp is killed (exit 137) | [The machine freezes while llama.cpp loads a model larger than the cards and RAM](#the-machine-freezes-while-llamacpp-loads-a-model-larger-than-the-cards-and-ram) |
@@ -718,3 +719,24 @@ memory cap: `sudo systemd-run --scope -p MemoryMax=6G -p MemorySwapMax=0 ...`; i
 unreachable for about 15 minutes. With a Radeon RX 470 holding part of it, it ran
 ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
 
+## PyTorch or vLLM across an NVIDIA and an AMD card stops or fails
+
+**You see**, and what to do, for PyTorch or vLLM run across an NVIDIA and an AMD card with this repository's NCCL
+bridge ([the steps](amd.md#pytorch-and-vllm-across-both-cards)):
+
+- **vLLM starts on both cards, then both wait without a message.** The two sides look for each other in different
+  places. vLLM keeps socket files in `/tmp`, and a container has its own `/tmp`. vLLM also picks the hand-over between
+  pipeline stages per vendor, and the two sides pick differently. Start both with `examples/run-pair.sh`, which sets
+  `VLLM_RPC_BASE_PATH` to one folder and `VLLM_PP_TRANSPORT=nccl` on both. In your own launcher, set both on both sides.
+- **`VRAMShare's nvidia-drm is not loaded (no peer_vidmem_dmabuf=Y)`.** `XCCL_TRANSPORT=vram` asked for VRAMShare's
+  lane, and VRAMShare's `nvidia-drm` change is not loaded. Leave `XCCL_TRANSPORT` at `auto`: the data then goes through
+  system RAM. Or load VRAMShare's `nvidia-drm` first ([guide](guide.md)).
+- **`hipErrorLaunchOutOfResources` on a 4 GB AMD card, on a long prompt.** vLLM filled the card, and the attention
+  kernel found no room for its work space. Pass `--max-batched 1024 --blocks 128` to `vllm_pair.py`; in your own
+  program, `max_num_batched_tokens=1024` and `num_gpu_blocks_override=128`.
+- **`a transfer timed out waiting for the peer (XCCL_TIMEOUT)`.** One side waited 300 seconds for the other. Look at
+  the other side's output first: on a Radeon RX 400/500 the first start compiles its kernels for minutes.
+  `XCCL_TIMEOUT=0` waits for ever.
+
+**How it was found:** an RTX 3080 and a Radeon RX 470 on the test machine, 2026-12-09
+([report](results/amd.md#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards)).

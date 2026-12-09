@@ -1,0 +1,131 @@
+# NCCL across an NVIDIA card and an AMD card
+
+- **What you get:** PyTorch training and vLLM run one job across an NVIDIA card and an AMD card in one machine, with no
+  change to them. On the test machine a model too big for the RTX 3080 ran across it and a Radeon RX 470 at 40 tokens
+  per second, against 1 with the rest of the model in system RAM.
+- **Who it is for:** you have one NVIDIA card and one AMD card, and a program that uses NCCL on NVIDIA pairs
+  (PyTorch's `nccl` backend, vLLM, DeepSpeed). The steps for people are on [docs/amd.md](../../../docs/amd.md#pytorch-and-vllm-across-both-cards);
+  this page is the reference.
+- **What you need first:** a CUDA PyTorch for the NVIDIA card and a ROCm PyTorch for the AMD card; `nvcc` and the
+  Vulkan headers on the NVIDIA side, `hipcc` on the AMD side (in the ROCm environment or container).
+
+## What it does
+
+Each card runs its own copy of the program: the CUDA build on the NVIDIA card, the ROCm build on the AMD card. NCCL
+cannot reach an AMD card, and AMD's RCCL cannot reach an NVIDIA card. This library answers NCCL's API on both sides
+instead: `libnccl.so.2` for the CUDA side, `librccl.so.1` for the ROCm side. The programs load it in place of NCCL and
+RCCL, and their calls meet in it.
+
+The data moves in two one-way lanes between the cards. AMD to NVIDIA: the NVIDIA card's video memory, shared with
+VRAMShare's `nvidia-drm` change, which the AMD card writes into; or system RAM when VRAMShare is not loaded. NVIDIA to
+AMD: system RAM. Both cards' kernels read and write the lanes directly; nothing is copied through the CPU. The AMD side
+maps the lanes with the kernel driver's own calls (`kfd_direct.h`), because ROCm's import functions refuse memory that
+another driver shared.
+
+## Build
+
+```bash
+./build.sh cuda sm_86      # NVIDIA side (sm_86: RTX 30xx; sm_75 RTX 20xx, sm_89 RTX 40xx): build-cuda/libnccl.so.2
+./build.sh hip gfx803      # AMD side, in the ROCm environment (gfx803: RX 470/480/570/580): build-hip/librccl.so.1
+```
+
+Expected: each prints its folder with the library and four test programs. The CUDA build includes
+[`../vramshare_cuda.h`](../vramshare_cuda.h) and links `libvulkan.so.1`; set `VULKAN_INC=<dir>` when the Vulkan
+headers are not installed.
+
+## Use
+
+[`examples/run-pair.sh`](examples/run-pair.sh) starts one Python script on both cards: the NVIDIA rank on the machine,
+the AMD rank in a ROCm container (or a ROCm Python on the machine with `AMD_PY`), with the library preloaded on each
+side and the settings below. Its header lists every setting.
+
+```bash
+CUDA_PY=~/venv-cuda/bin/python AMD_IMAGE=gfx803-next/rocm10.2-ours:latest examples/run-pair.sh examples/torch_check.py
+```
+
+Expected: `[nvidia] ... 471 checks, 0 failed` and `[amd] ... 471 checks, 0 failed`, then `exit: nvidia rank 0, amd
+rank 0`.
+
+By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WORLD_SIZE=2`, `MASTER_ADDR=127.0.0.1`,
+`MASTER_PORT`, `LOCAL_RANK=0`) with `LD_PRELOAD` and `VLLM_NCCL_SO_PATH` set to the library on each side. For vLLM:
+
+- `distributed_executor_backend="external_launcher"`: each card runs its own vLLM engine;
+- `disable_custom_all_reduce=True`;
+- `VLLM_ENABLE_V1_MULTIPROCESSING=0`;
+- `VLLM_RPC_BASE_PATH` set to the same folder on both sides. vLLM connects the two ranks through socket files there,
+  and a container has its own `/tmp`;
+- `VLLM_PP_TRANSPORT=nccl`. Otherwise vLLM picks the pipeline hand-over per vendor, the two sides pick differently, and
+  both wait for ever;
+- pipeline parallel on vLLM 0.35 needs the patch `vllm-project/vllm/next/patches/0002-...` of
+  [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/gfx803) (branch `gfx803`) on the NVIDIA side
+  (`patch -p1 -d <site-packages> < 0002-...patch` on an installed vLLM 0.35.0). Our RX 470 image has it.
+
+## Examples
+
+| File | What it checks or does |
+|---|---|
+| [`examples/torch_check.py`](examples/torch_check.py) | every `torch.distributed` operation through the `nccl` backend, against values computed on the CPU: 471 checks |
+| [`examples/train_check.py`](examples/train_check.py) | a small training job with DDP or FSDP2 across both cards, against the same job on one card |
+| [`examples/vllm_pair.py`](examples/vllm_pair.py) | one model in vLLM on one card, or across both (`--tp 2`, `--pp 2`); prints the token ids per prompt and the speed |
+| [`examples/run-pair.sh`](examples/run-pair.sh) | starts a script on both cards with the library and the settings |
+
+## Settings (environment; rank 0's value wins where both must agree)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `XCCL_TRANSPORT` | `auto` | `auto`: the VRAMShare lane when VRAMShare's `nvidia-drm` is loaded, otherwise system RAM; `vram`, `host`: exactly that, failing otherwise; `vram2`: both lanes in the receiving card's video memory (two NVIDIA cards in the test mode only) |
+| `XCCL_CHANNELS` | from the cards | parallel channels (one GPU block each); default: the smaller card's compute units / 4 (4-32): RX 470 8, RTX 3090 20 |
+| `XCCL_SLOT_KB` | 1024 | slot size per channel (two slots a channel) |
+| `XCCL_MIN_CHUNK_KB` | 64 / 4 | a call goes over as many channels as give each at least this much (64 above 8 channels, else 4) |
+| `XCCL_TIMEOUT` | 300 | seconds a transfer waits for the other card's process before it fails (a process that exits is noticed at once); 0: no limit |
+| `XCCL_INIT_TIMEOUT` | 1800 | seconds the start waits for the other side to connect (PyTorch creates its groups lazily, so one side can be minutes later); 0: no limit |
+| `XCCL_DEBUG` | 0 | 1: one line per call |
+| `XCCL_VERSION` | 22903 / 23007 | the NCCL / RCCL version reported |
+| `XCCL_ROLE` | - | `peer`: test mode, a second NVIDIA card plays the AMD side |
+
+## What is supported
+
+Every collective (all-reduce with sum / prod / max / min / avg / premul-sum, broadcast, reduce, all-gather,
+reduce-scatter, all-to-all and all-to-allv, gather), send / receive in groups (on one or two streams), `ncclCommSplit`,
+one-rank communicators, CUDA and HIP graph capture, `ncclCommAbort` from another thread, every data type NCCL has except
+fp8 reductions. Results are bit-identical on both sides: each combines its own operand with the other's in the same
+order, built without FMA contraction.
+
+A process that exits on the other card (a crash, a kill) is noticed at once: the waiting call stops and the next one
+fails, so PyTorch ends the job instead of hanging. A call that waits longer than `XCCL_TIMEOUT` is reported on the
+screen when it happens ("a transfer timed out waiting for the peer").
+
+## Tests
+
+| Program | What it checks |
+|---|---|
+| `xccl_test` | every collective x data type x operation x size against values on the CPU, then a hash of every output compared across the two sides; timings (`quick` or `full`) |
+| `graph_test` | calls captured in CUDA / HIP graphs and replayed with new inputs, the way vLLM decodes |
+| `split_test` | `ncclCommSplit`, one-rank communicators, groups on two streams, destroyed streams |
+| `abort_test` | `timeout`, `abort`, `exit`, `destroy`, `queued`, `abort2`, `splitabort`, `reinit`: what happens when the other side stops taking part |
+
+Run each as two processes with the same id file: `RANK=0 build-cuda/xccl_test /tmp/id quick` on the NVIDIA side and
+`RANK=1 build-hip/xccl_test /tmp/id quick` on the AMD side (in its container, with `/tmp` shared). Expected:
+`correctness: ... 0 failed` and `ALL OK` on both.
+
+## Measured
+
+On the test machine (RTX 3080 12 GB on PCIe 3.0 x4 behind the chipset, Radeon RX 470 4 GB on the CPU's x16 lanes):
+the test suite 1,106 checks, 0 failed, through VRAMShare and through system RAM; 471 of 471 PyTorch operations right on
+both sides; vLLM 0.35 tensor and pipeline parallel with every token the RTX 3080's own; a model too big for the RTX 3080
+at 40 tokens per second across both. Details: [docs/results/amd.md](../../../docs/results/amd.md).
+
+On this machine the VRAMShare lane is no faster than system RAM: the RX 470 writes into the RTX 3080's memory at
+1.9 GB/s across the chipset, while the RTX 3080 reads system RAM at about 3.3 GB/s. With two NVIDIA cards on CPU lanes
+in the test mode, both lanes in video memory matched NCCL with direct P2P.
+
+## Limits
+
+- **Two cards: one NVIDIA, one AMD**, in one machine. Three or more cards are not supported.
+- **One pair tested:** a Radeon RX 470 (gfx803) with an RTX 3080. Newer AMD cards (RX 6000 and later) are not tested.
+- **NVIDIA to AMD always goes through system RAM** on an RX 400/500: its running kernels do not see another card's
+  writes into its own video memory.
+- **fp8 reductions are refused.** NCCL itself refuses them below RTX 40xx-class hardware, so on RTX 30xx nothing changes.
+- **NCCL's symmetric-memory registration is refused**; programs fall back to the ordinary path.
+- An aborted group that ran calls keeps its memory until the next group starts or the process ends; destroying it
+  frees everything.

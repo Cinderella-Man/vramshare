@@ -5,6 +5,15 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-09
+
+- **PyTorch and vLLM across an NVIDIA and an AMD card**: `tools/amd/nccl-bridge`, a library that answers NCCL's calls
+  on both cards, so PyTorch training and vLLM run one job across them unchanged; steps on
+  [docs/amd.md](docs/amd.md#pytorch-and-vllm-across-both-cards). On the test machine a model too big for the RTX 3080
+  generated 37-40 tokens per second across it and a Radeon RX 470, against 1.2 with part of it in system RAM.
+- **The Radeon RX 400/500 software** for it, ROCm, PyTorch and vLLM built from upstream sources with reviewed patches:
+  [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/gfx803/tools/gfx803-build), branch `gfx803`.
+
 ## 2026-12-08
 
 - **Our llama.cpp patches have a new address**: [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches),

@@ -27,6 +27,8 @@
 - [`amd/xv_dmabuf.cpp`](amd/xv_dmabuf.cpp): the copy test of `p2p_dmabuf.cpp` for any two cards, NVIDIA or AMD, and
   the same copy through system RAM.
 - [`amd/vramshare_cuda.h`](amd/vramshare_cuda.h): a CUDA pointer into another card's memory from its dma-buf.
+- [`amd/nccl-bridge/`](amd/nccl-bridge/README.md): PyTorch and vLLM across an NVIDIA and an AMD card: a library that
+  answers NCCL's calls on both, its tests, and `examples/run-pair.sh` to start a job on both cards.
 
 **Run your program**
 

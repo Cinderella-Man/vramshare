@@ -1,0 +1,155 @@
+"""train_check.py: one training job across a CUDA rank and a ROCm rank.
+
+A student MLP learns a fixed teacher MLP (MSE). Every step draws a global batch of 2*B rows on the CPU from a seed
+(identical on every rank and build); rank r trains on rows r*B..(r+1)*B. The single-card run trains on all 2*B rows
+and prints the loss of each half, so its numbers line up with the two ranks' numbers line by line.
+
+  python train_check.py --mode single                    # one card, all rows
+  RANK=.. WORLD_SIZE=2 MASTER_ADDR=.. MASTER_PORT=.. python train_check.py --mode ddp --backend gloo|nccl
+  ... --mode fsdp --backend nccl                         # FSDP2 (fully_shard)
+
+Prints one line per step (loss of each half, step time) and at the end the median step time and, for DDP, the
+largest parameter difference between the ranks (compared on the CPU over a gloo group).
+"""
+import argparse
+import os
+import statistics
+import time
+
+import torch
+import torch.nn as nn
+
+if os.environ.get("XDEBUG"):
+    import faulthandler
+
+    faulthandler.dump_traceback_later(int(os.environ["XDEBUG"]), repeat=True)
+
+p = argparse.ArgumentParser()
+p.add_argument("--mode", choices=["single", "ddp", "fsdp"], default="single")
+p.add_argument("--backend", default="gloo")
+p.add_argument("--steps", type=int, default=30)
+p.add_argument("--batch", type=int, default=64, help="rows per rank (the single run uses 2x)")
+p.add_argument("--width", type=int, default=4096)
+p.add_argument("--depth", type=int, default=3)
+p.add_argument("--din", type=int, default=1024)
+p.add_argument("--lr", type=float, default=0.02)
+p.add_argument("--dtype", default="float32", choices=["float32", "float16"])
+p.add_argument("--bucket-mb", type=float, default=25.0)
+p.add_argument("--device-id", action="store_true",
+               help="init_process_group(device_id=...): eager NCCL init, so new groups are made by ncclCommSplit")
+p.add_argument("--hsdp", action="store_true",
+               help="fsdp on a 2-D mesh (1 x world: replicate x shard), so PyTorch makes a one-rank group too")
+args = p.parse_args()
+
+dev = torch.device("cuda", 0)
+torch.cuda.set_device(dev)
+build = f"torch {torch.__version__} " + (f"hip {torch.version.hip}" if torch.version.hip else f"cuda {torch.version.cuda}")
+name = torch.cuda.get_device_name(0)
+
+
+def mlp(seed):
+    g = torch.Generator().manual_seed(seed)
+    layers, d = [], args.din
+    for _ in range(args.depth):
+        lin = nn.Linear(d, args.width)
+        with torch.no_grad():
+            lin.weight.copy_(torch.randn(lin.weight.shape, generator=g) / d**0.5)
+            lin.bias.zero_()
+        layers += [lin, nn.ReLU()]
+        d = args.width
+    out = nn.Linear(d, args.din)
+    with torch.no_grad():
+        out.weight.copy_(torch.randn(out.weight.shape, generator=g) / d**0.5)
+        out.bias.zero_()
+    layers.append(out)
+    return nn.Sequential(*layers)
+
+
+teacher = mlp(1).to(dev).eval()
+student = mlp(2).to(dev)
+nparams = sum(q.numel() for q in student.parameters())
+
+rank, world = 0, 1
+if args.mode != "single":
+    import torch.distributed as dist
+
+    rank, world = int(os.environ["RANK"]), int(os.environ["WORLD_SIZE"])
+    kw = {"device_id": torch.device("cuda:0")} if args.device_id else {}
+    dist.init_process_group(backend=args.backend, rank=rank, world_size=world, **kw)
+    cpu_group = dist.new_group(backend="gloo")
+    if args.mode == "ddp":
+        from torch.nn.parallel import DistributedDataParallel as DDP
+
+        model = DDP(student, device_ids=[0], bucket_cap_mb=args.bucket_mb)
+    else:
+        from torch.distributed.device_mesh import init_device_mesh
+        from torch.distributed.fsdp import fully_shard
+
+        mesh = init_device_mesh("cuda", (1, world), mesh_dim_names=("replicate", "shard")) if args.hsdp \
+            else init_device_mesh("cuda", (world,))
+        for m in student:
+            if isinstance(m, nn.Linear):
+                fully_shard(m, mesh=mesh)
+        fully_shard(student, mesh=mesh)
+        model = student
+else:
+    model = student
+
+opt = torch.optim.SGD(model.parameters(), lr=args.lr, momentum=0.9)
+B = args.batch
+print(f"[rank {rank}] {name}, {build}, mode {args.mode}, backend {args.backend if world > 1 else '-'}, "
+      f"{nparams/1e6:.1f} M parameters, {B} rows per rank", flush=True)
+
+times = []
+for step in range(args.steps):
+    g = torch.Generator().manual_seed(1000 + step)
+    x = torch.randn(2 * B, args.din, generator=g)
+    with torch.no_grad():
+        y = teacher(x.to(dev))
+    if world > 1:
+        xs, ys = x[rank * B:(rank + 1) * B].to(dev), y[rank * B:(rank + 1) * B]
+    else:
+        xs, ys = x.to(dev), y
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    opt.zero_grad(set_to_none=True)
+    out = model(xs)
+    if world > 1:
+        loss = nn.functional.mse_loss(out, ys)
+        halves = [loss.detach()]
+    else:
+        loss = nn.functional.mse_loss(out, ys)  # the mean over 2B rows = the mean of the two halves' means
+        with torch.no_grad():
+            halves = [nn.functional.mse_loss(out[:B], ys[:B]), nn.functional.mse_loss(out[B:], ys[B:])]
+    loss.backward()
+    opt.step()
+    torch.cuda.synchronize()
+    dt = time.perf_counter() - t0
+    if step >= 3:
+        times.append(dt)
+    print(f"[rank {rank}] step {step:3d} loss " + " ".join(f"{h.item():.6f}" for h in halves) + f"  {dt*1e3:8.2f} ms",
+          flush=True)
+
+med = statistics.median(times) if times else float("nan")
+print(f"[rank {rank}] median step {med*1e3:.2f} ms over steps 3-{args.steps-1}", flush=True)
+
+if args.mode == "ddp":
+    flat = torch.cat([q.detach().reshape(-1).double().cpu() for q in model.module.parameters()])
+    other = flat.clone()
+    dist.broadcast(other, src=0, group=cpu_group)
+    diff = (flat - other).abs().max().item()
+    print(f"[rank {rank}] parameters: max |rank{rank} - rank0| = {diff:.3e}, sum {flat.sum().item():.9e}", flush=True)
+elif args.mode == "fsdp":
+    full = {k: v.full_tensor().double().cpu() for k, v in model.state_dict().items()}
+    flat = torch.cat([v.reshape(-1) for v in full.values()])
+    other = flat.clone()
+    dist.broadcast(other, src=0, group=cpu_group)
+    print(f"[rank {rank}] gathered parameters: max |rank{rank} - rank0| = {(flat - other).abs().max().item():.3e}",
+          flush=True)
+else:
+    flat = torch.cat([q.detach().reshape(-1).double().cpu() for q in model.parameters()])
+    print(f"[rank 0] parameters: sum {flat.sum().item():.9e}", flush=True)
+
+if world > 1:
+    dist.barrier(group=cpu_group)
+    dist.destroy_process_group()

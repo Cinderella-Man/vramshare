@@ -6,6 +6,8 @@
   than an NVMe SSD for rows of 64 to 256 bytes. The AMD card has to sit on CPU lanes, in a slot that is not split.
   Running one model across both: [the second report](#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp);
   faster prompts with a llama.cpp patch: [the third](#radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts).
+  PyTorch and vLLM across both cards, including a model too big for the RTX 3080:
+  [the fourth](#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards).
 - **Who it is for:** you own an NVIDIA card and an AMD card and want to know what to expect, or you want the number
   behind a claim.
 
@@ -287,3 +289,65 @@ chunks: 4.2713 without the patch, 4.2714 with it (79 chunks, ± 0.032), the curr
 
 **Not tested:** another pair; a faster link for the RTX 3080 (both cards behind a PCIe switch, where the copy through
 VRAMShare and the overlap should pay); other model families (UD-Q3_K_XL of the same model: prompts 199 → 860).
+
+<a id="radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards"></a>
+## Radeon RX 470 + RTX 3080 12 GB: PyTorch and vLLM across both cards (works with limits)
+
+**In short:** PyTorch's distributed operations, DDP and FSDP2 training, and vLLM 0.35's tensor and pipeline parallel
+ran across an RTX 3080 and a Radeon RX 470 through the NCCL bridge of `tools/amd/nccl-bridge`, every result checked.
+A model too big for the RTX 3080 (Yi-1.5-6B, 11.3 GB) generated 37 tokens per second across both (40 with graphs)
+against 1.2 on the RTX 3080 with part of it in system RAM, with the RTX 3080's own tokens. Models that fit the RTX
+3080 run slower across both: the pair runs at the RX 470's pace.
+
+| | |
+|---|---|
+| Cards | NVIDIA GeForce RTX 3080 12 GB, chipset slot (PCI_E3, PCIe 3.0 x4); Sapphire Radeon RX 470 4 GB, CPU slot (PCI_E1, PCIe 3.0 x16) |
+| Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB RAM |
+| Software | Ubuntu 26.04.1, kernel 7.0.0-44; NVIDIA 580.178.04 closed, CUDA 13.0, the stock `nvidia-drm` and VRAMShare's in turn; NVIDIA side: PyTorch 2.14.0+cu130, vLLM 0.35.0 with `vllm-project/vllm/next/patches/0002` of [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/gfx803); AMD side: the gfx803 image built from that repository (ROCm 10.2, PyTorch 2.14, vLLM 0.35 with its patches up to `0005`), in Docker, with the three gfx803 settings |
+| Who, when | our test rig, 2026-12-09 |
+
+**Result:**
+
+| Check | Result |
+|---|---|
+| The bridge's own suite (every collective x data type x operation x size) | 1,106 checks, 0 failed, through VRAMShare and through system RAM; graph capture, split communicators and the eight abort cases passed |
+| `torch_check.py`: every `torch.distributed` operation | 471 checks, 0 failed, on both cards |
+| `train_check.py`: DDP, 30 steps of a 42 M-parameter model | about 120-130 ms a step; the two cards' parameters within 7.5e-9 of each other at the end |
+| All-reduce, fp16 | 2 bytes in 44 µs; 8 MiB in 5.4 ms (1.56 GB/s) |
+
+vLLM 0.35, greedy decoding, fp16, one run each:
+
+| Model, mode | Generating, tok/s, eager / graphs | 768-token prompt, tok/s | Tokens |
+|---|---|---|---|
+| Qwen3-0.6B, RTX 3080 alone | 81 / 400 | 29,299 | reference |
+| Qwen3-0.6B, RX 470 alone | 67 / 102 | 736 | one prompt of four differs (fp16 rounding) |
+| Qwen3-0.6B, tensor parallel across both | 51 / 129 | 1,318 | the RTX 3080's |
+| Qwen3-0.6B, pipeline parallel 14/14 | 54 / - | 1,416 | both cards equal |
+| Qwen3-0.6B, pipeline parallel 20/8 (more on the RTX 3080) | 53 / - | 2,415 | both cards equal |
+| Yi-1.5-6B, RTX 3080 alone | does not fit (out of memory with 11.3 GB loaded) | | |
+| Yi-1.5-6B, RTX 3080 with 2 GB in system RAM (CPU offload) | 1.2 / 1.2 | 145 | reference |
+| **Yi-1.5-6B, pipeline parallel 28/4** | **37.4 / 40.2** | 745 | the RTX 3080's, all four prompts |
+
+The same runs through VRAMShare and through system RAM (`XCCL_TRANSPORT`), same session: equal generation (52.0
+against 51.3 tok/s eager, 127.0 against 127.8 with graphs, Qwen3-0.6B tensor parallel); prompts about 9 % slower through
+VRAMShare (1,198 against 1,309). In this layout the RX 470 writes into the RTX 3080's memory across the chipset at
+1.9 GB/s, while the RTX 3080 reads system RAM at about 3.3 GB/s.
+
+**On the way:**
+
+- vLLM's start hung with both cards waiting: the container had its own `/tmp`, where vLLM keeps the socket files the
+  two sides connect through ([troubleshooting](../troubleshooting.md#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails)).
+- vLLM's pipeline parallel hung after loading: vLLM chose the hand-over between the stages per vendor, and the two
+  sides chose differently. `VLLM_PP_TRANSPORT=nccl` on both.
+- vLLM 0.35 gathers results through a different path on AMD cards than on NVIDIA cards, so the two sides waited in
+  different places: fixed for the RX 470 in the gfx803 patches (`0004`).
+- On the 4 GB RX 470 a long prompt failed with `hipErrorLaunchOutOfResources` until vLLM's batch budget was lowered
+  (`--max-batched 1024 --blocks 128`).
+- Yi-1.5-6B failed on the RX 470 with `hipErrorLaunchFailure`: the gfx803 decode kernel launched blocks larger than it
+  was built for when a model has more than 4 query heads per key-value head. Fixed in the gfx803 patches (`0005`).
+- With the stock `nvidia-drm`, a run that asked for the VRAMShare lane failed with `IMPORT_DMABUF: Cannot allocate
+  memory` and left the shared buffer in the kernel until the next reboot. The library now refuses that lane unless
+  VRAMShare's `nvidia-drm` is loaded, and `auto` falls back to system RAM.
+
+**Not tested:** another AMD card (RX 6000 and later would use AMD's own ROCm PyTorch); the RTX 3080 on CPU lanes, where
+VRAMShare's lane may pay off; three or more cards; vLLM's server; Strata; models larger than 12 GB on this pair.

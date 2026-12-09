@@ -1,0 +1,1832 @@
+// xccl: an NCCL-API library for one NVIDIA card + one AMD card in one machine (README.md beside this file).
+// One source, built twice: with nvcc as libnccl.so.2 for the NVIDIA rank (CUDA PyTorch, vLLM), with hipcc as
+// librccl.so.1 for the AMD rank (ROCm PyTorch). Unchanged programs load it through LD_PRELOAD / VLLM_NCCL_SO_PATH.
+//
+// Two ranks, one per vendor. Data moves in two one-way lanes, each NC channels x NS slots of SLOT bytes plus a ready
+// and an ack counter per channel; one kernel per call, on the caller's stream, NC blocks, each block its own channel.
+// Where the lanes live (both allocated by the NVIDIA rank, the AMD rank maps them through KFD directly, kfd_direct.h):
+//   NVIDIA -> AMD: host memory (a memfd; cudaHostRegister / KFD userptr). On gfx803 a running HIP kernel can't see
+//                  writes into its own VRAM (its L2 keeps stale lines), so the AMD card's VRAM can't be the lane.
+//   AMD -> NVIDIA: the NVIDIA card's VRAM, a Vulkan dma-buf (VRAMShare's nvidia-drm), which the AMD card writes into
+//                  across PCIe (XCCL_TRANSPORT=auto, the default, falls back to host memory when it can't be had).
+// Bit-identical results on both ranks: each rank reduces its own operand with the peer's, a op b == b op a, and a
+// pre-multiplied operand is scaled once, by its owner, before it is used or sent. Built without FMA contraction.
+//
+// Build (CUDA): nvcc -O2 -std=c++17 -arch=sm_86 -fmad=false -Xcompiler -fPIC -shared xccl.cpp -x cu
+//               -o libnccl.so.2 -Xlinker -soname=libnccl.so.2 -lvulkan -lcuda   (vramshare_cuda.h beside it)
+// Build (HIP):  hipcc --offload-arch=gfx803 -O2 -std=c++17 -ffp-contract=off -fPIC -shared -x hip xccl.cpp
+//               -o librccl.so.1 -Wl,-soname=librccl.so.1 -lhsa-runtime64
+// Settings (the same on both ranks; rank 0's win): XCCL_TRANSPORT=auto|vram|host|vram2 (auto, the default: vram, or
+// host lanes when either side can't share memory that way; vram2, test mode: both lanes in the receiving card's VRAM),
+// XCCL_CHANNELS (default: the smaller card's compute units / 4, 4-32), XCCL_SLOT_KB (1024),
+// XCCL_TIMEOUT seconds (300), XCCL_DEBUG=1 (one line per call), XCCL_VERSION (the NCCL version to report),
+// XCCL_MIN_CHUNK_KB (64 above 8 channels, else 4: a call goes over as many channels as give each at least this much).
+// Test mode: XCCL_ROLE=peer on the second rank of a CUDA build makes a second NVIDIA card play the AMD rank's part
+// (rank 0's VRAM lane mapped through VRAMShare, or host lanes), so the protocol runs on two NVIDIA cards. Build flags for comparisons: -DXCCL_NOVEC (copy loops
+// element by element), -DXCCL_TEST_OLD_ORDERING (the stream ordering that broke graph capture).
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <chrono>
+#include <climits>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+#define XCCL_HIP 1
+#define XCCL_CUDA 0
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
+
+#include "kfd_direct.h"
+typedef hipStream_t gpuStream_t;
+#define GPU(x) hip##x
+#define GPU_VENDOR "amd"
+#define XCCL_DEFAULT_VERSION 23007
+#else
+#define XCCL_CUDA 1
+#define XCCL_HIP 0
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
+#include <vulkan/vulkan.h>
+
+#include "../vramshare_cuda.h"  // VRAMShare's helper (tools/amd/), for XCCL_ROLE=peer's VRAM lane
+typedef cudaStream_t gpuStream_t;
+#define GPU(x) cuda##x
+#define GPU_VENDOR "nvidia"
+#define XCCL_DEFAULT_VERSION 22903
+#endif
+
+#include "xccl_api.h"
+
+#define XAPI extern "C" __attribute__((visibility("default")))
+
+// ---------------------------------------------------------------- logging, errors
+static int g_debug = -1;
+static bool dbg() {
+  if (g_debug < 0) g_debug = getenv("XCCL_DEBUG") ? atoi(getenv("XCCL_DEBUG")) : 0;
+  return g_debug > 0;
+}
+static void logf(const char* fmt, ...) {
+  char b[512];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(b, sizeof b, fmt, ap);
+  va_end(ap);
+  fprintf(stderr, "[xccl %s pid %d] %s\n", GPU_VENDOR, getpid(), b);
+}
+static thread_local char g_lastErr[256];
+static ncclResult_t fail(ncclResult_t r, const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(g_lastErr, sizeof g_lastErr, fmt, ap);
+  va_end(ap);
+  logf("error: %s", g_lastErr);
+  return r;
+}
+#define GCHECK(x)                                                                            \
+  do {                                                                                       \
+    auto e_ = (x);                                                                           \
+    if (e_ != GPU(Success)) return fail(ncclUnhandledCudaError, "%s: %s", #x, GPU(GetErrorString)(e_)); \
+  } while (0)
+
+// ---------------------------------------------------------------- the lanes
+struct Lane {          // one direction; the same layout on both ranks
+  char* base;          // this GPU's pointer to it
+  uint64_t dataBytes;  // NC * NS * SLOT
+};
+static constexpr int kNS = 2;
+__host__ __device__ inline uint64_t* lane_ready(char* base, uint64_t dataBytes, int c) { return (uint64_t*)(base + dataBytes + (uint64_t)c * 128); }
+__host__ __device__ inline uint64_t* lane_ack(char* base, uint64_t dataBytes, int c) { return (uint64_t*)(base + dataBytes + (uint64_t)c * 128 + 64); }
+static uint64_t lane_bytes(int nc, uint64_t slot) {  // rounded to 2 MiB: ROCr reserves VA in whole pages
+  uint64_t b = (uint64_t)nc * kNS * slot + (uint64_t)nc * 128 + 4096;
+  return (b + (2ull << 20) - 1) & ~((2ull << 20) - 1);
+}
+
+// ---------------------------------------------------------------- device side
+#if XCCL_CUDA
+__device__ inline uint64_t ld_acq(uint64_t* p) {
+  uint64_t v;
+  asm volatile("ld.acquire.sys.global.u64 %0, [%1];" : "=l"(v) : "l"(p) : "memory");
+  return v;
+}
+__device__ inline void st_rel(uint64_t* p, uint64_t v) { asm volatile("st.release.sys.global.u64 [%0], %1;" ::"l"(p), "l"(v) : "memory"); }
+__device__ inline uint64_t now_ticks() {
+  uint64_t t;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+  return t;
+}
+template <class T> __device__ inline T ld_peer(const T* p) {  // not cached: the peer rewrites slots
+  T r;
+  if (sizeof(T) == 1) { unsigned char v = __ldcv((const unsigned char*)p); memcpy(&r, &v, 1); }
+  else if (sizeof(T) == 2) { unsigned short v = __ldcv((const unsigned short*)p); memcpy(&r, &v, 2); }
+  else if (sizeof(T) == 4) { unsigned int v = __ldcv((const unsigned int*)p); memcpy(&r, &v, 4); }
+  else { unsigned long long v = __ldcv((const unsigned long long*)p); memcpy(&r, &v, 8); }
+  return r;
+}
+#else
+__device__ inline uint64_t ld_acq(uint64_t* p) { return __hip_atomic_load(p, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_SYSTEM); }
+__device__ inline void st_rel(uint64_t* p, uint64_t v) { __hip_atomic_store(p, v, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_SYSTEM); }
+__device__ inline uint64_t now_ticks() { return wall_clock64(); }
+template <class T> __device__ inline T ld_peer(const T* p) { return *p; }
+#endif
+
+// element types: arithmetic in float for the 16-bit floats, with explicit round-to-nearest-even both ways
+struct bf16 { uint16_t v; };
+template <class T> struct Arith { typedef T A; __device__ static A to(T x) { return x; } __device__ static T from(A a) { return a; } };
+template <> struct Arith<__half> {
+  typedef float A;
+  __device__ static float to(__half x) { return __half2float(x); }
+  __device__ static __half from(float a) { return __float2half_rn(a); }
+};
+template <> struct Arith<bf16> {
+  typedef float A;
+  __device__ static float to(bf16 x) { return __uint_as_float((uint32_t)x.v << 16); }
+  __device__ static bf16 from(float a) {
+    uint32_t u = __float_as_uint(a);
+    bf16 r;
+    if ((u & 0x7fffffff) > 0x7f800000) r.v = 0x7fc0;
+    else r.v = (uint16_t)((u + 0x7fff + ((u >> 16) & 1)) >> 16);
+    return r;
+  }
+};
+
+enum OpKind { OP_SUM = 0, OP_PROD = 1, OP_MAX = 2, OP_MIN = 3 };
+template <class A> __device__ inline A combine(A a, A b, int op) {
+  switch (op) {
+    case OP_SUM: return a + b;
+    case OP_PROD: return a * b;
+    case OP_MAX: return (a != a) ? a : (b != b) ? b : (a > b ? a : b);
+    default: return (a != a) ? a : (b != b) ? b : (a < b ? a : b);
+  }
+}
+
+// ---- the copy loops. 16-byte packs, four in flight per thread, where every pointer allows it; element by element
+// otherwise and for the tail. A pack's elements go through the same arithmetic as single ones, so both paths (and
+// both ranks) give the same bits. XCCL_NOVEC=1 at build time: element by element only (the code before 2026-12-08).
+#if XCCL_CUDA
+__device__ inline uint4 ldv_peer(const void* p) { return __ldcv((const uint4*)p); }  // not cached: the peer rewrites slots
+#else
+__device__ inline uint4 ldv_peer(const void* p) { return *(const uint4*)p; }
+#endif
+__device__ inline bool aligned16(const void* a, const void* b, const void* c = nullptr) {
+  return ((((uintptr_t)a) | ((uintptr_t)b) | ((uintptr_t)c)) & 15) == 0;
+}
+
+template <class T>
+__device__ inline uint4 scale_pack(uint4 u, typename Arith<T>::A s) {
+  constexpr int V = 16 / sizeof(T);
+  T e[V];
+  memcpy(e, &u, 16);
+#pragma unroll
+  for (int k = 0; k < V; k++) e[k] = Arith<T>::from(Arith<T>::to(e[k]) * s);
+  memcpy(&u, e, 16);
+  return u;
+}
+
+// outgoing: n elements of src (this GPU's memory) into a slot (the peer's lane), scaled first when hasScale
+template <class T>
+__device__ inline void send_chunk(T* slot, const T* src, uint64_t n, int hasScale, typename Arith<T>::A s) {
+  constexpr int V = 16 / sizeof(T);
+  uint64_t done = 0;
+#ifndef XCCL_NOVEC
+  if (aligned16(slot, src)) {
+    const uint64_t nv = n / V, bd = blockDim.x;
+    const uint4* s4 = (const uint4*)src;
+    uint4* d4 = (uint4*)slot;
+    uint64_t i = threadIdx.x;
+    for (; i + 3 * bd < nv; i += 4 * bd) {
+      uint4 a0 = s4[i], a1 = s4[i + bd], a2 = s4[i + 2 * bd], a3 = s4[i + 3 * bd];
+      if (hasScale) { a0 = scale_pack<T>(a0, s); a1 = scale_pack<T>(a1, s); a2 = scale_pack<T>(a2, s); a3 = scale_pack<T>(a3, s); }
+      d4[i] = a0; d4[i + bd] = a1; d4[i + 2 * bd] = a2; d4[i + 3 * bd] = a3;
+    }
+    for (; i < nv; i += bd) d4[i] = hasScale ? scale_pack<T>(s4[i], s) : s4[i];
+    done = nv * V;
+  }
+#endif
+  if (hasScale) {
+    for (uint64_t i = done + threadIdx.x; i < n; i += blockDim.x) slot[i] = Arith<T>::from(Arith<T>::to(src[i]) * s);
+  } else {
+    for (uint64_t i = done + threadIdx.x; i < n; i += blockDim.x) slot[i] = src[i];
+  }
+}
+
+template <class T>
+__device__ inline T recv_one(T peer, const T* loc, uint64_t i, int hasScale, typename Arith<T>::A s, int op, int avg) {
+  typedef typename Arith<T>::A A;
+  A mine = Arith<T>::to(loc[i]);
+  if (hasScale) mine = Arith<T>::to(Arith<T>::from(mine * s));  // rounded as the peer received it
+  A r = combine<A>(mine, Arith<T>::to(peer), op);
+  if (avg) r = r / (A)2;
+  return Arith<T>::from(r);
+}
+
+template <class T>
+__device__ inline uint4 recv_pack(uint4 pu, const T* loc, uint64_t i, int hasScale, typename Arith<T>::A s, int op, int avg) {
+  constexpr int V = 16 / sizeof(T);
+  T pe[V], re[V];
+  memcpy(pe, &pu, 16);
+#pragma unroll
+  for (int k = 0; k < V; k++) re[k] = recv_one<T>(pe[k], loc, i * V + k, hasScale, s, op, avg);
+  memcpy(&pu, re, 16);
+  return pu;
+}
+
+// incoming: n elements from a slot (this GPU's lane) into dst, combined with loc when it is given
+template <class T>
+__device__ inline void recv_chunk(T* dst, const T* slot, const T* loc, uint64_t n, int hasScale, typename Arith<T>::A s,
+                                  int op, int avg) {
+  constexpr int V = 16 / sizeof(T);
+  uint64_t done = 0;
+#ifndef XCCL_NOVEC
+  if (aligned16(dst, slot, loc)) {
+    const uint64_t nv = n / V, bd = blockDim.x;
+    const uint4* s4 = (const uint4*)slot;
+    uint4* d4 = (uint4*)dst;
+    uint64_t i = threadIdx.x;
+    for (; i + 3 * bd < nv; i += 4 * bd) {
+      uint4 a0 = ldv_peer(s4 + i), a1 = ldv_peer(s4 + i + bd), a2 = ldv_peer(s4 + i + 2 * bd), a3 = ldv_peer(s4 + i + 3 * bd);
+      if (loc) {
+        a0 = recv_pack<T>(a0, loc, i, hasScale, s, op, avg);
+        a1 = recv_pack<T>(a1, loc, i + bd, hasScale, s, op, avg);
+        a2 = recv_pack<T>(a2, loc, i + 2 * bd, hasScale, s, op, avg);
+        a3 = recv_pack<T>(a3, loc, i + 3 * bd, hasScale, s, op, avg);
+      }
+      d4[i] = a0; d4[i + bd] = a1; d4[i + 2 * bd] = a2; d4[i + 3 * bd] = a3;
+    }
+    for (; i < nv; i += bd) {
+      uint4 a = ldv_peer(s4 + i);
+      d4[i] = loc ? recv_pack<T>(a, loc, i, hasScale, s, op, avg) : a;
+    }
+    done = nv * V;
+  }
+#endif
+  if (loc) {
+    for (uint64_t i = done + threadIdx.x; i < n; i += blockDim.x) dst[i] = recv_one<T>(ld_peer(&slot[i]), loc, i, hasScale, s, op, avg);
+  } else {
+    for (uint64_t i = done + threadIdx.x; i < n; i += blockDim.x) dst[i] = ld_peer(&slot[i]);
+  }
+}
+
+struct Params {
+  // outgoing: `outCount` elements from `outSrc`, scaled by `scale` first when hasScale
+  const void* outSrc;
+  size_t outCount;
+  // incoming: `inCount` elements into `inDst`; with `inLocal` they are combined with it (op), else copied
+  void* inDst;
+  const void* inLocal;
+  size_t inCount;
+  // local copy done by the same kernel (allgather's own block, ...): `lcBytes` from `lcSrc` to `lcDst`
+  const void* lcSrc;
+  void* lcDst;
+  size_t lcBytes;
+  int op;          // OP_*
+  int hasScale;    // premul: the local operand and the outgoing data multiplied by `scale` (host value)
+  double scale;
+  const double* scaleDev;  // premul with a device-resident scalar (read by thread 0 of each block)
+  int avg;         // divide the combined result by 2
+  // lanes
+  char* sendBase;
+  char* recvBase;
+  uint64_t dataBytes;
+  uint64_t slotBytes;
+  int nc;
+  uint64_t chunkElems;  // elements per chunk for this call (<= a slot), the same on both ranks
+  uint64_t* counters;  // [2*nc + 1]: chunks sent / received per channel so far (this GPU's memory), then a stopped mark
+  uint64_t timeout;    // in now_ticks() units
+  int* errFlag;        // host-mapped: 1 = timeout
+  volatile int* abortFlag;
+};
+
+// Launched with 256 threads always: telling the compiler lets it use more registers (HIP's default bound of 1024
+// threads caps a kernel at 64 VGPRs on gfx803, and the byte kernels spilled to scratch).
+template <class T>
+__global__ void __launch_bounds__(256) xfer_kernel(Params p) {
+  typedef typename Arith<T>::A A;
+  const int c = blockIdx.x, nc = p.nc;
+  const uint64_t chunk = p.chunkElems;
+  __shared__ int stop;
+  __shared__ double sc;
+  if (threadIdx.x == 0) {
+    // An earlier transfer of this communicator stopped (timeout, or the peer gone): its counters are stale, so a call
+    // queued behind it, or replayed from a graph, does nothing rather than reuse step numbers the peer has seen.
+    stop = ((volatile uint64_t*)p.counters)[2 * nc] != 0;  // the stopped mark (device memory: no PCIe read per call)
+    sc = stop ? 0 : p.scaleDev ? *p.scaleDev : p.scale;
+  }
+  __syncthreads();
+  if (stop) return;
+  // the local copy, spread over all blocks
+  if (p.lcBytes) {
+    const uint64_t words = p.lcBytes / 4, tail = p.lcBytes % 4;
+    const uint32_t* s4 = (const uint32_t*)p.lcSrc;
+    uint32_t* d4 = (uint32_t*)p.lcDst;
+    bool aligned = (((uintptr_t)p.lcSrc | (uintptr_t)p.lcDst) & 3) == 0;
+    if (aligned) {
+      for (uint64_t i = blockIdx.x * (uint64_t)blockDim.x + threadIdx.x; i < words; i += (uint64_t)gridDim.x * blockDim.x) d4[i] = s4[i];
+      if (blockIdx.x == 0 && threadIdx.x < tail) ((char*)p.lcDst)[words * 4 + threadIdx.x] = ((const char*)p.lcSrc)[words * 4 + threadIdx.x];
+    } else {
+      for (uint64_t i = blockIdx.x * (uint64_t)blockDim.x + threadIdx.x; i < p.lcBytes; i += (uint64_t)gridDim.x * blockDim.x)
+        ((char*)p.lcDst)[i] = ((const char*)p.lcSrc)[i];
+    }
+  }
+  const uint64_t nOut = (p.outCount + chunk - 1) / chunk, nIn = (p.inCount + chunk - 1) / chunk;
+  const uint64_t myOut = c < (int64_t)nOut ? (nOut - c + nc - 1) / nc : 0;
+  const uint64_t myIn = c < (int64_t)nIn ? (nIn - c + nc - 1) / nc : 0;
+  const uint64_t sendBase = p.counters[c], recvBase = p.counters[nc + c];
+  uint64_t* sReady = lane_ready(p.sendBase, p.dataBytes, c);
+  uint64_t* sAck = lane_ack(p.sendBase, p.dataBytes, c);
+  uint64_t* rReady = lane_ready(p.recvBase, p.dataBytes, c);
+  uint64_t* rAck = lane_ack(p.recvBase, p.dataBytes, c);
+  const A s = (A)sc;
+  const uint64_t iters = myOut > myIn ? myOut : myIn;
+  for (uint64_t j = 0; j < iters; j++) {
+    const uint64_t k = (uint64_t)c + j * nc;  // global chunk index
+    if (j < myOut) {
+      const uint64_t step = sendBase + j;
+      if (threadIdx.x == 0 && step >= (uint64_t)kNS) {
+        uint64_t t0 = now_ticks();
+        while (ld_acq(sAck) < step + 1 - kNS) {
+          if (*p.abortFlag || now_ticks() - t0 > p.timeout) {
+            if (ld_acq(sAck) >= step + 1 - kNS) break;  // it arrived meanwhile (a peer that finished and left)
+            stop = 1; *p.errFlag = 1; p.counters[2 * nc] = 1; break;
+          }
+        }
+      }
+      __syncthreads();
+      if (stop) return;
+      T* slot = (T*)(p.sendBase + ((uint64_t)c * kNS + step % kNS) * p.slotBytes);
+      const T* src = (const T*)p.outSrc + k * chunk;
+      const uint64_t n = (k + 1) * chunk <= p.outCount ? chunk : p.outCount - k * chunk;
+      send_chunk<T>(slot, src, n, p.hasScale, s);
+#if XCCL_HIP
+      // Every thread's slot stores reach the other device before the flag: on gfx803 the barrier makes the other
+      // waves' stores complete only if the compiler puts a vmcnt wait before it (CUDA's fences are cumulative).
+      __threadfence_system();
+#endif
+      __syncthreads();
+      if (threadIdx.x == 0) {
+        __threadfence_system();
+        st_rel(sReady, step + 1);
+      }
+    }
+    if (j < myIn) {
+      const uint64_t step = recvBase + j;
+      if (threadIdx.x == 0) {
+        uint64_t t0 = now_ticks();
+        while (ld_acq(rReady) < step + 1) {
+          if (*p.abortFlag || now_ticks() - t0 > p.timeout) {
+            if (ld_acq(rReady) >= step + 1) break;  // it arrived meanwhile (a peer that finished and left)
+            stop = 1; *p.errFlag = 1; p.counters[2 * nc] = 1; break;
+          }
+        }
+      }
+      __syncthreads();
+      if (stop) return;
+      __threadfence_system();
+      const T* slot = (const T*)(p.recvBase + ((uint64_t)c * kNS + step % kNS) * p.slotBytes);
+      T* dst = (T*)p.inDst + k * chunk;
+      const uint64_t n = (k + 1) * chunk <= p.inCount ? chunk : p.inCount - k * chunk;
+      const T* loc = p.inLocal ? (const T*)p.inLocal + k * chunk : nullptr;
+      recv_chunk<T>(dst, slot, loc, n, p.hasScale, s, p.op, p.avg);
+      __syncthreads();
+      if (threadIdx.x == 0) st_rel(rAck, step + 1);
+    }
+  }
+  if (threadIdx.x == 0) {
+    p.counters[c] = sendBase + myOut;
+    p.counters[nc + c] = recvBase + myIn;
+  }
+}
+
+// ---------------------------------------------------------------- bootstrap
+struct IdBody {
+  char magic[8];  // "XCCL0001"
+  uint64_t nonce;
+};
+
+static int sock_listen(const std::string& name) {
+  int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+  sockaddr_un a{};
+  a.sun_family = AF_UNIX;
+  memcpy(a.sun_path + 1, name.data(), name.size());  // abstract namespace (needs the same network namespace)
+  socklen_t len = offsetof(sockaddr_un, sun_path) + 1 + name.size();
+  if (bind(s, (sockaddr*)&a, len) < 0 || listen(s, 1) < 0) { close(s); return -1; }
+  return s;
+}
+// A deadline for socket waits: 0 = none. Init sets one for its thread (XCCL_INIT_TIMEOUT); later waits have none.
+typedef std::chrono::steady_clock::time_point Deadline;
+static thread_local Deadline t_deadline{};
+static bool past(const Deadline& d) { return d != Deadline{} && std::chrono::steady_clock::now() >= d; }
+// Waits until `fd` is readable: true; false at the deadline (errno ETIMEDOUT) or when `wakeFd` (our own teardown) is
+// readable (errno ECANCELED). A signal restarts the wait, not the deadline.
+static bool wait_readable(int fd, const Deadline& d, int wakeFd = -1) {
+  for (;;) {
+    int ms = -1;
+    if (d != Deadline{}) {
+      auto left = std::chrono::duration_cast<std::chrono::milliseconds>(d - std::chrono::steady_clock::now()).count();
+      if (left <= 0) { errno = ETIMEDOUT; return false; }
+      ms = (int)std::min<long long>(left, 1 << 30);  // poll's int; a longer limit loops
+    }
+    pollfd f[2] = {{fd, POLLIN, 0}, {wakeFd, POLLIN, 0}};
+    int r = poll(f, wakeFd >= 0 ? 2 : 1, ms);
+    if (r < 0 && errno == EINTR) continue;
+    if (r < 0) return false;
+    if (wakeFd >= 0 && f[1].revents) { errno = ECANCELED; return false; }
+    if (r > 0) return true;
+  }
+}
+static int sock_connect(const std::string& name, const Deadline& d) {
+  sockaddr_un a{};
+  a.sun_family = AF_UNIX;
+  memcpy(a.sun_path + 1, name.data(), name.size());
+  socklen_t len = offsetof(sockaddr_un, sun_path) + 1 + name.size();
+  for (;;) {
+    int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (connect(s, (sockaddr*)&a, len) == 0) return s;
+    close(s);
+    if (past(d)) { errno = ETIMEDOUT; return -1; }
+    usleep(50000);
+  }
+}
+static bool msg_send(int s, int fd, const char* fmt, ...) {
+  char buf[256];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  if (n < 0) n = 0;
+  if (n > (int)sizeof buf - 1) n = sizeof buf - 1;  // vsnprintf returns the length it wanted
+  iovec iov{buf, (size_t)n + 1};
+  msghdr m{};
+  m.msg_iov = &iov;
+  m.msg_iovlen = 1;
+  char ctl[CMSG_SPACE(sizeof(int))] = {};
+  if (fd >= 0) {
+    m.msg_control = ctl;
+    m.msg_controllen = sizeof ctl;
+    cmsghdr* c = CMSG_FIRSTHDR(&m);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(c), &fd, sizeof fd);
+  }
+  ssize_t r;
+  do r = sendmsg(s, &m, MSG_NOSIGNAL); while (r < 0 && errno == EINTR);
+  return r >= 0;
+}
+static bool msg_recv(int s, std::string& out, int* fd = nullptr, int wakeFd = -1) {
+  if (!wait_readable(s, t_deadline, wakeFd)) return false;  // init's deadline; `wakeFd`: our own teardown
+  char buf[257] = {};
+  iovec iov{buf, 256};
+  msghdr m{};
+  m.msg_iov = &iov;
+  m.msg_iovlen = 1;
+  char ctl[CMSG_SPACE(sizeof(int))] = {};
+  m.msg_control = ctl;
+  m.msg_controllen = sizeof ctl;
+  ssize_t n;
+  do n = recvmsg(s, &m, MSG_CMSG_CLOEXEC); while (n < 0 && errno == EINTR);
+  if (n <= 0) return false;
+  int got = -1;
+  for (cmsghdr* c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c))
+    if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) memcpy(&got, CMSG_DATA(c), sizeof got);
+  if (fd) *fd = got;
+  else if (got >= 0) close(got);
+  out = buf;
+  return true;
+}
+
+// This thread's synchronizing calls (init, teardown) don't count as unsafe for other threads' graph captures in
+// global mode (a device synchronize there would invalidate them), as PyTorch's caching allocator does for cudaFree.
+struct RelaxedCapture {
+  GPU(StreamCaptureMode) prev = GPU(StreamCaptureModeRelaxed);
+  RelaxedCapture() { (void)GPU(ThreadExchangeStreamCaptureMode)(&prev); }
+  ~RelaxedCapture() { (void)GPU(ThreadExchangeStreamCaptureMode)(&prev); }
+};
+
+// ---------------------------------------------------------------- the communicator
+struct ncclComm {
+  int rank = 0, nranks = 2, dev = 0;
+  uint64_t nonce = 0;  // from the unique id: the same on both ranks (orders communicators within a group)
+  int sock = -1;
+  int nc = 8;
+  uint64_t slot = 1 << 20;
+  uint64_t minChunk = 4096;  // bytes; a call is spread over as many channels as give each at least this much
+  std::string transport;
+  Lane send{}, recv{};
+  uint64_t* counters = nullptr;  // device
+  int* errHost = nullptr;        // host-mapped
+  int* errDev = nullptr;
+  int* abortHost = nullptr;
+  int* abortDev = nullptr;
+  uint64_t timeout = 0;
+  // cleanup
+  std::vector<std::pair<void*, size_t>> maps;  // host mmaps
+#if XCCL_CUDA
+  std::vector<void*> registered;
+  VkDevice vkDev = VK_NULL_HANDLE;
+  std::vector<std::pair<VkBuffer, VkDeviceMemory>> vkMem;
+  std::vector<cudaExternalMemory_t> extMem;
+  std::vector<void*> mapped;  // pointers from cudaExternalMemoryGetMappedBuffer
+  std::vector<vramshare::Import> vsImports;  // XCCL_ROLE=peer: rank 0's VRAM lane mapped through VRAMShare
+#else
+  std::vector<kfdd::Mapping> kfdMaps;  // the lanes mapped through KFD, released on destroy
+#endif
+  ncclResult_t asyncErr = ncclSuccess;
+  // calls run in the order they were issued, whatever stream each is on (as NCCL does): a call on another stream
+  // than the previous one waits for an event recorded on that stream at the switch
+  std::mutex launchMu;
+  GPU(Event_t) last = nullptr;  // recorded right after each launch, on that launch's stream
+  bool haveLast = false;
+  gpuStream_t lastStream = nullptr;    // compared by value only: the program may have destroyed it since
+  unsigned long long lastStreamId = 0; // its stream id (never reused, unlike a destroyed stream's handle)
+  bool lastStreamIdOk = false;
+  unsigned long long lastCapture = 0;  // the graph capture lastStream was in at that launch (0: none)
+  bool everCaptured = false;           // a call was captured into a graph: its replays aren't tracked by `last`
+  // the peer's process: a thread waits for the bootstrap socket to close (it closes when the peer exits or destroys
+  // the communicator) and then stops waiting kernels at once instead of after XCCL_TIMEOUT
+  std::thread watcher;
+  int wakeFd = -1;
+  std::atomic<bool> peerGone{false};
+  std::atomic<bool> stopLogged{false};  // a stopped transfer was reported (once per communicator)
+  pid_t pid = getpid();  // the process that made the socket (a forked child must not shut it down for the parent)
+};
+
+// A stopped transfer (timeout, or the peer gone), reported once: by the watcher as it happens, or by
+// ncclCommGetAsyncError when the program asks first.
+static void report_stop(ncclComm* c) {
+  if (!c->errHost || !__atomic_load_n(c->errHost, __ATOMIC_ACQUIRE) || c->stopLogged.exchange(true)) return;
+  logf(c->peerGone ? "a transfer was stopped: the peer is gone"
+                   : "a transfer timed out waiting for the peer (XCCL_TIMEOUT): the communicator fails from its next call");
+}
+
+struct PremulOp {
+  double scale;
+  const void* devScalar;  // ncclScalarDevice: a pointer to one element of the type
+  ncclDataType_t type;
+  bool used;
+};
+static std::mutex g_opMu;
+static std::vector<PremulOp> g_premul;
+
+static uint64_t env_u64(const char* n, uint64_t d) { return getenv(n) ? strtoull(getenv(n), nullptr, 10) : d; }
+
+#if XCCL_CUDA
+// ---- the NVIDIA side's allocations: host memfd lanes and a Vulkan VRAM lane
+struct VkCtx {
+  VkInstance inst = VK_NULL_HANDLE;
+  VkPhysicalDevice pd = VK_NULL_HANDLE;
+  VkDevice dev = VK_NULL_HANDLE;
+  PFN_vkGetMemoryFdKHR getFd = nullptr;
+  VkPhysicalDeviceMemoryProperties mp{};
+};
+static VkCtx* vk_for_cuda_device(int cudaDev, std::string& err) {
+  static std::mutex mu;
+  static VkCtx ctx;
+  std::lock_guard<std::mutex> g(mu);
+  if (ctx.dev) return &ctx;
+  char bus[32];
+  cudaDeviceGetPCIBusId(bus, sizeof bus, cudaDev);
+  unsigned dom = 0, b = 0, d = 0, f = 0;
+  sscanf(bus, "%x:%x:%x.%x", &dom, &b, &d, &f);
+  VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  ai.apiVersion = VK_API_VERSION_1_2;
+  VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  ici.pApplicationInfo = &ai;
+  if (vkCreateInstance(&ici, nullptr, &ctx.inst) != VK_SUCCESS) { err = "vkCreateInstance"; return nullptr; }
+  uint32_t n = 0;
+  vkEnumeratePhysicalDevices(ctx.inst, &n, nullptr);
+  std::vector<VkPhysicalDevice> all(n);
+  vkEnumeratePhysicalDevices(ctx.inst, &n, all.data());
+  for (auto pd : all) {
+    VkPhysicalDevicePCIBusInfoPropertiesEXT pci{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT};
+    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    p2.pNext = &pci;
+    vkGetPhysicalDeviceProperties2(pd, &p2);
+    if (p2.properties.vendorID == 0x10de && pci.pciDomain == dom && pci.pciBus == b && pci.pciDevice == d) ctx.pd = pd;
+  }
+  if (!ctx.pd) { err = std::string("no Vulkan device at ") + bus; return nullptr; }
+  float prio = 1;
+  VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+  q.queueCount = 1;
+  q.pQueuePriorities = &prio;
+  const char* ext[] = {"VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf"};
+  VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+  dci.queueCreateInfoCount = 1;
+  dci.pQueueCreateInfos = &q;
+  dci.enabledExtensionCount = 2;
+  dci.ppEnabledExtensionNames = ext;
+  if (vkCreateDevice(ctx.pd, &dci, nullptr, &ctx.dev) != VK_SUCCESS) {
+    err = "vkCreateDevice with VK_EXT_external_memory_dma_buf (VRAMShare's nvidia-drm loaded?)";
+    return nullptr;
+  }
+  ctx.getFd = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(ctx.dev, "vkGetMemoryFdKHR");
+  vkGetPhysicalDeviceMemoryProperties(ctx.pd, &ctx.mp);
+  return &ctx;
+}
+
+// VRAMShare's nvidia-drm (peer_vidmem_dmabuf=Y) is what lets another device map this card's memory. Without it the
+// Vulkan export still succeeds, the AMD rank's IMPORT_DMABUF fails (ENOMEM), and the exported buffer stays referenced
+// in the kernel after both processes exit, which pins the stock nvidia-drm until the next boot (seen on
+// Linux 7.0: six 18 MiB buffers left, no process holding them). So the lane is refused before the export.
+static bool vramshare_loaded() {
+  FILE* f = fopen("/sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf", "r");
+  if (!f) return false;
+  const int ch = fgetc(f);
+  fclose(f);
+  return ch == 'Y' || ch == '1';
+}
+
+// The NVIDIA card's VRAM, exported as a dma-buf (*dmabuf, for the AMD rank) and mapped for CUDA (returned).
+static char* vram_lane(ncclComm* c, uint64_t bytes, int* dmabuf, std::string& err) {
+  if (getenv("XCCL_TEST_NO_VRAM")) { err = "XCCL_TEST_NO_VRAM set"; return nullptr; }  // test: VRAMShare missing
+  if (!vramshare_loaded()) { err = "VRAMShare's nvidia-drm is not loaded (no peer_vidmem_dmabuf=Y)"; return nullptr; }
+  VkCtx* vk = vk_for_cuda_device(c->dev, err);
+  if (!vk) return nullptr;
+  VkExternalMemoryBufferCreateInfo ext{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+  ext.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT | VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+  VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bci.pNext = &ext;
+  bci.size = bytes;
+  bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  VkBuffer vb;
+  if (vkCreateBuffer(vk->dev, &bci, nullptr, &vb) != VK_SUCCESS) { err = "vkCreateBuffer"; return nullptr; }
+  VkMemoryRequirements req;
+  vkGetBufferMemoryRequirements(vk->dev, vb, &req);
+  uint32_t type = UINT32_MAX;
+  for (uint32_t i = 0; i < vk->mp.memoryTypeCount; i++) {
+    VkMemoryPropertyFlags f = vk->mp.memoryTypes[i].propertyFlags;
+    if ((req.memoryTypeBits & (1u << i)) && (f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) && !(f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) { type = i; break; }
+  }
+  if (type == UINT32_MAX) { err = "no device-local Vulkan memory type"; return nullptr; }
+  VkExportMemoryAllocateInfo exp{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
+  exp.handleTypes = ext.handleTypes;
+  VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  mai.pNext = &exp;
+  mai.allocationSize = req.size;
+  mai.memoryTypeIndex = type;
+  VkDeviceMemory vm;
+  if (vkAllocateMemory(vk->dev, &mai, nullptr, &vm) != VK_SUCCESS) { err = "vkAllocateMemory (exportable)"; return nullptr; }
+  vkBindBufferMemory(vk->dev, vb, vm, 0);
+  c->vkDev = vk->dev;
+  c->vkMem.push_back({vb, vm});
+  VkMemoryGetFdInfoKHR gfi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
+  gfi.memory = vm;
+  gfi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  if (vk->getFd(vk->dev, &gfi, dmabuf) != VK_SUCCESS) { *dmabuf = -1; err = "vkGetMemoryFdKHR(dma-buf): VRAMShare's nvidia-drm not loaded?"; return nullptr; }
+  auto bad = [&](const char* e) {  // the dma-buf fd made above is closed; the memory goes with the communicator
+    err = e;
+    close(*dmabuf);
+    *dmabuf = -1;
+    return (char*)nullptr;
+  };
+  int ofd = -1;
+  gfi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+  if (vk->getFd(vk->dev, &gfi, &ofd) != VK_SUCCESS) return bad("vkGetMemoryFdKHR(opaque)");
+  cudaExternalMemoryHandleDesc hd{};
+  hd.type = cudaExternalMemoryHandleTypeOpaqueFd;
+  hd.handle.fd = ofd;
+  hd.size = req.size;
+  cudaExternalMemory_t em;
+  if (cudaImportExternalMemory(&em, &hd) != cudaSuccess) { close(ofd); return bad("cudaImportExternalMemory"); }  // CUDA owns it only on success
+  c->extMem.push_back(em);
+  cudaExternalMemoryBufferDesc bd{};
+  bd.size = bytes;
+  void* p = nullptr;
+  if (cudaExternalMemoryGetMappedBuffer(&p, em, &bd) != cudaSuccess) return bad("cudaExternalMemoryGetMappedBuffer");
+  c->mapped.push_back(p);  // CUDA wants it freed before the external memory is destroyed
+  if (cudaMemset(p, 0, bytes) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) return bad("cudaMemset");
+  return (char*)p;
+}
+
+static char* host_lane(ncclComm* c, uint64_t bytes, int* memfd, std::string& err) {
+  auto bad = [&](const char* e) {  // the memfd is closed; a mapping made so far is freed with the communicator
+    err = e;
+    if (*memfd >= 0) close(*memfd);
+    *memfd = -1;
+    return (char*)nullptr;
+  };
+  *memfd = memfd_create("xccl-lane", MFD_CLOEXEC);
+  if (*memfd < 0 || ftruncate(*memfd, bytes) != 0) return bad("memfd");
+  void* hp = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, *memfd, 0);
+  if (hp == MAP_FAILED) return bad("mmap");
+  memset(hp, 0, bytes);
+  c->maps.push_back({hp, bytes});
+  if (cudaHostRegister(hp, bytes, cudaHostRegisterMapped | cudaHostRegisterPortable) != cudaSuccess) return bad("cudaHostRegister");
+  c->registered.push_back(hp);
+  void* d = nullptr;
+  if (cudaHostGetDevicePointer(&d, hp, 0) != cudaSuccess) return bad("cudaHostGetDevicePointer");
+  return (char*)d;
+}
+// ---- XCCL_ROLE=peer (test mode): a second NVIDIA card stands in for the AMD rank and maps what rank 0 sends.
+// Rank 0's VRAM lane (another card's device memory) through VRAMShare's import, as the NCCL fork's direct mode does
+// (needs VRAMShare's nvidia-drm with peer_vidmem_dmabuf=1): the peer then writes into rank 0's VRAM across PCIe, as
+// the AMD card does through KFD.
+static char* map_lane(ncclComm* c, const std::string& kind, int fd, uint64_t bytes, std::string& err) {
+  if (kind == "vram" && getenv("XCCL_TEST_MAP_FAIL")) { err = "XCCL_TEST_MAP_FAIL set"; return nullptr; }  // test
+  if (kind == "vram") {
+    cudaFree(nullptr);  // the primary context current, for the driver API
+    vramshare::Import im;
+    std::string e = vramshare::import(c->dev, fd, im);
+    if (!e.empty()) { err = "VRAMShare import: " + e; return nullptr; }
+    c->vsImports.push_back(im);
+    if (im.size < bytes) { err = "dma-buf smaller than the lane"; return nullptr; }
+    return (char*)im.ptr;
+  }
+  void* cpu = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, 0);
+  if (cpu == MAP_FAILED) { err = "mmap"; return nullptr; }
+  c->maps.push_back({cpu, bytes});
+  if (cudaHostRegister(cpu, bytes, cudaHostRegisterMapped | cudaHostRegisterPortable) != cudaSuccess) { err = "cudaHostRegister"; return nullptr; }
+  c->registered.push_back(cpu);
+  void* d = nullptr;
+  if (cudaHostGetDevicePointer(&d, cpu, 0) != cudaSuccess) { err = "cudaHostGetDevicePointer"; return nullptr; }
+  return (char*)d;
+}
+#else
+// ---- the AMD side maps what the NVIDIA side sends
+static char* map_lane(ncclComm* c, const std::string& kind, int fd, uint64_t bytes, std::string& err) {
+  if (kind != "host" && getenv("XCCL_TEST_MAP_FAIL")) { err = "XCCL_TEST_MAP_FAIL set"; return nullptr; }  // test
+  if (kind == "host") {
+    void* cpu = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, 0);
+    if (cpu == MAP_FAILED) { err = "mmap"; return nullptr; }
+    c->maps.push_back({cpu, bytes});
+    kfdd::Mapping m;
+    char* p = (char*)kfdd::userptr(cpu, bytes, err, &m);
+    c->kfdMaps.push_back(m);
+    return p;
+  }
+  size_t sz = 0;
+  kfdd::Mapping m;
+  char* p = (char*)kfdd::import(fd, &sz, err, &m);
+  c->kfdMaps.push_back(m);
+  if (p && sz < bytes) { err = "dma-buf smaller than the lane"; return nullptr; }
+  return p;
+}
+#endif
+
+// A communicator of one rank (PyTorch makes them for a size-1 dimension of a device mesh, and ncclCommSplit gives one to
+// a rank whose color nobody else has): no peer, no lanes; each call does only its local part (launch_single).
+static ncclResult_t comm_init_single(ncclComm_t* out) {
+  auto* c = new ncclComm();
+  c->rank = 0;
+  c->nranks = 1;
+  GCHECK(GPU(GetDevice)(&c->dev));
+  logf("communicator of 1 rank (local copies only)");
+  *out = c;
+  return ncclSuccess;
+}
+
+static void comm_free(ncclComm* c, bool abort);
+static void sweep_aborted();
+static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body, int rank);
+
+static ncclResult_t comm_init(ncclComm_t* out, int nranks, const ncclUniqueId& id, int rank) {
+  if (nranks == 1 && rank == 0) return comm_init_single(out);
+  if (nranks != 2) return fail(ncclInvalidUsage, "this prototype serves 1 or 2 ranks (got %d)", nranks);
+  if (rank < 0 || rank > 1) return fail(ncclInvalidArgument, "rank %d", rank);
+  IdBody body;
+  memcpy(&body, id.internal, sizeof body);
+  if (memcmp(body.magic, "XCCL0001", 8) != 0) return fail(ncclInvalidArgument, "unique id not from xccl (another NCCL on the other rank?)");
+  auto* c = new ncclComm();
+  c->rank = rank;
+  c->nonce = body.nonce;
+  ncclResult_t r = comm_setup(c, out, body, rank);
+  if (r != ncclSuccess) comm_free(c, true);  // closes the socket: the peer sees the end instead of waiting for good
+  return r;
+}
+
+static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body, int rank) {
+  RelaxedCapture relaxed;
+  sweep_aborted();
+  GCHECK(GPU(GetDevice)(&c->dev));
+  char name[64];
+  snprintf(name, sizeof name, "xccl-%016llx", (unsigned long long)body.nonce);
+  // XCCL_TIMEOUT: how long a transfer waits for the peer; XCCL_INIT_TIMEOUT: how long init waits for the peer to turn
+  // up and to answer (PyTorch creates communicators lazily, so one rank may arrive minutes after the other). 0: no limit.
+  const uint64_t tmoS = std::min<uint64_t>(env_u64("XCCL_TIMEOUT", 300), 100000000ull);  // up to ~3 years
+  const uint64_t initS = std::min<uint64_t>(env_u64("XCCL_INIT_TIMEOUT", 1800), 100000000ull);
+  // every wait of this init (connecting, each message) ends at one deadline, a signal or not
+  struct DeadlineScope {
+    explicit DeadlineScope(uint64_t s) {
+      t_deadline = s ? std::chrono::steady_clock::now() + std::chrono::seconds(s) : Deadline{};
+    }
+    ~DeadlineScope() { t_deadline = Deadline{}; }
+  } deadlineScope(initS);
+  if (rank == 0) {
+    int l = sock_listen(name);
+    if (l < 0) return fail(ncclSystemError, "listen on @%s: %s", name, strerror(errno));
+    if (wait_readable(l, t_deadline)) c->sock = accept4(l, nullptr, nullptr, SOCK_CLOEXEC);
+    close(l);
+  } else {
+    c->sock = sock_connect(name, t_deadline);
+  }
+  if (c->sock < 0) return fail(ncclSystemError, "bootstrap socket @%s: %s", name, strerror(errno));
+  // auto (the default): the VRAMShare lane, and host lanes if either card can't share its memory that way (no
+  // VRAMShare nvidia-drm, no amdgpu_nv_peer); an explicit XCCL_TRANSPORT fails instead of falling back
+  const char* tr = getenv("XCCL_TRANSPORT") ? getenv("XCCL_TRANSPORT") : "auto";
+  // The NVIDIA rank allocates the lanes and the AMD rank maps them. XCCL_ROLE=peer (test mode, CUDA build): this
+  // NVIDIA card plays the AMD rank's part, so the protocol can be tested on two NVIDIA cards.
+  const bool peerRole = XCCL_HIP || (getenv("XCCL_ROLE") && strcmp(getenv("XCCL_ROLE"), "peer") == 0);
+  const char* myVendor = XCCL_HIP ? GPU_VENDOR : peerRole ? "nvidia-peer" : GPU_VENDOR;
+  // Channels: XCCL_CHANNELS when set (rank 0's first); otherwise each card suggests a quarter of its compute units
+  // (4-32) and the smaller suggestion wins, so a small card's units aren't all spinning during a call (RX 470: 32 CUs,
+  // 8 channels; two RTX 3090s: 20). XCCL_MIN_CHUNK_KB likewise, defaulting to 64 KiB above 8 channels, 4 below.
+  int sms = 0;
+#if XCCL_CUDA
+  (void)cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, c->dev);
+#else
+  (void)hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, c->dev);
+#endif
+  const int myNcSet = (int)env_u64("XCCL_CHANNELS", 0), myNcSuggest = std::max(4, std::min(32, sms / 4));
+  const unsigned long long myMinSet = env_u64("XCCL_MIN_CHUNK_KB", 0);
+  if (!msg_send(c->sock, -1, "HELLO %s %d %d %llu %s %llu", myVendor, myNcSet, myNcSuggest,
+                (unsigned long long)env_u64("XCCL_SLOT_KB", 1024), tr, myMinSet))
+    return fail(ncclSystemError, "bootstrap send");
+  std::string hello;
+  if (!msg_recv(c->sock, hello)) return fail(ncclSystemError, "bootstrap: peer gone");
+  char pv[16], ptr[16];
+  int pncSet = 0, pncSuggest = 8;
+  unsigned long long pslot, pminSet = 0;
+  if (sscanf(hello.c_str(), "HELLO %15s %d %d %llu %15s %llu", pv, &pncSet, &pncSuggest, &pslot, ptr, &pminSet) != 6) return fail(ncclInternalError, "bad hello '%s' (the same xccl on both ranks?)", hello.c_str());
+  if (strcmp(pv, myVendor) == 0) return fail(ncclInvalidUsage, "both ranks are %s cards: this prototype pairs one NVIDIA and one AMD card", pv);
+  if (peerRole && strcmp(pv, "nvidia") != 0) return fail(ncclInvalidUsage, "the peer is a %s card: one rank must be the NVIDIA card that owns the lanes", pv);
+  // rank 0's settings
+  const int ncSet0 = rank == 0 ? myNcSet : pncSet, ncSet1 = rank == 0 ? pncSet : myNcSet;
+  c->nc = ncSet0 ? ncSet0 : ncSet1 ? ncSet1 : std::min(myNcSuggest, pncSuggest);
+  c->slot = (rank == 0 ? env_u64("XCCL_SLOT_KB", 1024) : pslot) << 10;
+  c->transport = rank == 0 ? tr : ptr;
+  const unsigned long long minSet0 = rank == 0 ? myMinSet : pminSet, minSet1 = rank == 0 ? pminSet : myMinSet;
+  c->minChunk = (minSet0 ? minSet0 : minSet1 ? minSet1 : (c->nc > 8 ? 64 : 4)) << 10;
+  if (c->minChunk < 256) c->minChunk = 256;  // 0 would make a call's chunk 0 elements: a division by zero in the kernel
+  if (c->nc < 1 || c->nc > 64 || c->slot < 4096) return fail(ncclInvalidArgument, "XCCL_CHANNELS %d / XCCL_SLOT_KB %llu", c->nc, (unsigned long long)(c->slot >> 10));
+  const uint64_t laneBytes = lane_bytes(c->nc, c->slot);
+  const uint64_t dataBytes = (uint64_t)c->nc * kNS * c->slot;
+  std::string err;
+  if (!peerRole) {
+#if XCCL_CUDA
+  // lane A2N (we receive): our VRAM, or host memory. Lane N2A (we send): host memory; with vram2 the peer's VRAM,
+  // which the peer exports and we map through VRAMShare (each card then reads only its own VRAM and writes the other's)
+  const bool fallback = c->transport == "auto";
+  std::string want = fallback ? "vram" : c->transport;
+  char *n2a = nullptr, *a2n = nullptr;
+  for (int attempt = 0;; attempt++) {
+  int fdN2A = -1, fdA2N = -1;
+  const bool vram2 = want == "vram2", vram = want == "vram" || vram2;
+  n2a = nullptr;
+  auto closeFds = [&] {
+    if (fdN2A >= 0) close(fdN2A);
+    if (fdA2N >= 0) close(fdA2N);
+    fdN2A = fdA2N = -1;
+  };
+  if (!vram2) {
+    n2a = host_lane(c, laneBytes, &fdN2A, err);
+    if (!n2a) return fail(ncclSystemError, "N->A lane: %s", err.c_str());
+  }
+  a2n = vram ? vram_lane(c, laneBytes, &fdA2N, err) : host_lane(c, laneBytes, &fdA2N, err);
+  if (!a2n && vram && fallback) {
+    logf("the VRAMShare lane isn't available here (%s): host-memory lanes instead", err.c_str());
+    closeFds();
+    want = "host";
+    continue;
+  }
+  if (!a2n) {
+    closeFds();
+    return fail(ncclSystemError, "A->N lane (%s): %s", want.c_str(), err.c_str());
+  }
+  if (!vram2) msg_send(c->sock, fdN2A, "LANE n2a host %llu", (unsigned long long)laneBytes);
+  msg_send(c->sock, fdA2N, "LANE a2n %s %llu", vram ? "vram" : "host", (unsigned long long)laneBytes);
+  closeFds();
+  if (vram2) {  // the peer's VRAM lane comes back
+    std::string m;
+    int fd = -1;
+    unsigned long long pb = 0;
+    if (!msg_recv(c->sock, m, &fd) || fd < 0 || sscanf(m.c_str(), "LANE n2a vram %llu", &pb) != 1) {
+      if (fd >= 0) close(fd);
+      return fail(ncclSystemError, "vram2: no VRAM lane from the peer (%s)", m.c_str());
+    }
+    cudaFree(nullptr);
+    vramshare::Import im;
+    std::string e = vramshare::import(c->dev, fd, im);
+    close(fd);
+    if (!e.empty()) return fail(ncclSystemError, "vram2: mapping the peer's VRAM lane: %s", e.c_str());
+    c->vsImports.push_back(im);
+    if (im.size < laneBytes) return fail(ncclSystemError, "vram2: the peer's lane is smaller than ours");
+    n2a = (char*)im.ptr;
+  }
+  std::string r;
+  if (!msg_recv(c->sock, r)) return fail(ncclSystemError, "bootstrap: peer gone while mapping the lanes");
+  if (r.rfind("MAPPED ok", 0) == 0) break;
+  if (fallback && want != "host" && attempt == 0) {
+    logf("the peer could not map the VRAMShare lane (%s): host-memory lanes instead", r.c_str());
+    msg_send(c->sock, -1, "RETRY host");
+    want = "host";
+    continue;
+  }
+  msg_send(c->sock, -1, "ABORT");
+  return fail(ncclSystemError, "the AMD rank could not map the lanes: %s", r.c_str());
+  }
+  c->transport = want;
+  c->send = {n2a, dataBytes};
+  c->recv = {a2n, dataBytes};
+#endif
+  } else {
+  char* lanes[2] = {nullptr, nullptr};
+  const bool vram2 = c->transport == "vram2";
+  std::string a2nKind = "host";
+  for (int round = 0;; round++) {
+    // every lane of this round first (so a retry starts on a clean socket), then map them
+    struct Offer { std::string which, kind; unsigned long long bytes; int fd; };
+    std::vector<Offer> offers;
+    for (int i = 0; i < (vram2 && round == 0 ? 1 : 2); i++) {
+      std::string m;
+      int fd = -1;
+      if (!msg_recv(c->sock, m, &fd) || fd < 0) {
+        for (auto& o : offers) close(o.fd);
+        return fail(ncclSystemError, "bootstrap: no lane from the NVIDIA rank");
+      }
+      char which[8] = "", kind[8] = "";
+      unsigned long long bytes = 0;
+      sscanf(m.c_str(), "LANE %7s %7s %llu", which, kind, &bytes);
+      offers.push_back({which, kind, bytes, fd});
+    }
+    std::string ferr;
+    for (auto& o : offers) {
+      char* p = ferr.empty() ? map_lane(c, o.kind, o.fd, o.bytes, err) : nullptr;
+      close(o.fd);
+      if (!p && ferr.empty()) ferr = "the " + o.which + " lane (" + o.kind + "): " + err;
+      if (p) lanes[o.which == "n2a" ? 0 : 1] = p;
+      if (o.which == "a2n") a2nKind = o.kind;
+    }
+    if (ferr.empty()) break;
+    msg_send(c->sock, -1, "MAPPED fail %s", ferr.c_str());
+    std::string next;
+    if (!msg_recv(c->sock, next) || next.rfind("RETRY", 0) != 0) return fail(ncclSystemError, "mapping %s", ferr.c_str());
+    logf("could not map %s: the lane owner offers host-memory lanes instead", ferr.c_str());
+  }
+  if (!vram2) c->transport = a2nKind;
+  if (vram2) {  // our own VRAM as the lane we receive on, for the lane owner to map
+#if XCCL_CUDA
+    int fd = -1;
+    lanes[0] = vram_lane(c, laneBytes, &fd, err);
+    if (!lanes[0]) {
+      msg_send(c->sock, -1, "MAPPED fail %s", err.c_str());
+      return fail(ncclSystemError, "vram2: our VRAM lane: %s", err.c_str());
+    }
+    msg_send(c->sock, fd, "LANE n2a vram %llu", (unsigned long long)laneBytes);
+    close(fd);
+#else
+    // a gfx9+ card could export its VRAM here (a dma-buf of a hipMalloc); gfx803 can't see remote writes into it
+    msg_send(c->sock, -1, "MAPPED fail vram2 needs an NVIDIA peer (test mode)");
+    return fail(ncclInvalidUsage, "XCCL_TRANSPORT=vram2 is not supported on the AMD rank yet");
+#endif
+  }
+  msg_send(c->sock, -1, "MAPPED ok");
+  c->recv = {lanes[0], dataBytes};  // N2A: we receive
+  c->send = {lanes[1], dataBytes};  // A2N: we send
+  }
+#if XCCL_CUDA
+  GCHECK(cudaHostAlloc((void**)&c->errHost, 64, cudaHostAllocMapped));
+  GCHECK(cudaHostGetDevicePointer((void**)&c->errDev, c->errHost, 0));
+  c->abortHost = c->errHost + 1;
+  c->abortDev = c->errDev + 1;
+  c->timeout = tmoS ? tmoS * 1000000000ull : UINT64_MAX;
+#else
+  GCHECK(hipHostMalloc((void**)&c->errHost, 64, hipHostMallocCoherent | hipHostMallocMapped));
+  c->errDev = c->errHost;
+  c->abortHost = c->errHost + 1;
+  c->abortDev = c->errDev + 1;
+  int khz = 0;
+  GCHECK(hipDeviceGetAttribute(&khz, hipDeviceAttributeWallClockRate, c->dev));
+  if (khz <= 0) {  // a timeout of 0 ticks would fail every wait at once
+    logf("the GPU reports a wall-clock rate of %d kHz: taking 25000 (an RX 470's)", khz);
+    khz = 25000;
+  }
+  c->timeout = tmoS ? tmoS * (uint64_t)khz * 1000ull : UINT64_MAX;
+#endif
+  *c->errHost = 0;
+  *c->abortHost = 0;
+  GCHECK(GPU(Malloc)((void**)&c->counters, (2 * c->nc + 1) * sizeof(uint64_t)));  // + the stopped mark
+  GCHECK(GPU(Memset)(c->counters, 0, (2 * c->nc + 1) * sizeof(uint64_t)));
+  GCHECK(GPU(DeviceSynchronize)());
+  std::string ready;
+  msg_send(c->sock, -1, "READY");
+  if (!msg_recv(c->sock, ready) || ready != "READY") return fail(ncclSystemError, "bootstrap: peer not ready");
+  // later messages (ncclCommSplit's) wait as long as the peer takes, as NCCL's do: a peer that exits ends the wait,
+  // and so does our own abort (the wake eventfd)
+  logf("communicator rank %d of 2 with a %s card: %d channels x %d slots x %llu KiB, transport %s (AMD->NVIDIA %s)",
+       rank, pv, c->nc, kNS, (unsigned long long)(c->slot >> 10), c->transport.c_str(),
+       c->transport == "vram2" ? "and NVIDIA->AMD each into the receiving card's VRAM"
+       : c->transport == "vram" ? "into the NVIDIA card's VRAM" : "through host memory");
+  // POLLRDHUP only: data on the socket (ncclCommSplit's messages) must not wake it or be read by it
+  c->wakeFd = eventfd(0, EFD_CLOEXEC);
+  if (c->wakeFd >= 0 && !getenv("XCCL_NO_WATCHER")) {
+    c->watcher = std::thread([c] {
+      pollfd f[2] = {{c->sock, POLLRDHUP, 0}, {c->wakeFd, POLLIN, 0}};
+      // Wakes once a second to report a transfer that timed out (XCCL_TIMEOUT) when it happens: the call returned long
+      // before, and not every program asks for the communicator's async error (vLLM's PyNccl doesn't; 2026-12-09 a
+      // gather without its peer timed out and vLLM went on silently). An abort sets abortHost: not a timeout.
+      for (;;) {
+        const int r = poll(f, 2, 1000);
+        if (r < 0 && errno == EINTR) continue;
+        if (r == 0) {
+          if (!__atomic_load_n(c->abortHost, __ATOMIC_ACQUIRE)) report_stop(c);
+          continue;
+        }
+        break;
+      }
+      if (f[1].revents) return;  // our own destroy
+      if (!(f[0].revents & (POLLRDHUP | POLLHUP | POLLERR))) return;
+      // Any kernel still waiting on the peer stops (one that finds its data arrived after all goes on: a peer that
+      // finished and left first is a normal end) and reports it; the next call fails at once.
+      c->peerGone = true;
+      __atomic_store_n(c->abortHost, 1, __ATOMIC_RELEASE);
+      if (dbg()) logf("the peer closed its connection (process exited or communicator destroyed)");
+    });
+  }
+  *out = c;
+  return ncclSuccess;
+}
+
+// ---------------------------------------------------------------- launching
+static size_t type_size(ncclDataType_t t) {
+  switch (t) {
+    case ncclInt8: case ncclUint8: case ncclFloat8e4m3: case ncclFloat8e5m2: return 1;
+    case ncclFloat16: case ncclBfloat16: return 2;
+    case ncclInt32: case ncclUint32: case ncclFloat32: return 4;
+    case ncclInt64: case ncclUint64: case ncclFloat64: return 8;
+    default: return 0;
+  }
+}
+
+struct Xfer {
+  const void* outSrc = nullptr;
+  size_t outCount = 0;
+  void* inDst = nullptr;
+  const void* inLocal = nullptr;
+  size_t inCount = 0;
+  const void* lcSrc = nullptr;
+  void* lcDst = nullptr;
+  size_t lcBytes = 0;
+  ncclDataType_t type = ncclUint8;
+  ncclRedOp_t op = ncclSum;
+};
+
+// The graph capture a stream is part of (0: none). The 3-argument form is in CUDA 12, CUDA 13 (defaults) and HIP.
+static unsigned long long capture_of(gpuStream_t s) {
+  GPU(StreamCaptureStatus) cs = GPU(StreamCaptureStatusNone);
+  unsigned long long id = 0;
+  if (GPU(StreamGetCaptureInfo)(s, &cs, &id) != GPU(Success)) { (void)GPU(GetLastError)(); return 0; }
+  return cs == GPU(StreamCaptureStatusActive) ? id : 0;
+}
+
+// A call's place in the communicator's order (the caller holds launchMu): before its work, after the previous call
+// when that was on another stream (see launch_t); after its work, the event that marks it done.
+struct Order {
+  unsigned long long cap = 0, sid = 0;
+  bool sidOk = false;
+};
+static ncclResult_t order_before(ncclComm* c, gpuStream_t st, Order& o);
+static ncclResult_t order_after(ncclComm* c, gpuStream_t st, const Order& o);
+
+template <class T>
+static ncclResult_t launch_t(ncclComm* c, Params& p, gpuStream_t st) {
+  std::lock_guard<std::mutex> g(c->launchMu);
+  Order o;
+  ncclResult_t r = order_before(c, st, o);
+  if (r != ncclSuccess) return r;
+  // spread each call over every channel: chunk = its larger direction / channels, 4 KiB to a slot, both ranks alike
+  uint64_t bytes = (p.outCount > p.inCount ? p.outCount : p.inCount) * sizeof(T);
+  uint64_t cb = (bytes + c->nc - 1) / c->nc;
+  cb = (cb + 255) & ~255ull;
+  if (cb < c->minChunk) cb = c->minChunk;  // a smaller call on fewer channels (XCCL_MIN_CHUNK_KB)
+  if (cb > c->slot) cb = c->slot;
+  p.chunkElems = cb / sizeof(T);
+  xfer_kernel<T><<<c->nc, 256, 0, st>>>(p);
+  GCHECK(GPU(GetLastError)());
+  return order_after(c, st, o);
+}
+
+static ncclResult_t order_before(ncclComm* c, gpuStream_t st, Order& o) {
+  if (!c->last) GCHECK(GPU(EventCreateWithFlags)(&c->last, GPU(EventDisableTiming)));
+  // A call on another stream than the previous one waits for the previous call (same stream: already ordered). The
+  // event is recorded right after every launch, on its own stream, so this never touches the previous stream, which
+  // the program may have destroyed since (recording it at the switch instead crashed in the driver then). Only within
+  // one world: an event recorded outside a graph capture can't be waited on inside it (it would break a capture made
+  // on another stream than the eager calls before it), nor one recorded inside a capture from outside it. Across that
+  // boundary the program orders its streams itself, as it must with NCCL.
+  // "Another stream" is decided by the stream's id, never reused, as well as its handle: a stream destroyed with work
+  // pending can hand its handle to a new stream. Where the id can't be had, every call waits. (An earlier version
+  // started the per-launch event only at the first switch and synchronized the device there: that could deadlock
+  // against another communicator's waiting kernel and broke other threads' graph captures. The event's cost on gfx803
+  // is to be measured.)
+  o.cap = capture_of(st);
+  if (o.cap) c->everCaptured = true;
+  // The stream id outside captures only: CUDA 13.0's driver (580) refuses cudaStreamGetId on a capturing stream and
+  // the refusal invalidates the capture (615 allows it). Inside a capture every call then waits for the previous
+  // one's event, recorded in the same capture: a graph edge, nothing at replay.
+  o.sidOk = false;
+  if (!o.cap) {
+    o.sidOk = GPU(StreamGetId)(st, &o.sid) == GPU(Success);
+    if (!o.sidOk) (void)GPU(GetLastError)();
+  }
+  const bool sw = c->haveLast && (st != c->lastStream || !o.sidOk || !c->lastStreamIdOk || o.sid != c->lastStreamId);
+#ifdef XCCL_TEST_OLD_ORDERING  // the ordering before the capture fix (2026-12-08), to show what it broke
+  if (sw) GCHECK(GPU(StreamWaitEvent)(st, c->last, 0));
+#else
+  if (sw && o.cap == c->lastCapture) GCHECK(GPU(StreamWaitEvent)(st, c->last, 0));
+#endif
+  return ncclSuccess;
+}
+
+static ncclResult_t order_after(ncclComm* c, gpuStream_t st, const Order& o) {
+  GCHECK(GPU(EventRecord)(c->last, st));
+  c->haveLast = true;
+  c->lastStream = st;
+  c->lastStreamId = o.sid;
+  c->lastStreamIdOk = o.sidOk;
+  c->lastCapture = o.cap;
+  return ncclSuccess;
+}
+
+template <class T>
+__global__ void scale_copy_kernel(T* dst, const T* src, size_t n, double scale) {
+  typedef typename Arith<T>::A A;
+  const A s = (A)scale;
+  for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x)
+    dst[i] = Arith<T>::from(Arith<T>::to(src[i]) * s);
+}
+template <class T>
+static ncclResult_t scale_copy(void* dst, const void* src, size_t n, double scale, gpuStream_t st) {
+  scale_copy_kernel<T><<<(unsigned)std::min<size_t>((n + 255) / 256, 1024), 256, 0, st>>>((T*)dst, (const T*)src, n, scale);
+  GCHECK(GPU(GetLastError)());
+  return ncclSuccess;
+}
+
+// One rank: the own block's copy (all-gather, broadcast, all-to-all, gather) and the own operand into the output
+// (all-reduce, reduce, reduce-scatter: x op nothing = x; avg over one rank = x; a premul sum scales it).
+static ncclResult_t launch_single_body(const Xfer& x, gpuStream_t st);
+static ncclResult_t launch_single(ncclComm* c, const Xfer& x, gpuStream_t st) {
+  std::lock_guard<std::mutex> g(c->launchMu);
+  Order o;
+  ncclResult_t r = order_before(c, st, o);
+  if (r == ncclSuccess) r = launch_single_body(x, st);
+  if (r == ncclSuccess) r = order_after(c, st, o);
+  return r;
+}
+static ncclResult_t launch_single_body(const Xfer& x, gpuStream_t st) {
+  const size_t ts = type_size(x.type);
+  if (!ts) return fail(ncclInvalidArgument, "data type %d", x.type);
+  if (x.lcBytes && x.lcSrc != x.lcDst) GCHECK(GPU(MemcpyAsync)(x.lcDst, x.lcSrc, x.lcBytes, GPU(MemcpyDeviceToDevice), st));
+  if (!x.inLocal || !x.inCount) return ncclSuccess;
+  double scale = 1;
+  if (x.op >= ncclNumOps) {
+    std::lock_guard<std::mutex> g(g_opMu);
+    size_t i = x.op - ncclNumOps;
+    if (i >= g_premul.size() || !g_premul[i].used) return fail(ncclInvalidArgument, "unknown reduction op %d", x.op);
+    if (g_premul[i].devScalar) return fail(ncclInvalidUsage, "a device-resident premul scalar on a one-rank communicator (not supported yet)");
+    scale = g_premul[i].scale;
+  }
+  if (scale == 1) {
+    if (x.inDst != x.inLocal) GCHECK(GPU(MemcpyAsync)(x.inDst, x.inLocal, x.inCount * ts, GPU(MemcpyDeviceToDevice), st));
+    return ncclSuccess;
+  }
+  switch (x.type) {
+    case ncclFloat16: return scale_copy<__half>(x.inDst, x.inLocal, x.inCount, scale, st);
+    case ncclBfloat16: return scale_copy<bf16>(x.inDst, x.inLocal, x.inCount, scale, st);
+    case ncclFloat32: return scale_copy<float>(x.inDst, x.inLocal, x.inCount, scale, st);
+    case ncclFloat64: return scale_copy<double>(x.inDst, x.inLocal, x.inCount, scale, st);
+    default: return fail(ncclInvalidArgument, "a premul sum on data type %d", x.type);
+  }
+}
+
+static ncclResult_t launch(ncclComm* c, const Xfer& x, gpuStream_t st) {
+  if (c->asyncErr != ncclSuccess) return c->asyncErr;
+  if (c->nranks == 1) return launch_single(c, x, st);
+  if (c->peerGone) return fail(ncclRemoteError, "the peer closed its connection (process exited or communicator destroyed)");
+  if (c->errHost && __atomic_load_n(c->errHost, __ATOMIC_ACQUIRE)) {  // a transfer stopped: its counters are stale
+    c->asyncErr = ncclRemoteError;
+    return fail(ncclRemoteError, "an earlier transfer timed out or was stopped: the communicator can't be used any more");
+  }
+  Params p{};
+  p.outSrc = x.outSrc;
+  p.outCount = x.outCount;
+  p.inDst = x.inDst;
+  p.inLocal = x.inLocal;
+  p.inCount = x.inCount;
+  p.lcSrc = x.lcSrc;
+  p.lcDst = x.lcDst;
+  p.lcBytes = x.lcSrc == x.lcDst ? 0 : x.lcBytes;
+  p.sendBase = c->send.base;
+  p.recvBase = c->recv.base;
+  p.dataBytes = c->send.dataBytes;
+  p.slotBytes = c->slot;
+  p.nc = c->nc;
+  p.counters = c->counters;
+  p.timeout = c->timeout;
+  p.errFlag = c->errDev;
+  p.abortFlag = c->abortDev;
+  p.scale = 1;
+  int op = x.op;
+  if (op == ncclAvg) { op = ncclSum; p.avg = 1; }
+  if (op >= ncclNumOps) {
+    std::lock_guard<std::mutex> g(g_opMu);
+    size_t i = op - ncclNumOps;
+    if (i >= g_premul.size() || !g_premul[i].used) return fail(ncclInvalidArgument, "unknown reduction op %d", op);
+    p.hasScale = 1;
+    p.scale = g_premul[i].scale;
+    p.scaleDev = nullptr;
+    if (g_premul[i].devScalar) {
+      if (capture_of(st)) return fail(ncclInvalidUsage, "a device-resident premul scalar inside a graph capture (not supported yet)");
+      // read the device scalar once here (prototype: a synchronous copy; NCCL reads it on the device)
+      double v = 0;
+      size_t ts = type_size(g_premul[i].type);
+      unsigned char raw[8] = {};
+      GCHECK(GPU(MemcpyAsync)(raw, g_premul[i].devScalar, ts, GPU(MemcpyDeviceToHost), st));
+      GCHECK(GPU(StreamSynchronize)(st));
+      switch (g_premul[i].type) {
+        case ncclFloat32: { float f; memcpy(&f, raw, 4); v = f; break; }
+        case ncclFloat64: memcpy(&v, raw, 8); break;
+        case ncclFloat16: { __half h; memcpy(&h, raw, 2); v = __half2float(h); break; }
+        case ncclBfloat16: { uint32_t u = (uint32_t)(raw[0] | raw[1] << 8) << 16; float f; memcpy(&f, &u, 4); v = f; break; }
+        default: return fail(ncclInvalidArgument, "premul scalar type %d", g_premul[i].type);
+      }
+      p.scale = v;
+    }
+    op = ncclSum;
+  }
+  p.op = op;
+  const bool reduce = x.inLocal != nullptr;
+  if (g_debug > 1)
+    logf("xfer type %d op %d out %zu in %zu%s local copy %zu B scale %g avg %d", x.type, x.op, x.outCount, x.inCount,
+         reduce ? " (reduce)" : "", p.lcBytes, p.scale, p.avg);
+  if (!reduce && !p.hasScale) {  // pure moves: any type as bytes, or 4-byte words when every size allows it
+    size_t ts = type_size(x.type);
+    if (!ts) return fail(ncclInvalidArgument, "data type %d", x.type);
+    size_t ob = x.outCount * ts, ib = x.inCount * ts;
+    bool w4 = (ob % 4 == 0) && (ib % 4 == 0) && ((((uintptr_t)x.outSrc) | ((uintptr_t)x.inDst)) & 3) == 0;
+    p.outCount = w4 ? ob / 4 : ob;
+    p.inCount = w4 ? ib / 4 : ib;
+    return w4 ? launch_t<uint32_t>(c, p, st) : launch_t<uint8_t>(c, p, st);
+  }
+  switch (x.type) {
+    case ncclInt8: return launch_t<int8_t>(c, p, st);
+    case ncclUint8: return launch_t<uint8_t>(c, p, st);
+    case ncclInt32: return launch_t<int32_t>(c, p, st);
+    case ncclUint32: return launch_t<uint32_t>(c, p, st);
+    case ncclInt64: return launch_t<int64_t>(c, p, st);
+    case ncclUint64: return launch_t<uint64_t>(c, p, st);
+    case ncclFloat16: return launch_t<__half>(c, p, st);
+    case ncclFloat32: return launch_t<float>(c, p, st);
+    case ncclFloat64: return launch_t<double>(c, p, st);
+    case ncclBfloat16: return launch_t<bf16>(c, p, st);
+    default: return fail(ncclInvalidArgument, "reductions on data type %d are not supported", x.type);
+  }
+}
+
+// ---------------------------------------------------------------- groups
+struct Pending {
+  ncclComm* comm;
+  gpuStream_t stream;
+  int kind;  // 0 collective (x complete), 1 send, 2 recv, 3 send to itself, 4 receive from itself
+  Xfer x;
+};
+static thread_local int g_groupDepth = 0;
+static thread_local std::vector<Pending> g_pending;
+
+static ncclResult_t submit(ncclComm* c, int kind, const Xfer& x, gpuStream_t st, const char* api = "") {
+  if (!c) return fail(ncclInvalidArgument, "null communicator");
+  if (dbg()) logf("%s type %d op %d out %zu in %zu%s", api, x.type, x.op, x.outCount, x.inCount, g_groupDepth > 0 ? " (in a group)" : "");
+  if (g_groupDepth > 0) {
+    g_pending.push_back({c, st, kind, x});
+    return ncclSuccess;
+  }
+  if (kind >= 3) return fail(ncclInvalidUsage, "%s to or from its own rank outside a group (it would wait for itself)", api);
+  return launch(c, x, st);
+}
+
+static ncclResult_t flush_group() {
+  std::vector<Pending> ops;
+  ops.swap(g_pending);
+  // collectives in order; per communicator, the i-th send and the i-th receive in one kernel. Across communicators
+  // by their unique id's nonce, the same on both ranks: NCCL lets ranks list a group's calls in any order
+  std::stable_sort(ops.begin(), ops.end(), [](const Pending& a, const Pending& b) { return a.comm->nonce < b.comm->nonce; });
+  for (auto& o : ops)
+    if (o.kind == 0) {
+      ncclResult_t r = launch(o.comm, o.x, o.stream);
+      if (r != ncclSuccess) return r;
+    }
+  // sends to and receives from its own rank (PyTorch's uneven all-to-all and scatter include them): the i-th of each,
+  // per communicator, is a local copy on the receive's stream
+  {
+    std::vector<ncclComm*> sc;
+    for (auto& o : ops)
+      if (o.kind >= 3 && std::find(sc.begin(), sc.end(), o.comm) == sc.end()) sc.push_back(o.comm);
+    for (auto* c : sc) {
+      std::vector<Pending*> s, r;
+      for (auto& o : ops)
+        if (o.comm == c) {
+          if (o.kind == 3) s.push_back(&o);
+          if (o.kind == 4) r.push_back(&o);
+        }
+      if (s.size() != r.size()) return fail(ncclInvalidUsage, "%zu sends to its own rank against %zu receives in one group", s.size(), r.size());
+      for (size_t i = 0; i < s.size(); i++) {
+        size_t sb = s[i]->x.outCount * type_size(s[i]->x.type), rb = r[i]->x.inCount * type_size(r[i]->x.type);
+        if (sb != rb) return fail(ncclInvalidUsage, "a send to its own rank of %zu bytes against a receive of %zu", sb, rb);
+        if (s[i]->stream != r[i]->stream) return fail(ncclInvalidUsage, "a send to and a receive from its own rank on different streams (not supported yet)");
+        if (sb && s[i]->x.outSrc != r[i]->x.inDst) {  // a call of the communicator like any other (its order, its event)
+          std::lock_guard<std::mutex> g(c->launchMu);
+          Order od;
+          ncclResult_t rr = order_before(c, r[i]->stream, od);
+          if (rr != ncclSuccess) return rr;
+          GCHECK(GPU(MemcpyAsync)(r[i]->x.inDst, s[i]->x.outSrc, sb, GPU(MemcpyDeviceToDevice), r[i]->stream));
+          rr = order_after(c, r[i]->stream, od);
+          if (rr != ncclSuccess) return rr;
+        }
+      }
+    }
+  }
+  std::vector<ncclComm*> comms;
+  for (auto& o : ops)
+    if ((o.kind == 1 || o.kind == 2) && std::find(comms.begin(), comms.end(), o.comm) == comms.end()) comms.push_back(o.comm);
+  for (auto* c : comms) {
+    std::vector<Pending*> s, r;
+    for (auto& o : ops)
+      if (o.comm == c) {
+        if (o.kind == 1) s.push_back(&o);
+        if (o.kind == 2) r.push_back(&o);
+      }
+    for (size_t i = 0; i < std::max(s.size(), r.size()); i++) {
+      Xfer x;
+      gpuStream_t st = nullptr, rst = nullptr;  // rst: the receive's stream when it isn't the send's
+      if (i < s.size()) { x.outSrc = s[i]->x.outSrc; x.outCount = s[i]->x.outCount; x.type = s[i]->x.type; st = s[i]->stream; }
+      if (i < r.size()) {
+        x.inDst = r[i]->x.inDst;
+        x.inCount = r[i]->x.inCount;
+        if (i >= s.size()) { x.type = r[i]->x.type; st = r[i]->stream; }
+        else if (type_size(r[i]->x.type) != type_size(x.type)) {  // as bytes
+          x.outCount *= type_size(x.type);
+          x.inCount *= type_size(r[i]->x.type);
+          x.type = ncclUint8;
+        }
+        if (i < s.size() && r[i]->stream != st) rst = r[i]->stream;
+      }
+      if (!rst) {
+        ncclResult_t rr = launch(c, x, st);
+        if (rr != ncclSuccess) return rr;
+        continue;
+      }
+      // a send and a receive on different streams: one kernel on the send's stream, after what the receive's stream
+      // has so far, and the receive's stream goes on after it (both streams in the same capture, or neither)
+      if (capture_of(st) != capture_of(rst)) return fail(ncclInvalidUsage, "a send and a receive in one group on streams of different graph captures");
+      GPU(Event_t) e1, e2;
+      GCHECK(GPU(EventCreateWithFlags)(&e1, GPU(EventDisableTiming)));
+      GCHECK(GPU(EventCreateWithFlags)(&e2, GPU(EventDisableTiming)));
+      GCHECK(GPU(EventRecord)(e1, rst));
+      GCHECK(GPU(StreamWaitEvent)(st, e1, 0));
+      ncclResult_t rr = launch(c, x, st);
+      if (rr == ncclSuccess) {
+        GCHECK(GPU(EventRecord)(e2, st));
+        GCHECK(GPU(StreamWaitEvent)(rst, e2, 0));
+      }
+      (void)GPU(EventDestroy)(e1);
+      (void)GPU(EventDestroy)(e2);
+      if (rr != ncclSuccess) return rr;
+    }
+  }
+  return ncclSuccess;
+}
+
+// ---------------------------------------------------------------- the API
+XAPI ncclResult_t ncclGetVersion(int* v) {
+  if (dbg()) logf("ncclGetVersion");
+  *v = (int)env_u64("XCCL_VERSION", XCCL_DEFAULT_VERSION);
+  return ncclSuccess;
+}
+XAPI ncclResult_t pncclGetVersion(int* v) { return ncclGetVersion(v); }
+
+XAPI ncclResult_t ncclGetUniqueId(ncclUniqueId* id) {
+  if (dbg()) logf("ncclGetUniqueId");
+  memset(id, 0, sizeof *id);
+  IdBody b;
+  memcpy(b.magic, "XCCL0001", 8);
+  int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+  if (fd < 0 || read(fd, &b.nonce, sizeof b.nonce) != sizeof b.nonce) return fail(ncclSystemError, "urandom");
+  close(fd);
+  memcpy(id->internal, &b, sizeof b);
+  return ncclSuccess;
+}
+
+XAPI ncclResult_t ncclCommInitRank(ncclComm_t* comm, int nranks, ncclUniqueId id, int rank) {
+  if (dbg()) logf("ncclCommInitRank nranks %d rank %d", nranks, rank);
+  return comm_init(comm, nranks, id, rank);
+}
+XAPI ncclResult_t ncclCommInitRankConfig(ncclComm_t* comm, int nranks, ncclUniqueId id, int rank, ncclConfig_t*) {
+  if (dbg()) logf("ncclCommInitRankConfig nranks %d rank %d", nranks, rank);
+  return comm_init(comm, nranks, id, rank);
+}
+XAPI ncclResult_t ncclCommInitRankScalable(ncclComm_t* comm, int nranks, int rank, int nId, ncclUniqueId* ids, ncclConfig_t*) {
+  if (nId < 1) return fail(ncclInvalidArgument, "no unique id");
+  return comm_init(comm, nranks, ids[0], rank);
+}
+XAPI ncclResult_t ncclCommInitAll(ncclComm_t*, int, const int*) { return fail(ncclInvalidUsage, "ncclCommInitAll: one process per card only"); }
+
+// Waits until this communicator's calls are done: the event after its last call (calls run in issue order, so that is
+// all of them); a communicator whose calls were captured into graphs waits for the whole device, since replays aren't
+// tracked. Not another communicator's stuck call (PyTorch's watchdog aborts one while another waits for its peer).
+static GPU(Error_t) wait_own_work(ncclComm* c) {
+  bool captured, have;
+  {
+    std::lock_guard<std::mutex> g(c->launchMu);  // a launch on another thread finishes its record first
+    captured = c->everCaptured;
+    have = c->last && c->haveLast;
+  }
+  if (captured) return c->nranks == 1 ? GPU(Success) : GPU(DeviceSynchronize)();  // one rank: no memory of ours in use
+  if (have) return GPU(EventSynchronize)(c->last);
+  return GPU(Success);
+}
+
+// Communicators aborted after they ran calls: kept, never freed. Freeing device and pinned memory (cudaFree,
+// hipFree, cudaFreeHost, ...) waits for the whole device, so an abort would wait for another communicator's call that
+// waits for its peer (PyTorch's watchdog aborts one communicator while another hangs) or for graph replays; and a
+// stopped kernel may still read the flags. They are freed at the next communicator's init (sweep_aborted), or go
+// with the process.
+static std::mutex g_abortedMu;
+static std::vector<ncclComm*> g_aborted;
+static void release_resources(ncclComm* c);
+
+// Destroy (abort = false) lets outstanding calls finish, as NCCL does, with the watcher still running, so a peer that
+// dies meanwhile still stops the wait; after a transfer already stopped, the rest stop at once. Abort (and a failed
+// init) stops them first. On the communicator's own device (PyTorch's watchdog thread calls abort with another device
+// current), in relaxed capture mode (another thread may be capturing a graph).
+static void comm_free(ncclComm* c, bool abort) {
+  if (!c) return;
+  RelaxedCapture relaxed;
+  int prevDev = -1;
+  if (GPU(GetDevice)(&prevDev) == GPU(Success) && prevDev != c->dev) (void)GPU(SetDevice)(c->dev);
+  if (c->abortHost && (abort || (c->errHost && __atomic_load_n(c->errHost, __ATOMIC_ACQUIRE))))
+    __atomic_store_n(c->abortHost, 1, __ATOMIC_RELEASE);
+  bool ran;
+  {
+    std::lock_guard<std::mutex> g(c->launchMu);
+    ran = c->haveLast;
+  }
+  const bool keep = abort && ran && c->nranks == 2;  // see g_aborted (a one-rank communicator holds no device memory)
+  if (keep) {
+    // the calls stop at the abort flag; wait for them only where that is this communicator's own work
+    bool captured;
+    {
+      std::lock_guard<std::mutex> g(c->launchMu);
+      captured = c->everCaptured;
+    }
+    if (!captured) (void)GPU(EventSynchronize)(c->last);
+  } else {
+    (void)wait_own_work(c);
+  }
+  (void)GPU(GetLastError)();
+  if (c->wakeFd >= 0) {  // stops the watcher and any ncclCommSplit waiting on the peer
+    uint64_t one = 1;
+    if (write(c->wakeFd, &one, sizeof one) != sizeof one) {}
+  }
+  if (c->watcher.joinable()) c->watcher.join();
+  if (c->abortHost) *c->abortHost = 1;
+  if (c->sock >= 0) {
+    if (c->pid == getpid()) shutdown(c->sock, SHUT_RDWR);  // a receive blocked on it returns; the peer sees the end
+    close(c->sock);
+    c->sock = -1;
+  }
+  if (keep) {
+    // the wake eventfd stays open too: a split still returning from its wait may poll it
+    if (prevDev >= 0 && prevDev != c->dev) (void)GPU(SetDevice)(prevDev);
+    std::lock_guard<std::mutex> g(g_abortedMu);
+    g_aborted.push_back(c);
+    return;
+  }
+  release_resources(c);
+  if (prevDev >= 0 && prevDev != c->dev) (void)GPU(SetDevice)(prevDev);
+  delete c;
+}
+
+// Everything a communicator holds (its calls are done; the caller made its device current).
+static void release_resources(ncclComm* c) {
+  if (c->wakeFd >= 0) close(c->wakeFd);
+  if (c->counters) (void)GPU(Free)(c->counters);
+  if (c->last) (void)GPU(EventDestroy)(c->last);
+#if XCCL_CUDA
+  for (void* p : c->registered) cudaHostUnregister(p);
+  for (void* p : c->mapped) cudaFree(p);
+  for (auto em : c->extMem) cudaDestroyExternalMemory(em);
+  for (auto& im : c->vsImports) vramshare::release(im);
+  for (auto& bm : c->vkMem) {
+    vkDestroyBuffer(c->vkDev, bm.first, nullptr);
+    vkFreeMemory(c->vkDev, bm.second, nullptr);
+  }
+  if (c->errHost) cudaFreeHost(c->errHost);
+#else
+  if (c->errHost) (void)hipHostFree(c->errHost);
+  for (auto& m : c->kfdMaps) kfdd::release(m);  // after the device sync above: no kernel uses the lanes any more
+#endif
+  for (auto& m : c->maps) munmap(m.first, m.second);
+}
+
+// Communicators kept by an abort are freed when the next communicator is set up: init synchronizes the device
+// anyway, so a job that creates and aborts communicators in a loop holds at most one generation of them.
+static void sweep_aborted() {
+  std::vector<ncclComm*> old;
+  {
+    std::lock_guard<std::mutex> g(g_abortedMu);
+    old.swap(g_aborted);
+  }
+  for (auto* c : old) {
+    int prevDev = -1;
+    if (GPU(GetDevice)(&prevDev) == GPU(Success) && prevDev != c->dev) (void)GPU(SetDevice)(c->dev);
+    (void)GPU(DeviceSynchronize)();  // its calls, graph replays included, are over before its memory goes
+    (void)GPU(GetLastError)();
+    release_resources(c);
+    if (prevDev >= 0 && prevDev != c->dev) (void)GPU(SetDevice)(prevDev);
+    delete c;
+  }
+}
+XAPI ncclResult_t ncclCommDestroy(ncclComm_t c) {
+  if (dbg()) logf("ncclCommDestroy");
+  comm_free(c, false);
+  return ncclSuccess;
+}
+XAPI ncclResult_t ncclCommFinalize(ncclComm_t c) {  // outstanding calls complete (destroy then frees)
+  if (dbg()) logf("ncclCommFinalize");
+  if (!c) return ncclSuccess;
+  RelaxedCapture relaxed;
+  int prevDev = -1;
+  if (GPU(GetDevice)(&prevDev) == GPU(Success) && prevDev != c->dev) (void)GPU(SetDevice)(c->dev);
+  GPU(Error_t) e = wait_own_work(c);
+  if (prevDev >= 0 && prevDev != c->dev) (void)GPU(SetDevice)(prevDev);
+  return e == GPU(Success) ? ncclSuccess : fail(ncclUnhandledCudaError, "ncclCommFinalize: %s", GPU(GetErrorString)(e));
+}
+XAPI ncclResult_t ncclCommAbort(ncclComm_t c) {
+  if (dbg()) logf("ncclCommAbort");
+  comm_free(c, true);
+  return ncclSuccess;
+}
+XAPI ncclResult_t ncclCommCount(const ncclComm_t c, int* n) {
+  if (dbg()) logf("ncclCommCount"); *n = c->nranks; return ncclSuccess; }
+XAPI ncclResult_t ncclCommCuDevice(const ncclComm_t c, int* d) {
+  if (dbg()) logf("ncclCommCuDevice"); *d = c->dev; return ncclSuccess; }
+XAPI ncclResult_t ncclCommUserRank(const ncclComm_t c, int* r) {
+  if (dbg()) logf("ncclCommUserRank"); *r = c->rank; return ncclSuccess; }
+XAPI ncclResult_t ncclCommGetAsyncError(ncclComm_t c, ncclResult_t* e) {
+  if (c && c->errHost && __atomic_load_n(c->errHost, __ATOMIC_ACQUIRE)) {
+    report_stop(c);
+    c->asyncErr = ncclRemoteError;
+  }
+  *e = c ? c->asyncErr : ncclInvalidArgument;
+  return ncclSuccess;
+}
+XAPI const char* ncclGetErrorString(ncclResult_t r) {
+  static const char* s[] = {"no error", "unhandled cuda/hip error", "unhandled system error", "internal error",
+                            "invalid argument", "invalid usage", "remote process exited or there was a network error",
+                            "operation in progress"};
+  return (r >= 0 && r < 8) ? s[r] : "unknown result code";
+}
+XAPI const char* ncclGetLastError(ncclComm_t) { return g_lastErr; }
+
+XAPI ncclResult_t ncclGroupStart() {
+  if (dbg()) logf("ncclGroupStart"); g_groupDepth++; return ncclSuccess; }
+XAPI ncclResult_t ncclGroupEnd() {
+  if (dbg()) logf("ncclGroupEnd");
+  if (g_groupDepth <= 0) return fail(ncclInvalidUsage, "ncclGroupEnd without ncclGroupStart");
+  if (--g_groupDepth > 0) return ncclSuccess;
+  return flush_group();
+}
+XAPI ncclResult_t ncclGroupSimulateEnd(void*) {
+  if (g_groupDepth > 0) g_groupDepth--;
+  g_pending.clear();
+  return ncclSuccess;
+}
+
+XAPI ncclResult_t ncclAllReduce(const void* send, void* recv, size_t count, ncclDataType_t t, ncclRedOp_t op, ncclComm_t c, gpuStream_t st) {
+  Xfer x;
+  x.outSrc = send; x.outCount = count; x.inDst = recv; x.inLocal = send; x.inCount = count; x.type = t; x.op = op;
+  return submit(c, 0, x, st, "ncclAllReduce");
+}
+XAPI ncclResult_t ncclBroadcast(const void* send, void* recv, size_t count, ncclDataType_t t, int root, ncclComm_t c, gpuStream_t st) {
+  Xfer x;
+  x.type = t;
+  if (c->rank == root) { x.outSrc = send; x.outCount = count; x.lcSrc = send; x.lcDst = recv; x.lcBytes = count * type_size(t); }
+  else { x.inDst = recv; x.inCount = count; }
+  return submit(c, 0, x, st, "ncclBroadcast");
+}
+XAPI ncclResult_t ncclBcast(void* buf, size_t count, ncclDataType_t t, int root, ncclComm_t c, gpuStream_t st) {
+  return ncclBroadcast(buf, buf, count, t, root, c, st);
+}
+XAPI ncclResult_t ncclReduce(const void* send, void* recv, size_t count, ncclDataType_t t, ncclRedOp_t op, int root, ncclComm_t c, gpuStream_t st) {
+  Xfer x;
+  x.type = t; x.op = op;
+  if (c->rank == root) { x.inDst = recv; x.inLocal = send; x.inCount = count; }
+  else { x.outSrc = send; x.outCount = count; }
+  return submit(c, 0, x, st, "ncclReduce");
+}
+XAPI ncclResult_t ncclAllGather(const void* send, void* recv, size_t count, ncclDataType_t t, ncclComm_t c, gpuStream_t st) {
+  Xfer x;
+  size_t ts = type_size(t);
+  int peer = 1 - c->rank;
+  x.type = t;
+  x.outSrc = send; x.outCount = count;
+  x.inDst = (char*)recv + peer * count * ts; x.inCount = count;
+  x.lcSrc = send; x.lcDst = (char*)recv + c->rank * count * ts; x.lcBytes = count * ts;
+  return submit(c, 0, x, st, "ncclAllGather");
+}
+XAPI ncclResult_t ncclReduceScatter(const void* send, void* recv, size_t count, ncclDataType_t t, ncclRedOp_t op, ncclComm_t c, gpuStream_t st) {
+  Xfer x;
+  size_t ts = type_size(t);
+  int peer = 1 - c->rank;
+  x.type = t; x.op = op;
+  x.outSrc = (const char*)send + peer * count * ts; x.outCount = count;
+  x.inDst = recv; x.inLocal = (const char*)send + c->rank * count * ts; x.inCount = count;
+  return submit(c, 0, x, st, "ncclReduceScatter");
+}
+XAPI ncclResult_t ncclSend(const void* buf, size_t count, ncclDataType_t t, int peer, ncclComm_t c, gpuStream_t st) {
+  if (!c) return fail(ncclInvalidArgument, "null communicator");
+  if (peer != c->rank && (c->nranks == 1 || peer != 1 - c->rank)) return fail(ncclInvalidArgument, "send to peer %d", peer);
+  Xfer x;
+  x.type = t; x.outSrc = buf; x.outCount = count;
+  return submit(c, peer == c->rank ? 3 : 1, x, st, "ncclSend");
+}
+XAPI ncclResult_t ncclRecv(void* buf, size_t count, ncclDataType_t t, int peer, ncclComm_t c, gpuStream_t st) {
+  if (!c) return fail(ncclInvalidArgument, "null communicator");
+  if (peer != c->rank && (c->nranks == 1 || peer != 1 - c->rank)) return fail(ncclInvalidArgument, "receive from peer %d", peer);
+  Xfer x;
+  x.type = t; x.inDst = buf; x.inCount = count;
+  return submit(c, peer == c->rank ? 4 : 2, x, st, "ncclRecv");
+}
+XAPI ncclResult_t ncclAllToAll(const void* send, void* recv, size_t count, ncclDataType_t t, ncclComm_t c, gpuStream_t st) {
+  Xfer x;
+  size_t ts = type_size(t);
+  int peer = 1 - c->rank;
+  x.type = t;
+  x.outSrc = (const char*)send + peer * count * ts; x.outCount = count;
+  x.inDst = (char*)recv + peer * count * ts; x.inCount = count;
+  x.lcSrc = (const char*)send + c->rank * count * ts; x.lcDst = (char*)recv + c->rank * count * ts; x.lcBytes = count * ts;
+  return submit(c, 0, x, st, "ncclAllToAll");
+}
+XAPI ncclResult_t ncclAlltoAll(const void* send, void* recv, size_t count, ncclDataType_t t, ncclComm_t c, gpuStream_t st) {
+  return ncclAllToAll(send, recv, count, t, c, st);
+}
+XAPI ncclResult_t ncclAllToAllv(const void* send, const size_t sendcounts[], const size_t sdispls[], void* recv,
+                                const size_t recvcounts[], const size_t rdispls[], ncclDataType_t t, ncclComm_t c, gpuStream_t st) {
+  Xfer x;
+  size_t ts = type_size(t);
+  int r = c->rank, peer = 1 - r;
+  x.type = t;
+  if (c->nranks == 1) {  // only its own block: the count arrays have one entry
+    x.lcSrc = (const char*)send + sdispls[0] * ts; x.lcDst = (char*)recv + rdispls[0] * ts; x.lcBytes = sendcounts[0] * ts;
+    return submit(c, 0, x, st, "ncclAllToAllv");
+  }
+  x.outSrc = (const char*)send + sdispls[peer] * ts; x.outCount = sendcounts[peer];
+  x.inDst = (char*)recv + rdispls[peer] * ts; x.inCount = recvcounts[peer];
+  x.lcSrc = (const char*)send + sdispls[r] * ts; x.lcDst = (char*)recv + rdispls[r] * ts; x.lcBytes = sendcounts[r] * ts;
+  return submit(c, 0, x, st, "ncclAllToAllv");
+}
+XAPI ncclResult_t ncclGather(const void* send, void* recv, size_t count, ncclDataType_t t, int root, ncclComm_t c, gpuStream_t st) {
+  Xfer x;
+  size_t ts = type_size(t);
+  x.type = t;
+  if (c->rank == root) {
+    x.inDst = (char*)recv + (1 - root) * count * ts; x.inCount = count;
+    x.lcSrc = send; x.lcDst = (char*)recv + root * count * ts; x.lcBytes = count * ts;
+  } else {
+    x.outSrc = send; x.outCount = count;
+  }
+  return submit(c, 0, x, st, "ncclGather");
+}
+
+XAPI ncclResult_t ncclRedOpCreatePreMulSum(ncclRedOp_t* op, void* scalar, ncclDataType_t t, ncclScalarResidence_t res, ncclComm_t) {
+  if (dbg()) logf("ncclRedOpCreatePreMulSum");
+  PremulOp o{};
+  o.type = t;
+  o.used = true;
+  if (res == ncclScalarHostImmediate) {
+    switch (t) {
+      case ncclFloat32: o.scale = *(float*)scalar; break;
+      case ncclFloat64: o.scale = *(double*)scalar; break;
+      case ncclFloat16: o.scale = __half2float(*(__half*)scalar); break;
+      case ncclBfloat16: { uint32_t u = (uint32_t)(*(uint16_t*)scalar) << 16; float f; memcpy(&f, &u, 4); o.scale = f; break; }
+      case ncclInt32: o.scale = *(int32_t*)scalar; break;
+      case ncclInt64: o.scale = (double)*(int64_t*)scalar; break;
+      default: return fail(ncclInvalidArgument, "premul scalar type %d", t);
+    }
+  } else {
+    o.devScalar = scalar;
+  }
+  std::lock_guard<std::mutex> g(g_opMu);
+  for (size_t i = 0; i < g_premul.size(); i++)
+    if (!g_premul[i].used) { g_premul[i] = o; *op = (ncclRedOp_t)(ncclNumOps + i); return ncclSuccess; }
+  g_premul.push_back(o);
+  *op = (ncclRedOp_t)(ncclNumOps + g_premul.size() - 1);
+  return ncclSuccess;
+}
+XAPI ncclResult_t ncclRedOpDestroy(ncclRedOp_t op, ncclComm_t) {
+  std::lock_guard<std::mutex> g(g_opMu);
+  size_t i = op - ncclNumOps;
+  if (op >= ncclNumOps && i < g_premul.size()) g_premul[i].used = false;
+  return ncclSuccess;
+}
+
+XAPI ncclResult_t ncclMemAlloc(void** p, size_t n) {
+  if (dbg()) logf("ncclMemAlloc");
+  GCHECK(GPU(Malloc)(p, n));
+  return ncclSuccess;
+}
+XAPI ncclResult_t ncclMemFree(void* p) {
+  GCHECK(GPU(Free)(p));
+  return ncclSuccess;
+}
+XAPI ncclResult_t ncclCommRegister(const ncclComm_t, void*, size_t, void** h) {
+  if (dbg()) logf("ncclCommRegister"); *h = (void*)1; return ncclSuccess; }
+XAPI ncclResult_t ncclCommDeregister(const ncclComm_t, void*) { return ncclSuccess; }
+// Collective over the parent's ranks. Both ranks tell each other (color, key) over the parent's bootstrap socket; the
+// same color makes a new 2-rank communicator (ranks ordered by key, then by the parent's rank; the new rank 0 makes the
+// unique id and sends it), different colors a one-rank communicator each; NCCL_SPLIT_NOCOLOR gets none.
+XAPI ncclResult_t ncclCommSplit(ncclComm_t c, int color, int key, ncclComm_t* nc, ncclConfig_t*) {
+  if (dbg()) logf("ncclCommSplit color %d key %d", color, key);
+  if (!c || !nc) return fail(ncclInvalidArgument, "ncclCommSplit: null argument");
+  *nc = nullptr;
+  if (c->nranks == 1) return color == NCCL_SPLIT_NOCOLOR ? ncclSuccess : comm_init_single(nc);
+  std::string m;
+  if (!msg_send(c->sock, -1, "SPLIT %d %d", color, key) || !msg_recv(c->sock, m, nullptr, c->wakeFd)) return fail(ncclSystemError, "ncclCommSplit: peer gone or communicator aborted");
+  int pc = 0, pk = 0;
+  if (sscanf(m.c_str(), "SPLIT %d %d", &pc, &pk) != 2) return fail(ncclInternalError, "ncclCommSplit: bad message '%s'", m.c_str());
+  if (color == NCCL_SPLIT_NOCOLOR) return ncclSuccess;
+  if (pc != color) return comm_init_single(nc);
+  const int newRank = (key < pk || (key == pk && c->rank < 1 - c->rank)) ? 0 : 1;
+  ncclUniqueId id;
+  if (newRank == 0) {
+    ncclResult_t r = ncclGetUniqueId(&id);
+    if (r != ncclSuccess) return r;
+    IdBody b;
+    memcpy(&b, id.internal, sizeof b);
+    if (!msg_send(c->sock, -1, "SPLITID %016llx", (unsigned long long)b.nonce)) return fail(ncclSystemError, "ncclCommSplit: peer gone");
+  } else {
+    if (!msg_recv(c->sock, m, nullptr, c->wakeFd)) return fail(ncclSystemError, "ncclCommSplit: peer gone or communicator aborted");
+    unsigned long long nonce = 0;
+    if (sscanf(m.c_str(), "SPLITID %llx", &nonce) != 1) return fail(ncclInternalError, "ncclCommSplit: bad id '%s'", m.c_str());
+    memset(&id, 0, sizeof id);
+    IdBody b;
+    memcpy(b.magic, "XCCL0001", 8);
+    b.nonce = nonce;
+    memcpy(id.internal, &b, sizeof b);
+  }
+  return comm_init(nc, 2, id, newRank);
+}
+
+
+// RCCL's C++ entry point for PyTorch's flight recorder (ROCm PyTorch binds it when the library loads)
+__attribute__((visibility("default"))) ncclResult_t ncclCommDump(ncclComm_t, std::unordered_map<std::string, std::string>& m) {
+  m["xccl"] = "prototype";
+  return ncclSuccess;
+}
+
+// Suspend releases a communicator's GPU memory and resume restores it (NCCL 2.29.7). vLLM 0.35 calls them in sleep
+// mode whenever the symbol exists; the bridge keeps its lanes, which is what a suspend that frees nothing means.
+XAPI ncclResult_t ncclCommSuspend(ncclComm_t, int) {
+  if (dbg()) logf("ncclCommSuspend (lanes kept)");
+  return ncclSuccess;
+}
+XAPI ncclResult_t ncclCommResume(ncclComm_t) {
+  if (dbg()) logf("ncclCommResume");
+  return ncclSuccess;
+}
+
+// The rest of what PyTorch and vLLM link against: present, and refusing.
+#define XUNSUP(name) \
+  XAPI ncclResult_t name() { return fail(ncclInvalidUsage, #name " is not supported by xccl"); }
+XUNSUP(ncclCommWindowRegister)
+XUNSUP(ncclCommWindowDeregister)
+XUNSUP(ncclWinGetUserPtr)
+XUNSUP(ncclPutSignal)
+XUNSUP(ncclSignal)
+XUNSUP(ncclWaitSignal)
+XUNSUP(ncclCommShrink)
+XUNSUP(ncclCommGrow)
+XUNSUP(ncclCommRevoke)
+XUNSUP(ncclCommMemStats)
+XUNSUP(ncclDevCommCreate)
+XUNSUP(ncclDevCommDestroy)
+XUNSUP(ncclGetLsaMultimemDevicePointer)
+XUNSUP(ncclGetPeerDevicePointer)
+XUNSUP(ncclCommGetUniqueId)

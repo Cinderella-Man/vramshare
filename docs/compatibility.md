@@ -29,7 +29,7 @@ already works, so this table lists every pair from this repository and from the 
 | [Two Tesla P40s on two CPU sockets](#two-tesla-p40s-on-two-cpu-sockets) | Pascal | not possible (two CPUs) | works, **slower than system RAM** |
 | [RTX 2060 + RTX 3060](#rtx-2060--rtx-3060) | Turing + Ampere | works with workarounds | **works** |
 | [Three RTX 3090s](#three-rtx-3090s) | Ampere | works | **works** |
-| [Radeon RX 470 + RTX 3080 12 GB](#radeon-rx-470--rtx-3080-12-gb) | AMD Polaris + NVIDIA Ampere | not possible (two vendors) | **works**: each card reads and writes the other's memory; the AMD card on CPU lanes, in a slot not split |
+| [Radeon RX 470 + RTX 3080 12 GB](#radeon-rx-470--rtx-3080-12-gb) | AMD Polaris + NVIDIA Ampere | not possible (two vendors) | **works**: each card reads and writes the other's memory; PyTorch and vLLM run across both; the AMD card on CPU lanes, in a slot not split |
 | [RTX 3080 12 GB + RTX 3080 10 GB](#pairs-vramshare-has-not-run-on) | Ampere | works | not tested |
 | [RTX 2060 + GTX 1650 SUPER](#pairs-vramshare-has-not-run-on) | Turing | works | not tested |
 | [Two P106-090s](#pairs-vramshare-has-not-run-on) | Pascal | works | not tested |
@@ -216,8 +216,8 @@ These are the to-do list. A report from a reader with one of them is welcome.
 
 ### Radeon RX 470 + RTX 3080 12 GB
 
-An AMD card beside an NVIDIA card, on the test rig's B550 board, NVIDIA's closed driver 580 (2026-12-07). The page for
-this: [amd.md](amd.md).
+An AMD card beside an NVIDIA card, on the test rig's B550 board, NVIDIA's closed driver 580 (2026-12-07 and
+2026-12-09). The page for this: [amd.md](amd.md).
 
 - **VRAMShare: works.**
   - The RTX 3080 reads and writes the RX 470's memory with `amdgpu_nv_peer` loaded, NVIDIA's driver unchanged. As
@@ -229,6 +229,10 @@ this: [amd.md](amd.md).
   - llama.cpp's tensor parallel with VRAMShare ran Qwen3.8-27B across both: 22 tokens per second after a 32,000-token
     prompt, against 19 for stock llama.cpp split across the two and 4 for the RTX 3080 alone
     ([one model across both cards](amd.md#one-model-across-both-cards)).
+  - PyTorch and vLLM 0.35 across both cards with this repository's NCCL bridge: 471 of 471 PyTorch operations right,
+    DDP and FSDP2 training, vLLM tensor and pipeline parallel with the RTX 3080's own tokens. Yi-1.5-6B, too big for
+    the RTX 3080, generated 37-40 tokens per second across both, against 1.2 with part of it in system RAM. The RX 470
+    runs our gfx803 build of ROCm, PyTorch and vLLM ([PyTorch and vLLM across both cards](amd.md#pytorch-and-vllm-across-both-cards)).
   - Limits: the RX 470 must sit on CPU lanes (behind the chipset its memory is read at 0.55 GB/s), in a slot that is
     not split (on a split slot it did not start). No lookup program uses it yet: only the test programs ran
     ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).

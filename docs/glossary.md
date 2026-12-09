@@ -88,6 +88,13 @@ routes give the same perplexity on every chunk of the text, the model computed t
 Two ways a program talks to an NVIDIA card. Almost all AI software uses **CUDA** (PyTorch, vLLM, llama.cpp's CUDA
 backend). **Vulkan** is the graphics and compute interface that llama.cpp's Vulkan backend uses.
 
+### ROCm, HIP
+
+AMD's counterpart of CUDA. **ROCm** is the software for running programs on AMD cards; PyTorch and vLLM have ROCm
+builds. **HIP** is its programming language, close to CUDA's. An NVIDIA card and an AMD card each need their own
+build of a program: the CUDA build on one, the ROCm build on the other. AMD's own ROCm builds no longer cover the
+Radeon RX 400/500 series.
+
 ### NCCL
 
 NVIDIA's library for moving data between cards, said "nickel". PyTorch and vLLM use it, and llama.cpp can be built
