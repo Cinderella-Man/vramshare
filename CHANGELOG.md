@@ -9,8 +9,10 @@
 
 - **PyTorch and vLLM across an NVIDIA and an AMD card**: `tools/amd/nccl-bridge`, a library that answers NCCL's calls
   on both cards, so PyTorch training and vLLM run one job across them unchanged; steps on
-  [docs/amd.md](docs/amd.md#pytorch-and-vllm-across-both-cards). On the test machine a model too big for the RTX 3080
-  generated 37-40 tokens per second across it and a Radeon RX 470, against 1.2 with part of it in system RAM.
+  [docs/amd.md](docs/amd.md#pytorch-and-vllm-across-both-cards). On the test machine a model too big for vLLM on the
+  RTX 3080 generated 37-40 tokens per second across it and a Radeon RX 470. (Corrected the same day: against 5, not 1.2,
+  with vLLM's own CPU offload at its smallest; llama.cpp runs that model on the RTX 3080 alone at 69, the fair
+  comparison is [every way, measured](docs/results/amd.md#a-model-too-big-for-vllm-on-the-rtx-3080-every-way-measured).)
 - **The Radeon RX 400/500 software** for it, ROCm, PyTorch and vLLM built from upstream sources with reviewed patches:
   [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/gfx803/tools/gfx803-build), branch `gfx803`.
 - **The bridge, faster when the NVIDIA card sits behind the chipset**: `auto` reads the slot layout and takes system RAM

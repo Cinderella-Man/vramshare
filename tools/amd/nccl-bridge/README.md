@@ -1,8 +1,8 @@
 # NCCL across an NVIDIA card and an AMD card
 
 - **What you get:** PyTorch training and vLLM run one job across an NVIDIA card and an AMD card in one machine, with no
-  change to them. On the test machine a model too big for the RTX 3080 ran across it and a Radeon RX 470 at 40 tokens
-  per second, against 1 with the rest of the model in system RAM.
+  change to them. On the test machine a model too big for vLLM on the RTX 3080 ran across it and a Radeon RX 470 at
+  37-40 tokens per second, against 5 with vLLM's own CPU offload (llama.cpp runs that model on the RTX 3080 alone).
 - **Who it is for:** you have one NVIDIA card and one AMD card, and a program that uses NCCL on NVIDIA pairs
   (PyTorch's `nccl` backend, vLLM, DeepSpeed). The steps for people are on [docs/amd.md](../../../docs/amd.md#pytorch-and-vllm-across-both-cards);
   this page is the reference.
@@ -119,8 +119,8 @@ Run each as two processes with the same id file: `RANK=0 build-cuda/xccl_test /t
 
 On the test machine (RTX 3080 12 GB on PCIe 3.0 x4 behind the chipset, Radeon RX 470 4 GB on the CPU's x16 lanes):
 the test suite 1,106 checks, 0 failed, through VRAMShare and through system RAM; 471 of 471 PyTorch operations right on
-both sides; vLLM 0.35 tensor and pipeline parallel with every token the RTX 3080's own; a model too big for the RTX 3080
-at 40 tokens per second across both. Details: [docs/results/amd.md](../../../docs/results/amd.md).
+both sides; vLLM 0.35 tensor and pipeline parallel with every token the RTX 3080's own; a model too big for vLLM on the
+RTX 3080 at 37-40 tokens per second across both. Details: [docs/results/amd.md](../../../docs/results/amd.md).
 
 **Which lane `auto` takes.** The VRAMShare lane is the AMD card writing straight into the NVIDIA card's memory. The
 system-RAM lane is the AMD card writing RAM and the NVIDIA card reading it from there. When the NVIDIA card sits

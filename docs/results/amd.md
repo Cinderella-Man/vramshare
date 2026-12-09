@@ -7,7 +7,7 @@
   BIOS's Re-Size BAR on.
   Running one model across both: [the second report](#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp);
   faster prompts with a llama.cpp patch: [the third](#radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts).
-  PyTorch and vLLM across both cards, including a model too big for the RTX 3080:
+  PyTorch and vLLM across both cards, including a model too big for vLLM on the RTX 3080:
   [the fourth](#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards). Both cards on the CPU's lanes through
   a splitter, every route measured, RAM against VRAMShare:
   [the fifth](#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes).
@@ -299,8 +299,9 @@ VRAMShare and the overlap should pay); other model families (UD-Q3_K_XL of the s
 
 **In short:** PyTorch's distributed operations, DDP and FSDP2 training, and vLLM 0.35's tensor and pipeline parallel
 ran across an RTX 3080 and a Radeon RX 470 through the NCCL bridge of `tools/amd/nccl-bridge`, every result checked.
-A model too big for the RTX 3080 (Yi-1.5-6B, 11.3 GB) generated 37 tokens per second across both (40 with graphs)
-against 1.2 on the RTX 3080 with part of it in system RAM, with the RTX 3080's own tokens. Models that fit the RTX
+A model too big for vLLM on the RTX 3080 (Yi-1.5-6B, 11.3 GB) generated 37 tokens per second across both (40 with
+graphs) against 5 on the RTX 3080 with vLLM's CPU offload, with the RTX 3080's own tokens; llama.cpp runs it on the RTX
+3080 alone ([every way, measured](#a-model-too-big-for-vllm-on-the-rtx-3080-every-way-measured)). Models that fit the RTX
 3080 run slower across both: the pair runs at the RX 470's pace.
 
 | | |
@@ -331,6 +332,7 @@ vLLM 0.35, greedy decoding, fp16, one run each:
 | Qwen3-0.6B, pipeline parallel 20/8 (more on the RTX 3080) | 53 / - | 2,415 | both cards equal |
 | Yi-1.5-6B, RTX 3080 alone | does not fit (out of memory with 11.3 GB loaded) | | |
 | Yi-1.5-6B, RTX 3080 with 2 GB in system RAM (CPU offload) | 1.2 / 1.2 | 145 | reference |
+| Yi-1.5-6B, RTX 3080 with 0.5 GB in system RAM (the least offload that fits; measured later, layout of the fifth report) | 5.1 / - | 688 | |
 | **Yi-1.5-6B, pipeline parallel 28/4** | **37.4 / 40.2** | 745 | the RTX 3080's, all four prompts |
 
 The same runs through VRAMShare and through system RAM (`XCCL_TRANSPORT`), same session: equal generation (52.0
@@ -490,3 +492,32 @@ run ran out of video memory at 32K this time; on 2026-12-07 it fit.
   whether it repeats. The bridge, whose lanes are smaller, ran for an hour on this layout without trouble.
 - Reading the other card's memory across PCIe stays the slow direction: `XCCL_N2A=vram` (the RX 470 reading the NVIDIA
   to AMD data out of the RTX 3080's VRAM) all-reduced at 1.6 GB/s at 64 MiB, below system RAM's 1.9.
+
+### A model too big for vLLM on the RTX 3080, every way, measured
+
+Yi-1.5-6B in fp16 (11.3 GB of weights) runs out of memory in vLLM on the RTX 3080 alone: the weights load, and 13 MiB
+are left for vLLM's working memory. Other tools need less around the weights, and a smaller file of the same model
+fits too, so here is every way of running it on this layout (quiet machine, greedy; llama.cpp `aace1f594` stock with
+files converted from the same model, vLLM 0.35):
+
+| Yi-1.5-6B | Generating, tokens per second | Generating with a 32K context allocated: after 512 / 4K / 16K / 32K tokens |
+|---|---|---|
+| llama.cpp fp16, RTX 3080 alone | **68.8** | does not fit with a 32K context; with 4 of its 32 layers on the CPU: 15.0 / 14.0 / 11.4 / 8.5 |
+| llama.cpp 8-bit (Q8_0, 6.4 GB), RTX 3080 alone | **117.7** | **112.6 / 94.1 / 60.2 / 40.7** |
+| llama.cpp fp16, stock split: RTX 3080 (CUDA) + RX 470 (Vulkan), no VRAMShare | 47.1 | 42.5 / 40.2 / 32.3 / 25.5 |
+| vLLM fp16, RTX 3080 alone, 0.5 GB of the model in system RAM (CPU offload; 0.25 GB ran out of memory, 1 GB gave 2.9, 2 GB 1.2) | 5.1 | (1,024-token context) |
+| **vLLM fp16, RTX 3080 + RX 470, pipeline parallel 28/4 through the NCCL bridge** | **37.5** (40.4 with graphs) | not measured |
+
+Perplexity over 24 pieces of 512 tokens: 10.60 ± 0.37 for fp16, 10.63 ± 0.37 for the 8-bit file.
+
+What this means:
+
+- "Too big for the RTX 3080" is vLLM's limit, not the card's: llama.cpp runs this model in fp16 on the RTX 3080 alone,
+  faster than any setup across both cards.
+- The 8-bit file on the RTX 3080 alone is the fastest at every length, at a perplexity within the error of fp16.
+- For vLLM, the RX 470 turns 5 tokens per second into 37-40: about 7x its best CPU offload. The earlier reports
+  compared against 1.2, which was vLLM with 2 GB offloaded, more than it needs.
+- For llama.cpp in fp16 with a long context the RX 470 helps 3x at 32K (25.5 against 8.5), with llama.cpp's own stock
+  split, without VRAMShare.
+- So the RX 470 helps programs that need vLLM or PyTorch's `nccl` backend with a model just past the NVIDIA card's
+  memory. Training such a model across both cards was not measured.

@@ -231,7 +231,8 @@ An AMD card beside an NVIDIA card, on the test rig's B550 board, NVIDIA's closed
     ([one model across both cards](amd.md#one-model-across-both-cards)).
   - PyTorch and vLLM 0.35 across both cards with this repository's NCCL bridge: 471 of 471 PyTorch operations right,
     DDP and FSDP2 training, vLLM tensor and pipeline parallel with the RTX 3080's own tokens. Yi-1.5-6B, too big for
-    the RTX 3080, generated 37-40 tokens per second across both, against 1.2 with part of it in system RAM. The RX 470
+    vLLM on the RTX 3080, generated 37-40 tokens per second across both, against 5 with vLLM's CPU offload (llama.cpp
+    runs it on the RTX 3080 alone). The RX 470
     runs our gfx803 build of ROCm, PyTorch and vLLM ([PyTorch and vLLM across both cards](amd.md#pytorch-and-vllm-across-both-cards)).
   - Both cards on one CPU slot through a splitter (PCIe 3.0 x4 each): both directions card to card with
     `XCCL_TRANSPORT=vram2`, the library's all-reduce up to a third faster than through system RAM, vLLM and training

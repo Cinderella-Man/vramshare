@@ -15,8 +15,9 @@
   That part is stock llama.cpp; VRAMShare adds a mode for long chats. All options, honestly compared:
   [one model across both cards](#one-model-across-both-cards).
 - **Running PyTorch or vLLM?** A small library from this repository lets them run one job across the NVIDIA and the
-  AMD card, unchanged. On the test machine a model too big for the RTX 3080 generated 37 to 40 tokens per second
-  across both cards, against 1 with part of it in system RAM:
+  AMD card, unchanged. On the test machine a model too big for vLLM on the RTX 3080 generated 37 to 40 tokens per
+  second across both cards, against 5 with vLLM's own CPU offload (llama.cpp, which needs less memory around the
+  model, runs that one on the RTX 3080 alone, faster):
   [PyTorch and vLLM across both cards](#pytorch-and-vllm-across-both-cards).
 
 **No lookup program uses it yet.** The storage numbers come from test programs. A program that keeps a table in the
@@ -339,8 +340,8 @@ this change stopped instead, with `device lost` after `Not enough memory for com
 ## PyTorch and vLLM across both cards
 
 - **What you get:** PyTorch training and vLLM run one job across your NVIDIA card and your AMD card, with no change to
-  them, the way they run across two NVIDIA cards. The gain is memory: a model too big for the NVIDIA card runs across
-  both, far faster than with the rest of it in system RAM.
+  them, the way they run across two NVIDIA cards. The gain is memory: a model too big for vLLM or PyTorch on the
+  NVIDIA card runs across both, far faster than with the rest of it in system RAM.
 - **Who it is for:** one NVIDIA card and one AMD card, and a model or a training job that does not fit the NVIDIA card.
 - **What you need first:** Docker; a CUDA PyTorch on the machine (and vLLM 0.35.0 for step 4); `nvcc` and the Vulkan
   headers; a ROCm PyTorch for the AMD card. AMD no longer ships one for the Radeon RX 400/500 series (RX 470, 480,
@@ -350,13 +351,17 @@ this change stopped instead, with `device lost` after `Not enough memory for com
   cards on CPU lanes, VRAMShare's routes were faster: the library's all-reduce up to a third faster; vLLM and training
   ran at the same speed either way ([details](#pytorch-and-vllm-limits)).
 
-| Yi-1.5-6B (12 GB in fp16), vLLM 0.35, on the test machine | Generating, tokens per second | Reading a 768-token prompt |
+| Yi-1.5-6B (12 GB in fp16), vLLM 0.35, on the test machine (both cards on the CPU's lanes) | Generating, tokens per second | Reading a 768-token prompt |
 |---|---|---|
-| RTX 3080 alone | does not fit | |
-| RTX 3080, 2 GB of the model in system RAM (vLLM's CPU offload) | 1.2 | 145 tokens per second |
-| **RTX 3080 + Radeon RX 470**, 28 of its 32 layers on the RTX 3080 | **37** (40 with graphs) | 745 tokens per second |
+| RTX 3080 alone | does not fit (vLLM's working memory on top of the weights) | |
+| RTX 3080, 0.5 GB of the model in system RAM (vLLM's CPU offload, the least that fits) | 5.1 | 688 tokens per second |
+| **RTX 3080 + Radeon RX 470**, 28 of its 32 layers on the RTX 3080 | **37** (40 with graphs) | 725 tokens per second |
 
-Every token was the same as on the RTX 3080 alone. A model that fits the NVIDIA card gets slower across both: the
+Every token was the same as on the RTX 3080 alone. To be fair to the other tools: llama.cpp needs less memory around
+the model and runs this one on the RTX 3080 alone at 69 tokens per second, and an 8-bit file of it at 118 with nearly
+the same quality; the RX 470 helps llama.cpp in fp16 only with a long context, with llama.cpp's own stock split
+([every way, measured](results/amd.md#a-model-too-big-for-vllm-on-the-rtx-3080-every-way-measured)). The RX 470 is for
+programs that need vLLM or PyTorch. A model that fits the NVIDIA card gets slower across both: the
 pair runs at the AMD card's pace (Qwen3-0.6B: about 400 tokens per second on the RTX 3080 alone, 130 across both).
 All numbers: [the report](results/amd.md#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards).
 
