@@ -419,9 +419,9 @@ Both are limited by the RTX 3080's x4 link: 50 % more 64-byte rows than with the
 | RTX 3080 reading the RX 470's VRAM | **3.33 GB/s** | 1.48 / 2.64 GB/s |
 | 4-byte copy | 1.6 us | 4.3 us |
 
-The other direction, the RX 470 copying into and reading the RTX 3080's VRAM with Vulkan, froze the machine on this
-layout (below); the bridge's lanes, where the RX 470 writes into and reads the RTX 3080's VRAM through ROCm's kernel
-driver, ran for an hour on it without trouble.
+The other direction, with VRAMShare's `nvidia-drm`: the RX 470 copies into the RTX 3080's VRAM at **2.65 GB/s** and
+reads it at **2.90 GB/s** (64 MiB, twice, 0 wrong words; a 4-byte copy 2.4 us). A 1 GiB run of the same test hung the
+RX 470's copy, and then the machine (below).
 
 **The NCCL bridge** (both sides' results checked: the suite's 1,106 checks, 0 failed, on every route). The routes:
 system RAM both ways (`XCCL_TRANSPORT=host`); AMD to NVIDIA into the RTX 3080's VRAM and NVIDIA to AMD through RAM
@@ -482,8 +482,10 @@ run ran out of video memory at 32K this time; on 2026-12-07 it fit.
   RX 470 had acknowledged two pieces in its own memory, and the RTX 3080 kept reading the old value there. Now every
   "your data is here" and "this slot is free" flag lives in the memory of the card that waits for it, and the other
   card writes it across PCIe; DDP and vLLM then ran on `vram2`.
-- **The machine froze** in a copy test after these runs: `xv_dmabuf` with the RX 470 copying into and reading the RTX
-  3080's VRAM through Vulkan (VRAMShare's `nvidia-drm`, `amdgpu_nv_peer`, the RX 470 at full clocks). Which step is
-  not known yet; the same direction measured behind the chipset on 2026-12-07 (the first report) did not freeze.
+- **The machine froze** in a copy test after these runs: `xv_dmabuf` with the RX 470 copying 1 GiB into the RTX 3080's
+  VRAM through Vulkan. The RX 470's command queue stopped (`ring gfx timeout` on `xv_dmabuf`), `amdgpu` reset the card
+  and recovered it, then the whole machine stopped answering; a power cycle brought both cards back. The two 64 MiB runs
+  before it were right. Behind the chipset (the first report) the same 1 GiB runs passed. Not known yet: why, and
+  whether it repeats. The bridge, whose lanes are smaller, ran for an hour on this layout without trouble.
 - Reading the other card's memory across PCIe stays the slow direction: `XCCL_N2A=vram` (the RX 470 reading the NVIDIA
   to AMD data out of the RTX 3080's VRAM) all-reduced at 1.6 GB/s at 64 MiB, below system RAM's 1.9.
