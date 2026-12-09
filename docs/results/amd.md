@@ -683,6 +683,28 @@ After 32,500 tokens VRAMShare's tensor parallel generates 21 % faster than the s
 stock tensor parallel; it reads prompts about 30 % more slowly than the stock split. With the RX 470 the same mode gave
 22.4 after 32,500 tokens against 7.3 for stock tensor parallel.
 
+**Training a model too big for the RTX 3080 with layers on the RX 6800 XT** (`train_big.py --mode pair --amd-layers K`,
+Qwen3-0.6B with its own output layer, 0.75 B parameters, 12 GB of AdamW state; random token ids, 16,384 tokens a step,
+the median of steps 2-11; each exchange carries one micro-batch's activations forward and the previous one's gradient
+back):
+
+| On the RX 6800 XT | Tokens per second | The RTX 3080 waits per step | RX 6800 XT memory |
+|---|---|---|---|
+| the embedding table only | 5,143 (again: 5,088) | 0.04 s | 3.0 GiB |
+| the table and layers 0-1, fp32 | 5,262 | 0.15 s | 4.5 GiB |
+| the table and layers 0-3, fp32 | 5,363 | 0.26 s | 4.8 GiB |
+| **the table and layers 0-5, fp32** | **5,460** | 0.38 s | 5.3 GiB |
+| the table and layers 0-5, fp16 | 5,493 | 0.35 s | 5.1 GiB |
+| the table and layers 0-7, fp32 | 4,467 | 1.20 s | 5.8 GiB |
+| the table and layers 0-11, fp32 | 3,108 | 3.18 s | 6.9 GiB |
+| the table and layers 0-5, bf16 (emulated on RDNA 2) | 1,621 | 7.48 s | 5.1 GiB |
+
+Six layers on the RX 6800 XT made the pair 6-7 % faster than the table alone, which ran at the RTX 3080's own speed;
+with more the RX 6800 XT is the slower stage. fp16 hardly helped, so its time goes to attention, which runs PyTorch's
+plain path on RDNA 2. With the moved layers in bf16, the precision the RTX 3080 trains in, the losses equal the
+table-only run's within 0.001 at every step (12.08013 against 12.08039 after 12 steps); in fp32 they fall a little
+faster (12.069 with six layers).
+
 **On the way:**
 
 - **Wrong results card to card.** The bridge's checks failed on `vram` (115-189 of 1,106) and `vram2` (23-63), from 4 MiB
@@ -701,5 +723,4 @@ stock tensor parallel; it reads prompts about 30 % more slowly than the stock sp
   system RAM 5 seconds after going idle, and back on waking); with `power/control` at `on` nothing moved and every run
   went through ([troubleshooting](../troubleshooting.md#the-machine-runs-out-of-memory-when-a-model-sits-idle-on-an-amd-card)).
 
-**Not tested:** vLLM (AMD's PyTorch image has none for this chip), training a model too big for the RTX 3080 with
-layers on the RX 6800 XT, the other RX 6000 cards, other boards.
+**Not tested:** vLLM (AMD's PyTorch image has none for this chip), the other RX 6000 cards, other boards.

@@ -9,9 +9,11 @@
 #
 # --mode
 #   pair          the NVIDIA card trains the layers and the output layer; the AMD card holds the embedding table, looks
-#                 up each micro-batch's rows, receives their gradient and runs the table's AdamW step. Start it on both
-#                 cards with run-pair.sh (the NVIDIA rank is rank 0). --backend gloo: the same through PyTorch's own
-#                 gloo backend, without this repository's library
+#                 up each micro-batch's rows, receives their gradient and runs the table's AdamW step. With
+#                 --amd-layers N the AMD card also trains the first N decoder layers: a two-stage pipeline in which each
+#                 micro-batch's activations go to the NVIDIA card while the previous one's gradient comes back.
+#                 Start it on both cards with run-pair.sh (the NVIDIA rank is rank 0). --backend gloo: the same
+#                 through PyTorch's own gloo backend, without this repository's library (the embedding table only)
 #   ram           one process on the NVIDIA card, the table in system RAM: lookup and AdamW on the CPU (sparse gradient
 #                 per micro-batch, PyTorch's fused CPU AdamW once per step)
 #   ram-plain     as ram, but a dense table gradient and the default CPU AdamW (what the obvious code does)
@@ -41,6 +43,11 @@ p.add_argument("--steps", type=int, default=12)
 p.add_argument("--warm", type=int, default=2, help="steps left out of the median")
 p.add_argument("--lr", type=float, default=1e-5)
 p.add_argument("--chunk", type=int, default=512, help="cross-entropy chunk, tokens")
+p.add_argument("--amd-layers", type=int, default=0,
+               help="pair: the AMD card also runs the first N decoder layers (a two-stage pipeline, 1F1B); 0: the "
+                    "embedding table only")
+p.add_argument("--amd-dtype", default="fp32", choices=["fp32", "fp16", "bf16"],
+               help="pair with --amd-layers: the AMD card's layers in fp32, or autocast to fp16 / bf16")
 p.add_argument("--backend", default="nccl", choices=["nccl", "gloo"],
                help="pair: nccl = this repository's library on both sides (GPU tensors); gloo = PyTorch's own CPU "
                     "backend (each hand-over copied through system RAM, no library needed)")
@@ -119,29 +126,38 @@ class Layer(nn.Module):  # Qwen3's decoder layer
         return x + s.down_proj(F.silu(s.gate_proj(h)) * s.up_proj(h))
 
 
-class Trunk(nn.Module):  # the layers, the final norm and the output layer: the NVIDIA card's part
-    def __init__(s):
+def load_layers(layers, sd, first):
+    for i, l in enumerate(layers):
+        for n, prm in l.named_parameters():
+            top = n.split(".")[0]
+            pre = "mlp." if top in ("gate_proj", "up_proj", "down_proj") else (
+                "self_attn." if top in ("q_proj", "k_proj", "v_proj", "o_proj", "q_norm", "k_norm") else "")
+            prm.data.copy_(sd[f"model.layers.{first + i}.{pre}{n}"].float())
+
+
+def rope(t, device):
+    inv = 1.0 / (THETA ** (torch.arange(0, HD, 2, device=device, dtype=torch.float32) / HD))
+    fr = torch.arange(t, device=device, dtype=torch.float32)[:, None] * inv[None]
+    emb = torch.cat((fr, fr), -1)
+    return emb.cos()[None, None], emb.sin()[None, None]
+
+
+class Trunk(nn.Module):  # decoder layers first..L-1, the final norm and the output layer: the NVIDIA card's part
+    def __init__(s, first=0):
         super().__init__()
-        s.layers = nn.ModuleList(Layer() for _ in range(L))
+        s.first = first
+        s.layers = nn.ModuleList(Layer() for _ in range(first, L))
         s.norm = RMSNorm(H)
         s.lm_head = nn.Linear(H, V, bias=False)
 
     def load(s, sd):
-        for i, l in enumerate(s.layers):
-            for n, prm in l.named_parameters():
-                top = n.split(".")[0]
-                pre = "mlp." if top in ("gate_proj", "up_proj", "down_proj") else (
-                    "self_attn." if top in ("q_proj", "k_proj", "v_proj", "o_proj", "q_norm", "k_norm") else "")
-                prm.data.copy_(sd[f"model.layers.{i}.{pre}{n}"].float())
+        load_layers(s.layers, sd, s.first)
         s.norm.weight.data.copy_(sd["model.norm.weight"].float())
         s.lm_head.weight.data.copy_(sd.get("lm_head.weight", sd["model.embed_tokens.weight"]).float())
 
     def forward(s, x, y):
         t = x.shape[1]
-        inv = 1.0 / (THETA ** (torch.arange(0, HD, 2, device=x.device, dtype=torch.float32) / HD))
-        fr = torch.arange(t, device=x.device, dtype=torch.float32)[:, None] * inv[None]
-        emb = torch.cat((fr, fr), -1)
-        cos, sin = emb.cos()[None, None], emb.sin()[None, None]
+        cos, sin = rope(t, x.device)
         for l in s.layers:
             x = checkpoint(l, x, cos, sin, use_reentrant=False)
 
@@ -157,9 +173,19 @@ def nparams(m):
     return sum(q.numel() for q in m.parameters())
 
 
-def trunk_keys():
+def layer_keys(rng):
+    ks = []
+    for i in rng:
+        for n in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj", "self_attn.q_norm",
+                  "self_attn.k_norm", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj", "input_layernorm",
+                  "post_attention_layernorm"):
+            ks.append(f"model.layers.{i}.{n}.weight")
+    return ks
+
+
+def trunk_keys(first=0):
     ks = ["model.norm.weight", "model.embed_tokens.weight"]
-    for i in range(L):
+    for i in range(first, L):
         for n in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj", "self_attn.q_norm",
                   "self_attn.k_norm", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj", "input_layernorm",
                   "post_attention_layernorm"):
@@ -184,6 +210,11 @@ def batch(step, mb):  # the same tokens on both sides
 
 
 pair = a.mode == "pair"
+K = a.amd_layers if pair else 0
+if K and a.backend != "nccl":
+    sys.exit("--amd-layers runs over the nccl backend only")
+if not 0 <= K < L:
+    sys.exit(f"--amd-layers must be 0..{L - 1}")
 if pair or a.mode == "fsdp-offload":
     import torch.distributed as dist
     torch.cuda.set_device(0)
@@ -210,6 +241,48 @@ def recv(buf, src):
 
 log(f"{torch.cuda.get_device_name(0)}, torch {torch.__version__}; {a.seq} x {a.accum} = {TOKSTEP} tokens per step")
 
+if side == "amd" and K:  # the embedding table and the first K layers: stage 1 of a two-stage pipeline (1F1B)
+    sd = st_load(WFILE, ["model.embed_tokens.weight"] + layer_keys(range(K)))
+    emb = nn.Embedding(V, H).to(dev)
+    emb.weight.data.copy_(sd["model.embed_tokens.weight"].float())
+    layers = nn.ModuleList(Layer() for _ in range(K)).to(dev)
+    load_layers(layers, sd, 0)
+    del sd
+    opt = torch.optim.AdamW(list(emb.parameters()) + list(layers.parameters()), lr=a.lr, weight_decay=0.0)
+    amp = {"fp32": None, "fp16": torch.float16, "bf16": torch.bfloat16}[a.amd_dtype]
+    cos, sin = rope(a.seq, dev)
+    log(f"the embedding table and layers 0-{K - 1}: {(nparams(emb) + nparams(layers)) / 1e6:.1f} M parameters, "
+        f"{a.amd_dtype}")
+
+    def fwd(step, mb):
+        h = emb(batch(step, mb)[0].to(dev))
+        with torch.autocast("cuda", dtype=amp or torch.float16, enabled=amp is not None, cache_enabled=False):
+            for l in layers:
+                h = checkpoint(l, h, cos, sin, use_reentrant=False)
+        return h.float()
+
+    g = torch.empty(1, a.seq, H, device=dev)
+    for step in range(a.steps):
+        t0 = time.time()
+        outs = [fwd(step, 0)] + [None] * (a.accum - 1)
+        dist.send(outs[0].detach().contiguous(), 0)
+        for mb in range(1, a.accum):  # micro-batch mb's activations out, mb-1's gradient back, in one exchange
+            outs[mb] = fwd(step, mb)
+            for w in dist.batch_isend_irecv([dist.P2POp(dist.isend, outs[mb].detach().contiguous(), 0),
+                                             dist.P2POp(dist.irecv, g, 0)]):
+                w.wait()
+            outs[mb - 1].backward(g)
+            outs[mb - 1] = None
+        dist.recv(g, 0)
+        outs[-1].backward(g)
+        outs[-1] = None
+        torch.cuda.synchronize()
+        ts = time.time(); opt.step(); opt.zero_grad(set_to_none=True); torch.cuda.synchronize()
+        log(f"step {step}: {time.time() - t0:.2f} s, AdamW {time.time() - ts:.3f} s, "
+            f"peak {gib(torch.cuda.max_memory_reserved())} of {gib(torch.cuda.get_device_properties(0).total_memory)}")
+    dist.barrier(); dist.destroy_process_group()
+    sys.exit(0)
+
 if side == "amd":  # the embedding table, its lookup, its backward and its AdamW step
     emb = nn.Embedding(V, H).to(dev)
     emb.weight.data.copy_(st_load(WFILE, ["model.embed_tokens.weight"])["model.embed_tokens.weight"].float())
@@ -232,9 +305,9 @@ if side == "amd":  # the embedding table, its lookup, its backward and its AdamW
     dist.barrier(); dist.destroy_process_group()
     sys.exit(0)
 
-sd = st_load(WFILE, trunk_keys() + (["lm_head.weight"] if not cfg.get("tie_word_embeddings", True) else []))
+sd = st_load(WFILE, trunk_keys(K) + (["lm_head.weight"] if not cfg.get("tie_word_embeddings", True) else []))
 try:
-    tr = Trunk().to(dev); tr.load(sd)
+    tr = Trunk(K).to(dev); tr.load(sd)
     emb = None
     if not pair:
         emb = nn.Embedding(V, H, sparse=a.mode == "ram")
@@ -245,8 +318,9 @@ try:
             from torch.distributed.fsdp import fully_shard, CPUOffloadPolicy
             fully_shard(emb, offload_policy=CPUOffloadPolicy(pin_memory=True))
     del sd
-    n_all = nparams(tr) + V * H
-    log(f"model: {n_all / 1e6:.1f} M parameters, {gib(16 * n_all)} of training state; on this card after loading "
+    n_all = nparams(tr) + V * H + K * nparams(Layer())
+    log(f"model: {n_all / 1e6:.1f} M parameters, {gib(16 * n_all)} of training state"
+        + (f"; layers {K}-{L - 1} here, 0-{K - 1} on the AMD card" if K else "") + "; on this card after loading "
         f"{gib(torch.cuda.memory_allocated())} of {gib(torch.cuda.get_device_properties(0).total_memory)}")
     gpu_params = list(tr.parameters()) + (list(emb.parameters()) if a.mode in ("alone", "adafactor") else [])
     if a.mode == "adafactor":
@@ -256,11 +330,14 @@ try:
         if a.mode in ("ram", "ram-plain", "fsdp-offload"):
             opts.append(torch.optim.AdamW(emb.parameters(), lr=a.lr, weight_decay=0.0,
                                           **({"fused": True} if a.mode == "ram" else {})))
-    hs = [torch.empty(1, a.seq, H, device=dev) for _ in range(a.accum)] if pair else []
+    hs = [torch.empty(1, a.seq, H, device=dev) for _ in range(2 if K else a.accum)] if pair else []
     rates = []
     for step in range(a.steps):
         torch.cuda.synchronize(); t0 = time.time(); ltot = 0.0; tw = 0.0
-        if pair:  # the step's activations from the AMD card, all at once
+        if pair and K:  # the pipeline: micro-batch 0's activations first
+            dist.recv(hs[0], 1)
+            torch.cuda.synchronize(); tw = time.time() - t0
+        elif pair:  # the step's activations from the AMD card, all at once
             for hb in hs:
                 recv(hb, 1)
             torch.cuda.synchronize(); tw = time.time() - t0
@@ -268,7 +345,7 @@ try:
             x, y = batch(step, mb)
             y = y.to(dev, non_blocking=True)
             if pair:
-                xin = hs[mb].detach().requires_grad_(True)
+                xin = hs[mb % 2 if K else mb].detach().requires_grad_(True)
             elif a.mode in ("ram", "ram-plain"):
                 xin = emb(x).to(dev, non_blocking=True)
             else:
@@ -277,7 +354,13 @@ try:
                 loss = tr(xin, y)
             (loss / TOKSTEP).backward()
             ltot += loss.item()
-            if pair:
+            if pair and K and mb < a.accum - 1:  # this gradient back, the next activations in, one exchange
+                w0 = time.time()
+                for w in dist.batch_isend_irecv([dist.P2POp(dist.isend, xin.grad.contiguous(), 1),
+                                                 dist.P2POp(dist.irecv, hs[(mb + 1) % 2], 1)]):
+                    w.wait()
+                torch.cuda.synchronize(); tw += time.time() - w0
+            elif pair:
                 send(xin.grad, 1)
         ts = time.time()
         if a.mode == "ram":  # the summed sparse gradient made dense once, for the same AdamW over the whole table

@@ -415,7 +415,8 @@ Expected: a line per step with the loss and the tokens per second, then `RESULT 
 nvidia rank 0, amd rank 0`. For comparison on the NVIDIA card alone: `~/venv-cuda/bin/python examples/train_big.py
 --mode ram --model $M` keeps the table in system RAM, `--mode alone` shows the out-of-memory. It trains on random
 token ids, which measure the speed just as well; `--text <file>` trains on your text (it needs the `tokenizers` package
-on both sides).
+on both sides). With a fast AMD card, `--amd-layers N` also puts the first N layers on it, so both cards compute; on an
+RX 6800 XT `--amd-layers 6` was the fastest ([its page](amd/rx-6000.md#what-it-gave)).
 
 On an RX 470 beside an RTX 3080 the RTX 3080 alone ran out of memory, and PyTorch's ready-made CPU offload (FSDP2)
 too. With the table on the RX 470 the model trained at 5,060 tokens per second, the RTX 3080's full speed; with the
