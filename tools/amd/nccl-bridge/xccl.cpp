@@ -21,6 +21,8 @@
 // XCCL_CHANNELS (default: the smaller card's compute units / 4, 4-32), XCCL_SLOT_KB (1024),
 // XCCL_TIMEOUT seconds (300), XCCL_DEBUG=1 (one line per call), XCCL_VERSION (the NCCL version to report),
 // XCCL_MIN_CHUNK_KB (64 above 8 channels, else 4: a call goes over as many channels as give each at least this much).
+// XCCL_N2A=host|vram (read on the NVIDIA rank): where the NVIDIA -> AMD lane lives, system RAM (default) or the NVIDIA
+// card's VRAM, which the NVIDIA card writes locally and the AMD card reads across PCIe through VRAMShare.
 // Test mode: XCCL_ROLE=peer on the second rank of a CUDA build makes a second NVIDIA card play the AMD rank's part
 // (rank 0's VRAM lane mapped through VRAMShare, or host lanes), so the protocol runs on two NVIDIA cards. Build flags for comparisons: -DXCCL_NOVEC (copy loops
 // element by element), -DXCCL_TEST_OLD_ORDERING (the stream ordering that broke graph capture).
@@ -114,10 +116,13 @@ struct Lane {          // one direction; the same layout on both ranks
   uint64_t dataBytes;  // NC * NS * SLOT
 };
 static constexpr int kNS = 2;
-__host__ __device__ inline uint64_t* lane_ready(char* base, uint64_t dataBytes, int c) { return (uint64_t*)(base + dataBytes + (uint64_t)c * 128); }
-__host__ __device__ inline uint64_t* lane_ack(char* base, uint64_t dataBytes, int c) { return (uint64_t*)(base + dataBytes + (uint64_t)c * 128 + 64); }
+// Each flag in its own 256 bytes: the sender writes `ready`, the receiver writes `ack`, never in one cache line.
+// After the flags, a second area of the same size: with vram2 on an AMD peer the NVIDIA -> AMD lane's acknowledgements
+// live there, in the NVIDIA card's lane (ncclComm::ackAt).
+__host__ __device__ inline uint64_t* lane_ready(char* base, uint64_t dataBytes, int c) { return (uint64_t*)(base + dataBytes + (uint64_t)c * 512); }
+__host__ __device__ inline uint64_t* lane_ack(char* base, uint64_t dataBytes, int c) { return (uint64_t*)(base + dataBytes + (uint64_t)c * 512 + 256); }
 static uint64_t lane_bytes(int nc, uint64_t slot) {  // rounded to 2 MiB: ROCr reserves VA in whole pages
-  uint64_t b = (uint64_t)nc * kNS * slot + (uint64_t)nc * 128 + 4096;
+  uint64_t b = (uint64_t)nc * kNS * slot + 2 * (uint64_t)nc * 512 + 4096;
   return (b + (2ull << 20) - 1) & ~((2ull << 20) - 1);
 }
 
@@ -314,11 +319,14 @@ struct Params {
                        // then per channel the chunks its sending block has read in an in-place call (waitSend)
   int split;           // 1: 2*nc blocks, the first nc send and the others receive, so both directions of the link run
                        // at once; 0: nc blocks, each alternating its send and its receive (XCCL_SPLIT=0)
+  uint64_t* sAckAt;    // non-null: the acknowledgements of our sends are here (64 words a channel), not in the lane
+  uint64_t* rAckAt;    // non-null: we acknowledge our receives here, not in the lane
   int waitSend;        // with split, an in-place call (the output is the input: DDP's all-reduce): the receiving block
                        // writes a chunk only after the sending block has read it. Without this the receiving block can
                        // run ahead and overwrite data not yet sent (the two cards' results then differ).
   uint64_t timeout;    // in now_ticks() units
   int* errFlag;        // host-mapped: 1 = timeout
+  uint64_t* diag;      // host-mapped, 4 words a block: where a stopped block waited (report_stop prints it)
   volatile int* abortFlag;
 };
 
@@ -367,9 +375,9 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
   const uint64_t sendBase = p.counters[c], recvBase = p.counters[nc + c];
   uint64_t* sentProg = p.counters + 2 * nc + 1 + c;
   uint64_t* sReady = lane_ready(p.sendBase, p.dataBytes, c);
-  uint64_t* sAck = lane_ack(p.sendBase, p.dataBytes, c);
+  uint64_t* sAck = p.sAckAt ? p.sAckAt + 64 * c : lane_ack(p.sendBase, p.dataBytes, c);
   uint64_t* rReady = lane_ready(p.recvBase, p.dataBytes, c);
-  uint64_t* rAck = lane_ack(p.recvBase, p.dataBytes, c);
+  uint64_t* rAck = p.rAckAt ? p.rAckAt + 64 * c : lane_ack(p.recvBase, p.dataBytes, c);
   const A s = (A)sc;
   const uint64_t iters = myOut > myIn ? myOut : myIn;
   for (uint64_t j = 0; j < iters; j++) {
@@ -381,6 +389,9 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
         while (ld_acq(sAck) < step + 1 - kNS) {
           if (*p.abortFlag || now_ticks() - t0 > p.timeout) {
             if (ld_acq(sAck) >= step + 1 - kNS) break;  // it arrived meanwhile (a peer that finished and left)
+            uint64_t* d = p.diag + 4 * (blockIdx.x < 120 ? blockIdx.x : 119);  // 4 KiB: 120 blocks
+            d[0] = 1; d[1] = c; d[2] = step + 1 - kNS; d[3] = ld_acq(sAck);
+            __threadfence_system();
             stop = 1; *p.errFlag = 1; p.counters[2 * nc] = 1; break;
           }
         }
@@ -410,6 +421,9 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
         while (ld_acq(rReady) < step + 1) {
           if (*p.abortFlag || now_ticks() - t0 > p.timeout) {
             if (ld_acq(rReady) >= step + 1) break;  // it arrived meanwhile (a peer that finished and left)
+            uint64_t* d = p.diag + 4 * (blockIdx.x < 120 ? blockIdx.x : 119);  // 4 KiB: 120 blocks
+            d[0] = 2; d[1] = c; d[2] = step + 1; d[3] = ld_acq(rReady);
+            __threadfence_system();
             stop = 1; *p.errFlag = 1; p.counters[2 * nc] = 1; break;
           }
         }
@@ -419,6 +433,9 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
         while (p.waitSend && !stop && ld_acq(sentProg) < want) {
           if (((volatile uint64_t*)p.counters)[2 * nc] || *p.abortFlag || now_ticks() - t0 > p.timeout) {
             if (ld_acq(sentProg) >= want) break;
+            uint64_t* d = p.diag + 4 * (blockIdx.x < 120 ? blockIdx.x : 119);  // 4 KiB: 120 blocks
+            d[0] = 3; d[1] = c; d[2] = want; d[3] = ld_acq(sentProg);
+            __threadfence_system();
             stop = 1; *p.errFlag = 1; p.counters[2 * nc] = 1; break;
           }
         }
@@ -441,6 +458,21 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
     if (recvs && p.waitSend) p.counters[c] = sendBase + nOutC;  // block c has read all of them (the last wait above)
   }
 }
+
+#if XCCL_HIP
+// vram2's start-up check on the AMD side: does a running kernel of this card see another device's write into this
+// memory? It reads *p first (so a caching card holds the old value), says it runs (state[1]), then polls until it reads
+// `magic` or `ticks` pass: state[0] = 1 seen, 0 not. state is host-coherent memory.
+__global__ void probe_kernel(uint64_t* p, uint64_t magic, uint64_t ticks, volatile int* state) {
+  uint64_t v = ld_acq(p);
+  state[1] = 1;
+  __threadfence_system();
+  const uint64_t t0 = now_ticks();
+  while (v != magic && now_ticks() - t0 < ticks) v = ld_acq(p);
+  state[0] = v == magic ? 1 : 0;
+  __threadfence_system();
+}
+#endif
 
 // ---------------------------------------------------------------- bootstrap
 struct IdBody {
@@ -557,6 +589,14 @@ struct ncclComm {
   uint64_t slot = 1 << 20;
   uint64_t minChunk = 4096;  // bytes; a call is spread over as many channels as give each at least this much
   std::string transport;
+  std::string n2aKind = "host";  // where the NVIDIA -> AMD lane lives: host, vram (the NVIDIA card's), vram2's
+  // vram2 with an AMD peer: the NVIDIA -> AMD lane's acknowledgements live in the NVIDIA card's lane (its second flag
+  // area), so every flag is polled by the card whose memory holds it and written across PCIe by the other. In the AMD
+  // card's own VRAM the NVIDIA card never saw the AMD card's acknowledgement change while a kernel ran (2026-12-09,
+  // RTX 3080 + RX 470: the AMD side had acknowledged 2 chunks, the 3080 read 0, then stalled), though the AMD card saw
+  // the 3080's writes there. sAckAt on the NVIDIA rank (its own VRAM), rAckAt on the AMD rank (the imported lane).
+  uint64_t* sAckAt = nullptr;
+  uint64_t* rAckAt = nullptr;
   Lane send{}, recv{};
   uint64_t* counters = nullptr;  // device
   int* errHost = nullptr;        // host-mapped
@@ -575,6 +615,7 @@ struct ncclComm {
   std::vector<vramshare::Import> vsImports;  // XCCL_ROLE=peer: rank 0's VRAM lane mapped through VRAMShare
 #else
   std::vector<kfdd::Mapping> kfdMaps;  // the lanes mapped through KFD, released on destroy
+  std::vector<void*> ownLanes;         // vram2: our own VRAM exported as the NVIDIA -> AMD lane (hipFree on destroy)
 #endif
   ncclResult_t asyncErr = ncclSuccess;
   // calls run in the order they were issued, whatever stream each is on (as NCCL does): a call on another stream
@@ -602,6 +643,18 @@ static void report_stop(ncclComm* c) {
   if (!c->errHost || !__atomic_load_n(c->errHost, __ATOMIC_ACQUIRE) || c->stopLogged.exchange(true)) return;
   logf(c->peerGone ? "a transfer was stopped: the peer is gone"
                    : "a transfer timed out waiting for the peer (XCCL_TIMEOUT): the communicator fails from its next call");
+  // where each stopped block waited (the kernel writes it before the flag)
+  const volatile uint64_t* d = (const volatile uint64_t*)((char*)c->errHost + 64);
+  static const char* what[] = {"", "sending: the peer's acknowledgement", "receiving: the peer's data",
+                               "receiving in place: this card's sending block"};
+  int shown = 0, more = 0;
+  for (int b = 0; b < 2 * c->nc && b < 120; b++) {
+    if (d[4 * b] < 1 || d[4 * b] > 3) continue;
+    if (shown++ >= 4) { more++; continue; }
+    logf("  block %d, channel %llu, %s: waited for %llu, read %llu", b, (unsigned long long)d[4 * b + 1],
+         what[d[4 * b]], (unsigned long long)d[4 * b + 2], (unsigned long long)d[4 * b + 3]);
+  }
+  if (more) logf("  and %d more blocks", more);
 }
 
 struct PremulOp {
@@ -963,10 +1016,18 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
       logf("auto: %s: the VRAMShare lane first", why.c_str());
     }
   }
+  // XCCL_N2A=vram: the NVIDIA -> AMD lane in our own VRAM too (VRAMShare's export). We write it locally and the AMD card
+  // reads it across PCIe, so neither direction touches system RAM. An AMD card that can't see another card's writes
+  // into its own VRAM while a kernel runs (RX 400/500) can still read ours. Explicit: no fallback when it fails.
+  const char* n2aEnv = getenv("XCCL_N2A") ? getenv("XCCL_N2A") : "host";
+  if (strcmp(n2aEnv, "host") != 0 && strcmp(n2aEnv, "vram") != 0)
+    return fail(ncclInvalidArgument, "XCCL_N2A=%s (host or vram)", n2aEnv);
+  const bool n2aVram = strcmp(n2aEnv, "vram") == 0;
   char *n2a = nullptr, *a2n = nullptr;
   for (int attempt = 0;; attempt++) {
   int fdN2A = -1, fdA2N = -1;
   const bool vram2 = want == "vram2", vram = want == "vram" || vram2;
+  if (vram2 && n2aVram) return fail(ncclInvalidArgument, "XCCL_N2A=vram with XCCL_TRANSPORT=vram2 (that lane is the peer's VRAM)");
   n2a = nullptr;
   auto closeFds = [&] {
     if (fdN2A >= 0) close(fdN2A);
@@ -974,8 +1035,11 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
     fdN2A = fdA2N = -1;
   };
   if (!vram2) {
-    n2a = host_lane(c, laneBytes, &fdN2A, err);
-    if (!n2a) return fail(ncclSystemError, "N->A lane: %s", err.c_str());
+    n2a = n2aVram ? vram_lane(c, laneBytes, &fdN2A, err) : host_lane(c, laneBytes, &fdN2A, err);
+    if (!n2a) {
+      closeFds();
+      return fail(ncclSystemError, "N->A lane (%s): %s", n2aEnv, err.c_str());
+    }
   }
   a2n = vram ? vram_lane(c, laneBytes, &fdA2N, err) : host_lane(c, laneBytes, &fdA2N, err);
   if (!a2n && vram && fallback) {
@@ -988,7 +1052,7 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
     closeFds();
     return fail(ncclSystemError, "A->N lane (%s): %s", want.c_str(), err.c_str());
   }
-  if (!vram2) msg_send(c->sock, fdN2A, "LANE n2a host %llu", (unsigned long long)laneBytes);
+  if (!vram2) msg_send(c->sock, fdN2A, "LANE n2a %s %llu", n2aVram ? "vram" : "host", (unsigned long long)laneBytes);
   msg_send(c->sock, fdA2N, "LANE a2n %s %llu", vram ? "vram" : "host", (unsigned long long)laneBytes);
   closeFds();
   if (vram2) {  // the peer's VRAM lane comes back
@@ -1010,8 +1074,17 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   }
   std::string r;
   if (!msg_recv(c->sock, r)) return fail(ncclSystemError, "bootstrap: peer gone while mapping the lanes");
+  unsigned long long poff = 0, pmagic = 0;
+  if (vram2 && sscanf(r.c_str(), "PROBE %llu %llx", &poff, &pmagic) == 2) {
+    // the peer checks that its kernels see our writes into its VRAM: we write the value it names where it says
+    if (poff + 8 > laneBytes || cudaMemcpy(n2a + poff, &pmagic, 8, cudaMemcpyHostToDevice) != cudaSuccess ||
+        cudaDeviceSynchronize() != cudaSuccess)
+      return fail(ncclSystemError, "vram2: writing the peer's check value failed");
+    msg_send(c->sock, -1, "PROBED");
+    if (!msg_recv(c->sock, r)) return fail(ncclSystemError, "bootstrap: peer gone while checking the lanes");
+  }
   if (r.rfind("MAPPED ok", 0) == 0) break;
-  if (fallback && want != "host" && attempt == 0) {
+  if (fallback && want != "host" && attempt == 0 && !n2aVram) {
     logf("the peer could not map the VRAMShare lane (%s): host-memory lanes instead", r.c_str());
     msg_send(c->sock, -1, "RETRY host");
     want = "host";
@@ -1021,6 +1094,8 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   return fail(ncclSystemError, "the AMD rank could not map the lanes: %s", r.c_str());
   }
   c->transport = want;
+  c->n2aKind = want == "vram2" ? "vram2" : n2aVram ? "vram" : "host";
+  if (want == "vram2" && strcmp(pv, "amd") == 0) c->sAckAt = (uint64_t*)(a2n + dataBytes + (uint64_t)c->nc * 512);
   c->send = {n2a, dataBytes};
   c->recv = {a2n, dataBytes};
 #endif
@@ -1051,6 +1126,7 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
       if (!p && ferr.empty()) ferr = "the " + o.which + " lane (" + o.kind + "): " + err;
       if (p) lanes[o.which == "n2a" ? 0 : 1] = p;
       if (o.which == "a2n") a2nKind = o.kind;
+      if (o.which == "n2a") c->n2aKind = o.kind;
     }
     if (ferr.empty()) break;
     msg_send(c->sock, -1, "MAPPED fail %s", ferr.c_str());
@@ -1059,6 +1135,7 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
     logf("could not map %s: the lane owner offers host-memory lanes instead", ferr.c_str());
   }
   if (!vram2) c->transport = a2nKind;
+  if (vram2) c->n2aKind = "vram2";
   if (vram2) {  // our own VRAM as the lane we receive on, for the lane owner to map
 #if XCCL_CUDA
     int fd = -1;
@@ -1070,23 +1147,92 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
     msg_send(c->sock, fd, "LANE n2a vram %llu", (unsigned long long)laneBytes);
     close(fd);
 #else
-    // a gfx9+ card could export its VRAM here (a dma-buf of a hipMalloc); gfx803 can't see remote writes into it
-    msg_send(c->sock, -1, "MAPPED fail vram2 needs an NVIDIA peer (test mode)");
-    return fail(ncclInvalidUsage, "XCCL_TRANSPORT=vram2 is not supported on the AMD rank yet");
+    // Our own VRAM as the NVIDIA -> AMD lane: the NVIDIA card writes into it across PCIe (VRAMShare's import of our
+    // dma-buf; amdgpu_nv_peer makes amdgpu hand over VRAM instead of moving the buffer to system RAM), and our kernels
+    // read it locally. That needs a running kernel to see another card's writes into this card's VRAM, which a
+    // caching card doesn't: an RX 400/500 (gfx8) has no cache type per page, and stock ROCm keeps even fine-grained
+    // VRAM cached there (the patch set's gfx8-coherent-vram-aperture fixes that; HSA_DISABLE_CACHE=1 does too, for
+    // every allocation). So after the lane is mapped, a check: our kernel watches the lane's first word while the NVIDIA
+    // card writes it, and the lane is used only if the kernel sees the write.
+    auto refuse = [&](const std::string& why) {
+      msg_send(c->sock, -1, "MAPPED fail %s", why.c_str());
+      return fail(ncclInvalidUsage, "XCCL_TRANSPORT=vram2: %s", why.c_str());
+    };
+    if (access("/sys/module/amdgpu_nv_peer", F_OK) != 0)
+      return refuse("amdgpu_nv_peer is not loaded (amdgpu would hand the NVIDIA card system RAM instead of VRAM)");
+    void* own = nullptr;
+    // uncached: on gfx8 with the patched ROCm this lands in the uncached aperture (fine-grained does not: ROCm's
+    // fine-grained VRAM never reaches the thunk as fine-grained there); on gfx9+ it sets the page's cache type
+    if (hipExtMallocWithFlags(&own, laneBytes, hipDeviceMallocUncached) != hipSuccess)
+      return refuse("hipExtMallocWithFlags of the lane failed");
+    c->ownLanes.push_back(own);
+    if (hipMemset(own, 0, laneBytes) != hipSuccess || hipDeviceSynchronize() != hipSuccess)
+      return refuse("clearing the lane failed");
+    int fd = -1;
+    uint64_t off = 0;
+    if (hsa_amd_portable_export_dmabuf(own, laneBytes, &fd, &off) != HSA_STATUS_SUCCESS || off != 0) {
+      if (fd >= 0) close(fd);
+      return refuse("exporting the lane as a dma-buf failed");
+    }
+    lanes[0] = (char*)own;
+    msg_send(c->sock, fd, "LANE n2a vram %llu", (unsigned long long)laneBytes);
+    close(fd);
+    // the check (probe_kernel)
+    int* st = nullptr;
+    if (hipHostMalloc((void**)&st, 64, hipHostMallocCoherent | hipHostMallocMapped) != hipSuccess)
+      return refuse("host memory for the lane check");
+    st[0] = -1;
+    st[1] = 0;
+    hipStream_t ps = nullptr;
+    int khz = 0;
+    (void)hipDeviceGetAttribute(&khz, hipDeviceAttributeWallClockRate, c->dev);
+    if (khz <= 0) khz = 25000;
+    const uint64_t magic = 0x5843434c50524f42ull ^ c->nonce;  // "XCCLPROB" and this communicator's id
+    bool ran = hipStreamCreateWithFlags(&ps, hipStreamNonBlocking) == hipSuccess;
+    if (ran) {
+      probe_kernel<<<1, 1, 0, ps>>>((uint64_t*)own, magic, 2000ull * khz, st);  // two seconds
+      ran = hipGetLastError() == hipSuccess;
+    }
+    for (int i = 0; ran && i < 5000 && __atomic_load_n(&st[1], __ATOMIC_ACQUIRE) == 0; i++) usleep(1000);
+    ran = ran && __atomic_load_n(&st[1], __ATOMIC_ACQUIRE) == 1;
+    std::string ans;
+    if (ran) {
+      msg_send(c->sock, -1, "PROBE 0 %llx", (unsigned long long)magic);
+      if (!msg_recv(c->sock, ans) || ans != "PROBED") ran = false;
+    }
+    if (ps) {
+      (void)hipStreamSynchronize(ps);
+      (void)hipStreamDestroy(ps);
+    }
+    const int seen = __atomic_load_n(&st[0], __ATOMIC_ACQUIRE);
+    (void)hipHostFree(st);
+    if (!ran) return refuse("the lane check did not run");
+    if (seen != 1) {
+      hipDeviceProp_t prop{};
+      (void)hipGetDeviceProperties(&prop, c->dev);
+      return refuse(std::string("a running kernel on this ") + prop.gcnArchName + " card never saw the NVIDIA card's write "
+                    "into its VRAM (an RX 400/500 needs ROCm with the gfx8-coherent-vram-aperture patch, or "
+                    "HSA_DISABLE_CACHE=1)");
+    }
+    if (hipMemset(own, 0, 64) != hipSuccess || hipDeviceSynchronize() != hipSuccess) return refuse("clearing the lane failed");
+    if (dbg()) logf("vram2: our kernels see the NVIDIA card's writes into our VRAM: the lane is ours");
 #endif
   }
   msg_send(c->sock, -1, "MAPPED ok");
   c->recv = {lanes[0], dataBytes};  // N2A: we receive
   c->send = {lanes[1], dataBytes};  // A2N: we send
+#if XCCL_HIP
+  if (vram2) c->rAckAt = (uint64_t*)(lanes[1] + dataBytes + (uint64_t)c->nc * 512);  // the NVIDIA card's lane: sAckAt
+#endif
   }
 #if XCCL_CUDA
-  GCHECK(cudaHostAlloc((void**)&c->errHost, 64, cudaHostAllocMapped));
+  GCHECK(cudaHostAlloc((void**)&c->errHost, 4096, cudaHostAllocMapped));  // flags, then report_stop's diagnosis
   GCHECK(cudaHostGetDevicePointer((void**)&c->errDev, c->errHost, 0));
   c->abortHost = c->errHost + 1;
   c->abortDev = c->errDev + 1;
   c->timeout = tmoS ? tmoS * 1000000000ull : UINT64_MAX;
 #else
-  GCHECK(hipHostMalloc((void**)&c->errHost, 64, hipHostMallocCoherent | hipHostMallocMapped));
+  GCHECK(hipHostMalloc((void**)&c->errHost, 4096, hipHostMallocCoherent | hipHostMallocMapped));  // flags, diagnosis
   c->errDev = c->errHost;
   c->abortHost = c->errHost + 1;
   c->abortDev = c->errDev + 1;
@@ -1100,6 +1246,7 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
 #endif
   *c->errHost = 0;
   *c->abortHost = 0;
+  memset((char*)c->errHost + 64, 0, 4096 - 64);
   GCHECK(GPU(Malloc)((void**)&c->counters, (3 * c->nc + 1) * sizeof(uint64_t)));  // + the stopped mark + waitSend's
   GCHECK(GPU(Memset)(c->counters, 0, (3 * c->nc + 1) * sizeof(uint64_t)));
   GCHECK(GPU(DeviceSynchronize)());
@@ -1108,10 +1255,12 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   if (!msg_recv(c->sock, ready) || ready != "READY") return fail(ncclSystemError, "bootstrap: peer not ready");
   // later messages (ncclCommSplit's) wait as long as the peer takes, as NCCL's do: a peer that exits ends the wait,
   // and so does our own abort (the wake eventfd)
-  logf("communicator rank %d of 2 with a %s card: %d channels x %d slots x %llu KiB, transport %s (AMD->NVIDIA %s)",
+  logf("communicator rank %d of 2 with a %s card: %d channels x %d slots x %llu KiB, transport %s (AMD->NVIDIA %s; "
+       "NVIDIA->AMD %s)",
        rank, pv, c->nc, kNS, (unsigned long long)(c->slot >> 10), c->transport.c_str(),
-       c->transport == "vram2" ? "and NVIDIA->AMD each into the receiving card's VRAM"
-       : c->transport == "vram" ? "into the NVIDIA card's VRAM" : "through host memory");
+       c->transport == "vram2" || c->transport == "vram" ? "into the NVIDIA card's VRAM" : "through host memory",
+       c->n2aKind == "vram2" ? "into the receiving card's VRAM"
+       : c->n2aKind == "vram" ? "out of the NVIDIA card's VRAM, read by the AMD card" : "through host memory");
   // POLLRDHUP only: data on the socket (ncclCommSplit's messages) must not wake it or be read by it
   c->wakeFd = eventfd(0, EFD_CLOEXEC);
   if (c->wakeFd >= 0 && !getenv("XCCL_NO_WATCHER")) {
@@ -1317,6 +1466,8 @@ static ncclResult_t launch(ncclComm* c, const Xfer& x, gpuStream_t st) {
   p.lcBytes = x.lcSrc == x.lcDst ? 0 : x.lcBytes;
   p.sendBase = c->send.base;
   p.recvBase = c->recv.base;
+  p.sAckAt = c->sAckAt;
+  p.rAckAt = c->rAckAt;
   p.dataBytes = c->send.dataBytes;
   p.slotBytes = c->slot;
   p.nc = c->nc;
@@ -1336,6 +1487,7 @@ static ncclResult_t launch(ncclComm* c, const Xfer& x, gpuStream_t st) {
   }
   p.timeout = c->timeout;
   p.errFlag = c->errDev;
+  p.diag = (uint64_t*)((char*)c->errDev + 64);
   p.abortFlag = c->abortDev;
   p.scale = 1;
   int op = x.op;
@@ -1636,6 +1788,7 @@ static void release_resources(ncclComm* c) {
 #else
   if (c->errHost) (void)hipHostFree(c->errHost);
   for (auto& m : c->kfdMaps) kfdd::release(m);  // after the device sync above: no kernel uses the lanes any more
+  for (void* p : c->ownLanes) (void)hipFree(p);
 #endif
   for (auto& m : c->maps) munmap(m.first, m.second);
 }

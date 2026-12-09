@@ -3,11 +3,14 @@
 - **What you find here:** every number behind [docs/amd.md](../amd.md), with the machine, the slots and the date.
 - **In short:** an RTX 3080 and a Radeon RX 470 read and write each other's video memory directly, every word checked.
   As storage, the RX 470's memory served the RTX 3080's random reads as fast as system RAM and 12 to 56 times faster
-  than an NVMe SSD for rows of 64 to 256 bytes. The AMD card has to sit on CPU lanes, in a slot that is not split.
+  than an NVMe SSD for rows of 64 to 256 bytes. The AMD card has to sit on CPU lanes; on a split slot it needs the
+  BIOS's Re-Size BAR on.
   Running one model across both: [the second report](#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp);
   faster prompts with a llama.cpp patch: [the third](#radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts).
   PyTorch and vLLM across both cards, including a model too big for the RTX 3080:
-  [the fourth](#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards).
+  [the fourth](#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards). Both cards on the CPU's lanes through
+  a splitter, every route measured, RAM against VRAMShare:
+  [the fifth](#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes).
 - **Who it is for:** you own an NVIDIA card and an AMD card and want to know what to expect, or you want the number
   behind a claim.
 
@@ -16,7 +19,8 @@
 
 **In short:** both cards reach each other's video memory, with nothing copied through system RAM. The RTX 3080 reads
 the RX 470's memory as fast as system RAM once the RX 470 sits on CPU lanes. Behind the chipset it reads it five times
-more slowly. On a split CPU slot the RX 470 did not start at all.
+more slowly. On a split CPU slot the RX 470 did not start at all (it did later, with the BIOS's Re-Size BAR on:
+[the fifth report](#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 
 | | |
 |---|---|
@@ -364,5 +368,122 @@ itself (`XCCL_TRANSPORT=auto`); with it, Qwen3-0.6B tensor parallel with graphs 
   the sending block had sent it. The test suite's in-place checks never hit that timing; DDP did at once. Fixed before
   release: in place, a receiving block waits for its sending block (above: within 7.5e-9 again).
 
-**Not tested:** another AMD card (RX 6000 and later would use AMD's own ROCm PyTorch); the RTX 3080 on CPU lanes, where
-VRAMShare's lane may pay off; three or more cards; vLLM's server; Strata; models larger than 12 GB on this pair.
+**Not tested:** another AMD card (RX 6000 and later would use AMD's own ROCm PyTorch); three or more cards; vLLM's
+server; Strata; models larger than 12 GB on this pair. (The RTX 3080 on CPU lanes was tested since:
+[the fifth report](#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes).)
+
+<a id="radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes"></a>
+## Radeon RX 470 + RTX 3080 12 GB: both cards on the CPU's lanes, through a splitter (works)
+
+**In short:** with both cards in the CPU's x16 slot through a four-way splitter (PCIe 3.0 x4 each), every route
+between them ran, and both directions now go card to card: the RTX 3080 writes into the RX 470's video memory and the
+RX 470 into the RTX 3080's, with nothing through system RAM. VRAMShare was faster than system RAM wherever the link
+carried both directions at once or a hop through RAM was saved: the NCCL bridge's all-reduce 31-34 % faster from
+64 KiB to 4 MiB, copies between the cards about twice as fast as through RAM one hop after the other. Programs that
+don't wait on the link ran at the same speed either way: vLLM's generation and DDP training. As storage, the RX 470's
+memory served the RTX 3080 as fast as system RAM. The RX 470 started on the split slot only with the BIOS's Re-Size
+BAR on.
+
+| | |
+|---|---|
+| Cards | NVIDIA GeForce RTX 3080 12 GB and Sapphire Radeon RX 470 4 GB, both through a passive x16-to-4x4 splitter in the CPU slot PCI_E1: the RTX 3080 behind root port 00:03.3, the RX 470 behind 00:03.4, PCIe 3.0 x4 each; the chipset slot empty |
+| Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB RAM. BIOS: PCI_E1 Lanes x4+x4+x4+x4, PCI_E1 Gen Switch Gen3, Re-Size BAR Support Enabled, Above 4G Enabled, ASPM Control for CPU PCIe Disabled |
+| Software | as in the fourth report, plus: the NCCL bridge of `tools/amd/nccl-bridge` with its new NVIDIA to AMD lanes; on the AMD side ROCm's runtime with the patch set's `gfx8-coherent-vram-aperture` (built from the `gfx803` set, mounted over the image's runtime for these runs) |
+| Who, when | our test rig, 2026-12-09 |
+
+**Starting the RX 470 on a split slot.** One cold boot each:
+
+| BIOS | Result |
+|---|---|
+| Gen3, Re-Size BAR off (2026-12-07) | linked at PCIe 3.0 x4; amdgpu found the 4 GB, then the card stopped answering about 50 ms after amdgpu enlarged its memory window |
+| Gen2, the RX 470 on either of two splitter ports (today, twice) | no link at all; the RTX 3080 linked on both ports |
+| **Gen3, Re-Size BAR on** (today) | **linked and started**: the BIOS gave the card its 4 GB window at power-on, so amdgpu did not move it; everything below ran on this boot, no PCIe errors logged |
+
+We don't know yet how often a cold boot links; the evidence for Re-Size BAR as the cure is one boot against one.
+
+**As storage** (`xv_lookup`: the RTX 3080's kernel gathers random rows from a 1 GiB table, two runs within 1 %):
+
+| Row size | RX 470's VRAM | system RAM |
+|---|---|---|
+| 64 B | 45.2 M rows/s (2.89 GB/s) | 45.7 M (2.93 GB/s) |
+| 256 B - 4 KiB | 3.31-3.33 GB/s | 3.36 GB/s |
+| one read alone | 2.40 us (2.70 with amdgpu's power saving) | 1.50 us |
+
+Both are limited by the RTX 3080's x4 link: 50 % more 64-byte rows than with the RTX 3080 behind the chipset (29.8 M).
+
+**Copies** (`xv_dmabuf`, 64 MiB, every word checked):
+
+| Copy | Card to card | Through system RAM, one hop after the other / overlapped at best |
+|---|---|---|
+| RTX 3080 into the RX 470's VRAM | **3.30 GB/s** | 1.54 / 2.90 GB/s |
+| RTX 3080 reading the RX 470's VRAM | **3.33 GB/s** | 1.48 / 2.64 GB/s |
+| 4-byte copy | 1.6 us | 4.3 us |
+
+The other direction, the RX 470 copying into and reading the RTX 3080's VRAM with Vulkan, froze the machine on this
+layout (below); the bridge's lanes, where the RX 470 writes into and reads the RTX 3080's VRAM through ROCm's kernel
+driver, ran for an hour on it without trouble.
+
+**The NCCL bridge** (both sides' results checked: the suite's 1,106 checks, 0 failed, on every route). The routes:
+system RAM both ways (`XCCL_TRANSPORT=host`); AMD to NVIDIA into the RTX 3080's VRAM and NVIDIA to AMD through RAM
+(`vram`, which `auto` takes on this layout); both ways card to card (`vram2`). GB/s per direction at 1 / 8 / 32 MiB
+(`dir_bench`):
+
+| | system RAM | `vram` | `vram2` |
+|---|---|---|---|
+| NVIDIA to AMD, one way | 2.57 / 2.93 / 2.90 | (through RAM) | **3.00 / 3.11 / 3.11** |
+| AMD to NVIDIA, one way | 2.43 / 2.70 / 2.94 | 2.55 / 2.87 / 2.91 | 2.55 / 2.87 / 2.92 |
+| both at once | 1.31 / 1.54 / 1.99 | 1.65 / 1.80 / **2.13** | **1.84 / 1.89** / 1.91 |
+| all-reduce | 1.40 / 1.50 / 1.85 | 1.41 / 1.52 / **2.00** | **1.75 / 1.83** / 1.86 |
+
+The suite's all-reduce (fp32, in place, as PyTorch calls it), time per call:
+
+| Size | system RAM | `vram` | `vram2` |
+|---|---|---|---|
+| 4 B | 27.3 us | 28.1 us | **26.4 us** |
+| 64 KiB | 71 us | 72 us | **53 us** |
+| 1 MiB | 760 us | 753 us | **567 us** |
+| 4 MiB | 2.90 ms | 2.92 ms | **2.22 ms** |
+| 16 MiB | 9.59 ms | 9.72 ms | **8.91 ms** |
+| 64 MiB | 34.8 ms | **32.4 ms** | 36.6 ms |
+| 256 MiB | 126 ms | **123 ms** | 143 ms |
+
+So `vram2` up to about 16 MiB, `vram` above it. `auto` keeps taking `vram`; `vram2` is chosen by hand for now.
+
+**Programs** (vLLM 0.35 greedy, tokens per second; DDP step time, two runs each):
+
+| | system RAM | `vram` | `vram2` | Tokens |
+|---|---|---|---|---|
+| Qwen3-0.6B tensor parallel, eager / graphs | 51.0 / 126.5 | 50.4 / 126.4 | 50.2 / **129.3** | the same on every route |
+| Qwen3-0.6B pipeline parallel 20/8 | 53.1 | 53.3 | **55.2** | the same |
+| Yi-1.5-6B pipeline parallel 28/4, eager / graphs | 37.4 / 40.4 | 37.5 / 40.3 | 37.5 / 40.3 | the same as on the RTX 3080 alone |
+| PyTorch DDP, 42 M parameters | 117.9 / 119.5 ms | 120.2 / 120.6 ms | 120.6 / 120.9 ms | parameters within 7.5e-9 every time |
+| `torch_check.py` | 471 / 471 | 471 / 471 | 471 / 471 | |
+
+**llama.cpp** (Qwen3.8-27B UD-Q3_K_XL, 12.2 GiB, as in the second report; tensor parallel `10/3`; llama.cpp `aace1f594`
+stock, llama.cpp-vramshare `c984f7b19`; tokens per second):
+
+| | Reading a 512-token prompt / generating 128 | Generating with a 32K context allocated: after 512 / 16K / 32K tokens |
+|---|---|---|
+| stock layer split `11/2` | 254 / 23.4 | |
+| tensor parallel, the sums through system RAM (stock) | 154 / 22.9 | 7.3 / 7.5 / out of memory (Vulkan) |
+| **tensor parallel, the sums in each other's VRAM (VRAMShare)** | 157 / 22.8 | **22.4 / 21.3 / 20.7** |
+
+The same as with the RTX 3080 behind the chipset (the second report: 21.5 against 7.3 after 32,512 tokens). The stock
+run ran out of video memory at 32K this time; on 2026-12-07 it fit.
+
+**On the way:**
+
+- **The RX 470 never saw the RTX 3080's writes into its own video memory** while a kernel ran. The RX 400/500 have no
+  cache type per page, and ROCm put every allocation of video memory in the process's cached address range, even one
+  asked for as uncached. A patch to ROCm's runtime (`gfx8-coherent-vram-aperture` in the patch set) puts uncached video
+  memory in the range the card does not cache. The bridge now checks at start: the AMD card's kernel watches the lane
+  while the NVIDIA card writes into it, and `vram2` is refused when the write is not seen (as on stock ROCm).
+- **With that fixed, `vram2` still stalled under steady traffic.** The bridge's new timeout report showed where: the
+  RX 470 had acknowledged two pieces in its own memory, and the RTX 3080 kept reading the old value there. Now every
+  "your data is here" and "this slot is free" flag lives in the memory of the card that waits for it, and the other
+  card writes it across PCIe; DDP and vLLM then ran on `vram2`.
+- **The machine froze** in a copy test after these runs: `xv_dmabuf` with the RX 470 copying into and reading the RTX
+  3080's VRAM through Vulkan (VRAMShare's `nvidia-drm`, `amdgpu_nv_peer`, the RX 470 at full clocks). Which step is
+  not known yet; the same direction measured behind the chipset on 2026-12-07 (the first report) did not freeze.
+- Reading the other card's memory across PCIe stays the slow direction: `XCCL_N2A=vram` (the RX 470 reading the NVIDIA
+  to AMD data out of the RTX 3080's VRAM) all-reduced at 1.6 GB/s at 64 MiB, below system RAM's 1.9.

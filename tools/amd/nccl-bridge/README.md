@@ -18,9 +18,12 @@ RCCL, and their calls meet in it.
 
 The data moves in two one-way lanes between the cards. AMD to NVIDIA: the NVIDIA card's video memory, shared with
 VRAMShare's `nvidia-drm` change, which the AMD card writes into; or system RAM when VRAMShare is not loaded. NVIDIA to
-AMD: system RAM. Both cards' kernels read and write the lanes directly; nothing is copied through the CPU. The AMD side
-maps the lanes with the kernel driver's own calls (`kfd_direct.h`), because ROCm's import functions refuse memory that
-another driver shared.
+AMD: system RAM by default; with `XCCL_TRANSPORT=vram2` the AMD card's own video memory, which the NVIDIA card writes
+into, so neither direction touches system RAM; with `XCCL_N2A=vram` the NVIDIA card's video memory, which the AMD card
+reads. Every flag that says "your data is here" or "this slot is free again" lives in the memory of the card that
+waits for it, and the other card writes it across PCIe. Both cards' kernels read and write the lanes directly; nothing
+is copied through the CPU. The AMD side maps the lanes with the kernel driver's own calls (`kfd_direct.h`), because
+ROCm's import functions refuse memory that another driver shared.
 
 ## Build
 
@@ -73,7 +76,8 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `XCCL_TRANSPORT` | `auto` | `auto`: the VRAMShare lane when VRAMShare's `nvidia-drm` is loaded and the layout suits it, otherwise system RAM (below); `vram`, `host`: exactly that, failing otherwise; `vram2`: both lanes in the receiving card's video memory (two NVIDIA cards in the test mode only) |
+| `XCCL_TRANSPORT` | `auto` | `auto`: the VRAMShare lane when VRAMShare's `nvidia-drm` is loaded and the layout suits it, otherwise system RAM (below); `vram`, `host`: exactly that, failing otherwise; `vram2`: both lanes in the receiving card's video memory, so both directions go card to card. With an AMD card it needs `amdgpu_nv_peer` loaded and, on an RX 400/500, ROCm with the patch set's `gfx8-coherent-vram-aperture`; a check at the start refuses it when the AMD card's kernels don't see the NVIDIA card's writes |
+| `XCCL_N2A` | `host` | read on the NVIDIA rank: `vram` puts the NVIDIA to AMD lane in the NVIDIA card's video memory, which the AMD card reads across PCIe (no patch needed, but reading across PCIe is the slow direction) |
 | `XCCL_CHANNELS` | from the cards | parallel channels (one GPU block each); default: the smaller card's compute units / 4 (4-32): RX 470 8, RTX 3090 20 |
 | `XCCL_SLOT_KB` | 1024 | slot size per channel (two slots a channel) |
 | `XCCL_MIN_CHUNK_KB` | 64 / 4 | a call goes over as many channels as give each at least this much (64 above 8 channels, else 4) |
@@ -95,7 +99,8 @@ order, built without FMA contraction.
 
 A process that exits on the other card (a crash, a kill) is noticed at once: the waiting call stops and the next one
 fails, so PyTorch ends the job instead of hanging. A call that waits longer than `XCCL_TIMEOUT` is reported on the
-screen when it happens ("a transfer timed out waiting for the peer").
+screen when it happens ("a transfer timed out waiting for the peer"), with what each stopped GPU block waited for and
+what it read ("block 0, channel 0, receiving: the peer's data: waited for 4, read 3").
 
 ## Tests
 
@@ -132,12 +137,27 @@ test machine, all-reduces into another buffer (vLLM's) ran 8-12 % faster at 4-16
 GB/s). All-reduces in place (PyTorch's) must send each part before overwriting it, so they split from two chunks per
 channel: 4-6 % faster at 16-64 MiB, and DDP training steps 5 % shorter (120 against 126 ms).
 
+**Both cards on CPU lanes** (the same pair through a splitter in the CPU's x16 slot, PCIe 3.0 x4 each). The suite's
+all-reduce, fp32 in place, time per call:
+
+| Size | system RAM (`host`) | `vram` (`auto` here) | `vram2` (both ways card to card) |
+|---|---|---|---|
+| 4 B | 27.3 us | 28.1 us | 26.4 us |
+| 1 MiB | 760 us | 753 us | **567 us** |
+| 16 MiB | 9.59 ms | 9.72 ms | **8.91 ms** |
+| 64 MiB | 34.8 ms | **32.4 ms** | 36.6 ms |
+
+vLLM's generation and DDP training ran at the same speed on all three, within 4 %
+([results](../../../docs/results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+
 ## Limits
 
 - **Two cards: one NVIDIA, one AMD**, in one machine. Three or more cards are not supported.
 - **One pair tested:** a Radeon RX 470 (gfx803) with an RTX 3080. Newer AMD cards (RX 6000 and later) are not tested.
-- **NVIDIA to AMD always goes through system RAM** on an RX 400/500: its running kernels do not see another card's
-  writes into its own video memory.
+- **NVIDIA to AMD card to card on an RX 400/500 needs a patched ROCm.** Stock ROCm keeps all of the card's video
+  memory cached, and its running kernels then never see another card's writes into it. The patch set's
+  `gfx8-coherent-vram-aperture` makes uncached memory uncached there; the RX 400/500 image built from that set has it.
+  Without it, NVIDIA to AMD goes through system RAM (the default), or `XCCL_N2A=vram`.
 - **fp8 reductions are refused.** NCCL itself refuses them below RTX 40xx-class hardware, so on RTX 30xx nothing changes.
 - **NCCL's symmetric-memory registration is refused**; programs fall back to the ordinary path.
 - An aborted group that ran calls keeps its memory until the next group starts or the process ends; destroying it

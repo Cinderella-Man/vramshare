@@ -233,8 +233,11 @@ An AMD card beside an NVIDIA card, on the test rig's B550 board, NVIDIA's closed
     DDP and FSDP2 training, vLLM tensor and pipeline parallel with the RTX 3080's own tokens. Yi-1.5-6B, too big for
     the RTX 3080, generated 37-40 tokens per second across both, against 1.2 with part of it in system RAM. The RX 470
     runs our gfx803 build of ROCm, PyTorch and vLLM ([PyTorch and vLLM across both cards](amd.md#pytorch-and-vllm-across-both-cards)).
-  - Limits: the RX 470 must sit on CPU lanes (behind the chipset its memory is read at 0.55 GB/s), in a slot that is
-    not split (on a split slot it did not start). No lookup program uses it yet: only the test programs ran
+  - Both cards on one CPU slot through a splitter (PCIe 3.0 x4 each): both directions card to card with
+    `XCCL_TRANSPORT=vram2`, the library's all-reduce up to a third faster than through system RAM, vLLM and training
+    at the same speed either way ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+  - Limits: the RX 470 must sit on CPU lanes (behind the chipset its memory is read at 0.55 GB/s); on a split slot it
+    started only with the BIOS's Re-Size BAR on. No lookup program uses it yet: only the test programs ran
     ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).
 - **CUDA P2P: not possible.** CUDA does not run on AMD cards.
 

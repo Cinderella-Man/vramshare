@@ -57,9 +57,11 @@ needs nothing from this page. Every number, the machine and the second slot layo
 - **The AMD card belongs in a slot wired to the CPU.** Behind the chipset its memory is read five times more slowly
   (0.5 GB/s). [Chipset slot and CPU slot](glossary.md#cpu-slot-cpu-lanes-chipset-slot) explains the two kinds. The
   NVIDIA card can sit in either kind; its own slot then sets the speed.
-- **The AMD card's slot should not be split.** On a slot that the BIOS divides into several narrower ones
-  (bifurcation, for a splitter card), the RX 470 did not start at all. It worked in the same slot with the BIOS lane
-  setting at "Auto". NVIDIA cards worked on the split slot.
+- **A split slot needs the BIOS's Re-Size BAR on.** On a slot that the BIOS divides into narrower ones (bifurcation,
+  for a splitter card), the RX 470 started only with Re-Size BAR Support on; then it ran everything, beside the RTX
+  3080 on the same splitter. Without it, it did not start, and on some boots its link did not come up at all
+  ([troubleshooting](troubleshooting.md#an-amd-card-does-not-come-up-in-a-split-cpu-slot)). NVIDIA cards worked on the
+  split slot either way.
 - **The AMD card must run on Linux's own `amdgpu` driver**, the default for Radeon cards from the RX 400 series on.
 - **The kernel must allow it.** Ubuntu's kernels do: `CONFIG_PCI_P2PDMA` and `CONFIG_DMABUF_MOVE_NOTIFY` set.
 - **NVIDIA's driver as it is.** Tested with NVIDIA's closed driver 580. Nothing of NVIDIA's is replaced for this
@@ -344,8 +346,9 @@ this change stopped instead, with `device lost` after `Not enough memory for com
   headers; a ROCm PyTorch for the AMD card. AMD no longer ships one for the Radeon RX 400/500 series (RX 470, 480,
   570, 580): build ours, once, with
   [one command](https://github.com/Cinderella-Man/patches/tree/gfx803/tools/gfx803-build) (several hours of
-  compiling). VRAMShare's `nvidia-drm` change is optional: without it the data goes through system RAM, which on the
-  test machine was as fast ([why](#pytorch-and-vllm-limits)).
+  compiling). VRAMShare's `nvidia-drm` change is optional: without it the data goes through system RAM. With both
+  cards on CPU lanes, VRAMShare's routes were faster: the library's all-reduce up to a third faster; vLLM and training
+  ran at the same speed either way ([details](#pytorch-and-vllm-limits)).
 
 | Yi-1.5-6B (12 GB in fp16), vLLM 0.35, on the test machine | Generating, tokens per second | Reading a 768-token prompt |
 |---|---|---|
@@ -445,10 +448,16 @@ the rest.
   AMD's own ROCm PyTorch instead of our image.
 - **The pair runs at the slower card's pace.** Put most of the model on the NVIDIA card.
 - **vLLM's Python API only.** vLLM's server (`vllm serve`) was not tested across the pair.
-- **VRAMShare's memory sharing did not make it faster on the test machine.** The RTX 3080 sits behind the chipset
-  there, and the RX 470 writes into its memory at about 2 GB/s, while the RTX 3080 reads system RAM at about 2.8 GB/s.
-  The library sees such a layout and takes system RAM by itself (it says so when it starts). With the NVIDIA card on
-  CPU lanes this may change; it is not measured.
+- **How much VRAMShare's memory sharing gains depends on the slots.** With the RTX 3080 behind the chipset, the RX
+  470 writes into its memory at about 2 GB/s while the RTX 3080 reads system RAM at about 2.8 GB/s; the library sees
+  such a layout and takes system RAM by itself (it says so when it starts). With both cards on CPU lanes (a splitter
+  in the CPU's x16 slot), VRAMShare's routes were faster: the library's all-reduce 31-34 % faster from 64 KiB to 4 MiB
+  with `XCCL_TRANSPORT=vram2` (both directions card to card), 7 % faster at 64 MiB with `auto`'s choice there. vLLM's
+  generation and DDP training ran at the same speed on every route, within 4 %
+  ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+- **`XCCL_TRANSPORT=vram2` on an RX 400/500 needs our image built after 2026-12-09** (ROCm with
+  `gfx8-coherent-vram-aperture`) and `amdgpu_nv_peer` loaded. The library checks it at the start and refuses `vram2`
+  otherwise, with the reason; everything else works without it.
 - **Not tested on this pair:** Strata (it runs all cards in one process), SGLang, DeepSpeed (it ran only with two
   NVIDIA cards in the library's test mode), fp8.
 

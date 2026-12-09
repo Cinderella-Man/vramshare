@@ -17,6 +17,14 @@
   where that is the faster path (it was on the test machine), and from 1 MiB up the library sends and receives at
   once. On the test machine all-reduces of 4-16 MiB ran 8-12 % faster (vLLM's) and DDP steps 5 % shorter
   ([tools/amd/nccl-bridge](tools/amd/nccl-bridge/README.md#measured)).
+- **NVIDIA to AMD card to card**: `XCCL_TRANSPORT=vram2` now works with an AMD card: the NVIDIA card writes into the
+  AMD card's video memory and the AMD card into the NVIDIA card's, so neither direction touches system RAM. An RX
+  400/500 needs ROCm with the patch set's `gfx8-coherent-vram-aperture` (our image built from it); the library checks
+  at the start that the AMD card sees the writes. `XCCL_N2A=vram` is the other way round (the AMD card reads the NVIDIA
+  card's memory). A transfer that times out now says what each GPU block waited for.
+- **Both cards on one CPU slot through a splitter**: the RX 470 starts there with the BIOS's Re-Size BAR on
+  ([troubleshooting](docs/troubleshooting.md#an-amd-card-does-not-come-up-in-a-split-cpu-slot)); every route measured
+  there, RAM against VRAMShare ([results](docs/results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 
 ## 2026-12-08
 
