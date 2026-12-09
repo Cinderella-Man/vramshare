@@ -12,6 +12,8 @@
   vendor's own NCCL or RCCL, the two vendors through the bridge. `examples/run-group.sh` starts a script on every card;
   `tests/group_test.cpp` checks every collective on any number of ranks. Tested on three RTX 3090s, one playing the AMD
   card; not yet with a real AMD card among three or more.
+- Large calls across vendors in slices, overlapped: with several cards of one vendor and one of the other, an
+  all-reduce of 64 MiB 22.4 ms instead of 27.8 on three cards, DDP steps 15 % shorter, FSDP2 steps 30 % shorter.
 - `examples/train_pipe.py`: full fine-tuning of a model too big for any one card, as a pipeline across all of them
   (stages split by each card's free memory).
 - `examples/train_check.py`: any number of ranks, `--rows` (each card its own share of the batch, the training still

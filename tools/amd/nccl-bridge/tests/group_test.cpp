@@ -254,6 +254,27 @@ static void t_reducescatter(ncclDataType_t t, size_t n) {
   report(what, w, n);
 }
 
+static void t_reducescatter_op(size_t n, bool avg) {  // FSDP's: an average, or a premul sum of 0.5, fp32
+  std::vector<char> h(n * g_n * 4);
+  for (size_t i = 0; i < n * g_n; i++) put(h, i, ncclFloat32, val(g_rank, i, ncclFloat32));
+  Buf s(h.size()), d(n * 4);
+  s.up(h);
+  ncclRedOp_t op = ncclAvg;
+  float half = 0.5f;
+  if (!avg) NC(ncclRedOpCreatePreMulSum(&op, &half, ncclFloat32, ncclScalarHostImmediate, g_comm));
+  NC(ncclReduceScatter(s.d, d.d, n, ncclFloat32, op, g_comm, g_st));
+  GC(GPU(StreamSynchronize)(g_st));
+  if (!avg) NC(ncclRedOpDestroy(op, g_comm));
+  size_t w = compare(d.down(), ncclFloat32, n, [&](size_t i) {
+    double a = 0;
+    for (int r = 0; r < g_n; r++) a += val(r, g_rank * n + i, ncclFloat32);
+    return avg ? a / g_n : a * 0.5;
+  }, avg ? 1e-6 : 0);
+  char what[96];
+  snprintf(what, sizeof what, "reduce-scatter %s fp32 %zu a rank", avg ? "avg" : "premul-sum(0.5)", n);
+  report(what, w, n);
+}
+
 static void t_ring(size_t n, int shift) {  // every rank sends to rank + shift, receives from rank - shift, in one group
   const int to = (g_rank + shift) % g_n, from = (g_rank - shift + g_n) % g_n;
   std::vector<char> h(n * 4);
@@ -393,6 +414,8 @@ int main(int argc, char** argv) {
   }
   t_allgather(ncclInt8, 12345, false);
   t_reducescatter(ncclBfloat16, 4096);
+  for (size_t n : {(size_t)4096, (size_t)(3u << 20) + 5}) { t_reducescatter_op(n, true); t_reducescatter_op(n, false); }
+  t_allgather(ncclBfloat16, (3u << 20) + 7, true);
   for (int shift = 1; shift < g_n; shift++) { t_ring(1, shift); t_ring(1 << 20, shift); }
   t_alltoall(1000);
   t_alltoall(1 << 18);

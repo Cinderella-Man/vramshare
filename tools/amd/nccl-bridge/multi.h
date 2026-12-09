@@ -32,6 +32,7 @@ struct VLib {  // the vendor's own library, for the ranks of one class
   ncclResult_t (*Broadcast)(const void*, void*, size_t, ncclDataType_t, int, void*, gpuStream_t) = nullptr;
   ncclResult_t (*ReduceScatter)(const void*, void*, size_t, ncclDataType_t, ncclRedOp_t, void*, gpuStream_t) = nullptr;
   ncclResult_t (*AllGather)(const void*, void*, size_t, ncclDataType_t, void*, gpuStream_t) = nullptr;
+  ncclResult_t (*Reduce)(const void*, void*, size_t, ncclDataType_t, ncclRedOp_t, int, void*, gpuStream_t) = nullptr;
   ncclResult_t (*Send)(const void*, size_t, ncclDataType_t, int, void*, gpuStream_t) = nullptr;
   ncclResult_t (*Recv)(void*, size_t, ncclDataType_t, int, void*, gpuStream_t) = nullptr;
   ncclResult_t (*GroupStart)() = nullptr;
@@ -177,7 +178,7 @@ static VLib* group_lib(std::string& err) {
     ok = false;                                                                        \
   }
   VSYM(GetUniqueId) VSYM(CommInitRank) VSYM(CommDestroy) VSYM(CommAbort) VSYM(CommGetAsyncError) VSYM(AllReduce)
-  VSYM(Broadcast) VSYM(ReduceScatter) VSYM(AllGather) VSYM(Send) VSYM(Recv) VSYM(GroupStart) VSYM(GroupEnd) VSYM(GetErrorString)
+  VSYM(Broadcast) VSYM(ReduceScatter) VSYM(AllGather) VSYM(Reduce) VSYM(Send) VSYM(Recv) VSYM(GroupStart) VSYM(GroupEnd) VSYM(GetErrorString)
 #undef VSYM
   if (!ok) {
     dlclose(h);
@@ -208,6 +209,8 @@ struct Multi {
   bool hasOther() const { return !mem[1 - myCls].empty(); }
   bool isLeader() const { return leader(myCls) == me; }
 };
+
+static int slice_class(Multi* m);
 
 #define MCHK(x)                              \
   do {                                       \
@@ -663,7 +666,7 @@ static ncclResult_t m_allreduce(Multi* m, const void* in, void* out, size_t coun
   double post;
   MCHK(m_op(m, in, out, count, t, op, post, st));
   const bool big = m->pipeB && count * type_size(t) >= m->pipeB && m->hasOther();
-  const int gc = m->mem[0].size() >= 2 && m->mem[1].size() == 1 ? 0 : m->mem[1].size() >= 2 && m->mem[0].size() == 1 ? 1 : -1;
+  const int gc = slice_class(m);
   if (big && gc >= 0) MCHK(m_allreduce_slices(m, gc, in, out, count, t, op, st));
   else if (big && (m->vcomm || m->isLeader())) MCHK(m_allreduce_pipe(m, in, out, count, t, op, st));
   else MCHK(m_allreduce_core(m, in, out, count, t, op, st));
@@ -706,7 +709,11 @@ static ncclResult_t m_reduce(Multi* m, const void* send, void* recv, size_t coun
   return m_allreduce(m, send, out, count, t, op, st);
 }
 
+static ncclResult_t m_allgather_slices(Multi* m, int gc, const void* send, void* recv, size_t count, ncclDataType_t t,
+                                       gpuStream_t st);
 static ncclResult_t m_allgather(Multi* m, const void* send, void* recv, size_t count, ncclDataType_t t, gpuStream_t st) {
+  const int gc = slice_class(m);
+  if (gc >= 0 && m->pipeB && count * type_size(t) * m->n >= m->pipeB) return m_allgather_slices(m, gc, send, recv, count, t, st);
   const size_t bytes = count * type_size(t);
   auto blk = [&](int r) { return (char*)recv + (size_t)r * bytes; };
   MCHK(m_copy(blk(m->me), send, bytes, st));
@@ -735,8 +742,109 @@ static ncclResult_t m_allgather(Multi* m, const void* send, void* recv, size_t c
   return inside(m->mem[m->other()], true);
 }
 
+// The class that slices when one class has a single rank and the other two or more (-1: neither).
+static int slice_class(Multi* m) {
+  return m->mem[0].size() >= 2 && m->mem[1].size() == 1 ? 0 : m->mem[1].size() >= 2 && m->mem[0].size() == 1 ? 1 : -1;
+}
+
+// Reduce-scatter with one single rank (FSDP's gradients): the group reduce-scatters its own ranks' blocks; the single
+// rank adds its part of each into that block's owner (its pair, a two-rank reduce); the single rank's own block is
+// reduced in the group to the leader and reduced into the single rank's own part over their pair. Every link carries
+// only what must cross it (before: an all-reduce of the whole buffer, then each rank's block).
+static ncclResult_t m_reducescatter_slices(Multi* m, int gc, const void* send, void* recv, size_t count, ncclDataType_t t,
+                                           ncclRedOp_t op, gpuStream_t st) {
+  const size_t ts = type_size(t), bytes = count * ts, ka = m->mem[gc].size(), N = m->n;
+  const int S = m->mem[1 - gc][0], L = m->mem[gc][0];
+  const bool inG = m->myCls == gc;
+  double post = 1;
+  if (op == ncclAvg) {
+    if (!float_type(t)) return fail(ncclInvalidArgument, "an average over %d ranks of integers (not supported yet)", m->n);
+    op = ncclSum;
+    post = 1.0 / N;
+  }
+  const bool premul = op >= ncclNumOps;
+  bool consec = true;
+  for (size_t i = 1; i < ka; i++) consec = consec && m->mem[gc][i] == m->mem[gc][0] + (int)i;
+  MCHK(m_scratch(m, (premul ? N * bytes : 0) + (inG && !consec ? ka * bytes : 0) + (m->me == L ? bytes : 0) + 1, st));
+  char* sc = (char*)m->scratch;
+  const char* src = (const char*)send;
+  if (premul) {  // the whole input scaled into scratch first, then a sum
+    const void* in = send;
+    double unused;
+    MCHK(m_op(m, in, sc, N * count, t, op, unused, st));
+    src = sc;
+    sc += N * bytes;
+  }
+  auto blk = [&](int r) { return src + (size_t)r * bytes; };
+  if (inG) {
+    const char* gsrc = blk(m->mem[gc][0]);
+    if (!consec) {
+      for (size_t i = 0; i < ka; i++) MCHK(m_copy(sc + i * bytes, blk(m->mem[gc][i]), bytes, st));
+      gsrc = sc;
+      sc += ka * bytes;
+    }
+    MCHK(vchk(m, m->lib->ReduceScatter(gsrc, recv, count, t, op, m->vcomm, st), "the group's reduce-scatter"));
+    Xfer x;
+    x.inDst = recv; x.inLocal = recv; x.inCount = count; x.type = t; x.op = op;
+    MCHK(launch(m->pair[S], x, st));
+    char* tmp = m->me == L ? sc : (char*)blk(S);
+    MCHK(vchk(m, m->lib->Reduce(blk(S), tmp, count, t, op, m->grank[L], m->vcomm, st), "the group's reduce"));
+    if (m->me == L) {
+      Xfer y;
+      y.outSrc = tmp; y.outCount = count; y.type = t; y.op = op;
+      MCHK(launch(m->pair[S], y, st));
+    }
+  } else {
+    for (int r : m->mem[gc]) {
+      Xfer x;
+      x.outSrc = blk(r); x.outCount = count; x.type = t; x.op = op;
+      MCHK(launch(m->pair[r], x, st));
+    }
+    Xfer y;
+    y.inDst = recv; y.inLocal = blk(m->me); y.inCount = count; y.type = t; y.op = op;
+    MCHK(launch(m->pair[L], y, st));
+  }
+  if (post != 1) MCHK(m_scale(recv, recv, count, post, t, st));
+  return ncclSuccess;
+}
+
+// All-gather with one single rank: the group's blocks inside the group; each group rank sends its own block to the
+// single rank over its own pair (the leader takes the single rank's block in the same call); the group broadcasts the
+// single rank's block from the leader. The leader's link carries two blocks (before: every block of its class).
+static ncclResult_t m_allgather_slices(Multi* m, int gc, const void* send, void* recv, size_t count, ncclDataType_t t,
+                                       gpuStream_t st) {
+  const size_t bytes = count * type_size(t);
+  const int S = m->mem[1 - gc][0], L = m->mem[gc][0];
+  auto blk = [&](int r) { return (char*)recv + (size_t)r * bytes; };
+  MCHK(m_copy(blk(m->me), send, bytes, st));
+  if (m->myCls == gc) {
+    MCHK(vchk(m, m->lib->GroupStart(), "ncclGroupStart"));
+    for (int r : m->mem[gc]) {
+      ncclResult_t e = m->lib->Broadcast(blk(r), blk(r), count, t, m->grank[r], m->vcomm, st);
+      if (e != ncclSuccess) { m->lib->GroupEnd(); return vchk(m, e, "the group's broadcast"); }
+    }
+    MCHK(vchk(m, m->lib->GroupEnd(), "ncclGroupEnd"));
+    Xfer x;
+    x.type = t; x.outSrc = blk(m->me); x.outCount = count;
+    if (m->me == L) { x.inDst = blk(S); x.inCount = count; }
+    MCHK(launch(m->pair[S], x, st));
+    MCHK(vchk(m, m->lib->Broadcast(blk(S), blk(S), count, t, m->grank[L], m->vcomm, st), "the group's broadcast"));
+  } else {
+    for (int r : m->mem[gc]) {
+      Xfer x;
+      x.type = t; x.inDst = blk(r); x.inCount = count;
+      if (r == L) { x.outSrc = blk(m->me); x.outCount = count; }
+      MCHK(launch(m->pair[r], x, st));
+    }
+  }
+  return ncclSuccess;
+}
+
 static ncclResult_t m_reducescatter(Multi* m, const void* send, void* recv, size_t count, ncclDataType_t t,
                                     ncclRedOp_t op, gpuStream_t st) {
+  const int gc = slice_class(m);
+  if (gc >= 0 && m->pipeB && count * type_size(t) * m->n >= m->pipeB)
+    return m_reducescatter_slices(m, gc, send, recv, count, t, op, st);
   const size_t bytes = count * type_size(t);
   MCHK(m_scratch(m, bytes * m->n, st));
   MCHK(m_allreduce(m, send, m->scratch, count * m->n, t, op, st));

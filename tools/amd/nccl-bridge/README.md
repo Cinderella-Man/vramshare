@@ -137,7 +137,8 @@ Large all-reduces with one card of one vendor and several of the other (the usua
 reduce-scatters, each of its cards all-reduces its own slice with the single card, the group all-gathers, in chunks
 whose steps overlap. Speed on that machine: an all-reduce of 64 MiB took 22.4 ms across the three (3.0 GB/s; 27.8 ms
 one step after another), against 11 ms for the two NVIDIA cards alone through NCCL; a DDP step of train_check.py 62.5
-ms (73.3 before), 35.0 ms with `--compress bf16`. `XCCL_MULTI_PIPE_KB` (8192) is the size from which calls go this
+ms (73.3 before), 35.0 ms with `--compress bf16`. FSDP2's reduce-scatter and all-gather go the slice way too (every
+card's own block over its own pair): an FSDP2 step 97.9 ms (139.6 before). `XCCL_MULTI_PIPE_KB` (8192) is the size from which calls go this
 way, `XCCL_MULTI_CHUNK_KB` (4096) the chunk; rank 0's values count.
 
 ## Settings (environment; rank 0's value wins where both must agree)
