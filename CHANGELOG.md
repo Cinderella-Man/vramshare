@@ -7,6 +7,10 @@
 
 ## 2026-12-09
 
+- **The AMD pages, ready for more than one AMD card**: [docs/amd.md](docs/amd.md) is the guide for any AMD card, with
+  a table "Will it work with my AMD card?" by card family; what the Radeon RX 400/500 series needs (our ROCm build,
+  its settings, values for a 4 GB card) and what an RX 470 gave are on
+  [docs/amd/rx-400-500.md](docs/amd/rx-400-500.md); the AMD results page has an index of its reports. Old links work.
 - **PyTorch and vLLM across an NVIDIA and an AMD card**: `tools/amd/nccl-bridge`, a library that answers NCCL's calls
   on both cards, so PyTorch training and vLLM run one job across them unchanged; steps on
   [docs/amd.md](docs/amd.md#pytorch-and-vllm-across-both-cards). On the test machine a model too big for vLLM on the

@@ -13,7 +13,19 @@
   a splitter, every route measured, RAM against VRAMShare:
   [the fifth](#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes).
 - **Who it is for:** you own an NVIDIA card and an AMD card and want to know what to expect, or you want the number
-  behind a claim.
+  behind a claim. What your AMD card needs, and the numbers in short, are on its family's page, linked from
+  [which AMD card](../amd.md#which-amd-card).
+
+<a id="index"></a>
+## The reports
+
+| AMD card | NVIDIA card | Slots | What | When | Result | Report |
+|---|---|---|---|---|---|---|
+| Radeon RX 470 4 GB ([RX 400/500](../amd/rx-400-500.md)) | RTX 3080 12 GB | both ways round: each card on CPU lanes, the other behind the chipset; AMD B550 board | memory sharing both ways, AMD video memory as storage | 2026-12-07 | works with limits | [first](#radeon-rx-470--rtx-3080-12-gb) |
+| Radeon RX 470 4 GB | RTX 3080 12 GB | RX 470 on CPU lanes, RTX 3080 behind the chipset | one model across both in llama.cpp | 2026-12-07 | works with limits | [second](#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp) |
+| Radeon RX 470 4 GB | RTX 3080 12 GB | as the second | the offload patch, faster prompts | 2026-12-07 and 08 | works | [third](#radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts) |
+| Radeon RX 470 4 GB | RTX 3080 12 GB | as the second | PyTorch and vLLM across both | 2026-12-09 | works with limits | [fourth](#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards) |
+| Radeon RX 470 4 GB | RTX 3080 12 GB | both on the CPU's lanes through a splitter, PCIe 3.0 x4 each | every route, RAM against VRAMShare; a model and a training job too big for the RTX 3080, every way | 2026-12-09 | works | [fifth](#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes) |
 
 <a id="radeon-rx-470--rtx-3080-12-gb"></a>
 ## Radeon RX 470 + RTX 3080 12 GB, AMD B550 board (works with limits)

@@ -234,7 +234,8 @@ An AMD card beside an NVIDIA card, on the test rig's B550 board, NVIDIA's closed
     vLLM on the RTX 3080, generated 37-40 tokens per second across both, against 5 with vLLM's CPU offload (llama.cpp
     runs it on the RTX 3080 alone). A 0.75-billion-parameter model too big to train on the RTX 3080 alone trained at its
     full speed with its embedding table on the RX 470 (5,060 tokens per second; 4,610 with the table in system RAM).
-    The RX 470 runs our gfx803 build of ROCm, PyTorch and vLLM ([PyTorch and vLLM across both cards](amd.md#pytorch-and-vllm-across-both-cards)).
+    The RX 470 runs our gfx803 build of ROCm, PyTorch and vLLM ([PyTorch and vLLM across both cards](amd.md#pytorch-and-vllm-across-both-cards);
+    what this card family needs: [RX 400/500](amd/rx-400-500.md)).
   - Both cards on one CPU slot through a splitter (PCIe 3.0 x4 each): both directions card to card with
     `XCCL_TRANSPORT=vram2`, the library's all-reduce up to a third faster than through system RAM, vLLM and training
     at the same speed either way ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).

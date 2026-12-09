@@ -1,27 +1,49 @@
 # An AMD card as extra memory for your NVIDIA card
 
-- **What you get:** your NVIDIA card reads and writes the video memory of an AMD Radeon card directly. A spare AMD
-  card can then hold data that does not fit in your RAM. On the test machine the NVIDIA card read it as fast as
-  system RAM (both were limited by the NVIDIA card's PCIe x4 slot), and 30 to 55 times faster than an NVMe SSD when
-  each piece was 64 bytes. With pieces of 4 KB the AMD card and the SSD were even.
-- **Who it is for:** you have an NVIDIA card, a spare AMD card, and data that your programs look up piece by piece
-  and that is too big for VRAM and RAM. Big lookup tables, such as n-gram tables, are the example: they usually end
-  up on an SSD. Tested: a Radeon RX 470 4 GB with an RTX 3080 12 GB.
+- **What you get:** your NVIDIA card reads and writes the video memory of an AMD Radeon card directly, and llama.cpp,
+  PyTorch and vLLM run one model or one training job across both. A spare AMD card can then hold data, or the part of
+  a model, that does not fit your NVIDIA card. How much that gives depends on the AMD card:
+  [which AMD card](#which-amd-card).
+- **Who it is for:** you have an NVIDIA card and an AMD Radeon card from the RX 400 series on, and data or a model that
+  is too big for the NVIDIA card. Big lookup tables, such as n-gram tables, are the storage example: they usually end
+  up on an SSD.
 - **What you need first:** Linux (tested on Ubuntu 26.04 with kernel 7.0), the AMD card in a slot wired to the CPU,
-  NVIDIA's driver as it is, and one small kernel module from this repository for AMD's driver.
-- **Running a model that is too big for your NVIDIA card?** An old AMD card can hold the part that would otherwise
-  run on the CPU. On the test machine generation went from about 11 to 25 tokens per second, with slower prompts;
-  a smaller model file on the NVIDIA card alone was faster still.
-  That part is stock llama.cpp; VRAMShare adds a mode for long chats. All options, honestly compared:
-  [one model across both cards](#one-model-across-both-cards).
-- **Running PyTorch or vLLM?** A small library from this repository lets them run one job across the NVIDIA and the
-  AMD card, unchanged. On the test machine a model too big for vLLM on the RTX 3080 generated 37 to 40 tokens per
-  second across both cards, against 5 with vLLM's own CPU offload (llama.cpp, which needs less memory around the
-  model, runs that one on the RTX 3080 alone, faster):
-  [PyTorch and vLLM across both cards](#pytorch-and-vllm-across-both-cards).
+  NVIDIA's driver as it is, and one small kernel module from this repository for AMD's driver. For PyTorch and vLLM, a
+  ROCm PyTorch for the AMD card; your card's page says where it comes from.
+
+Measured with a Radeon RX 470 4 GB beside an RTX 3080 12 GB:
+
+- **As storage** the NVIDIA card read the AMD card's memory as fast as system RAM (both were limited by the NVIDIA
+  card's PCIe x4 slot), and 30 to 55 times faster than an NVMe SSD when each piece was 64 bytes
+  ([what it gets you](#what-it-gets-you)).
+- **A model too big for the NVIDIA card, in llama.cpp:** the AMD card held the part that would otherwise run on the
+  CPU. Generation went from about 11 to 25 tokens per second, with slower prompts; a smaller model file on the NVIDIA
+  card alone was faster still. That part is stock llama.cpp; VRAMShare adds a mode for long chats
+  ([one model across both cards](#one-model-across-both-cards)).
+- **PyTorch and vLLM** ran one job across both cards, unchanged, with a small library from this repository. A model
+  too big for vLLM on the RTX 3080 generated 37 to 40 tokens per second across both, against 5 with vLLM's own CPU
+  offload (llama.cpp runs that model on the RTX 3080 alone, faster). A model too big to train on the RTX 3080 alone
+  trained at its full speed, 10 % faster than with part of it in system RAM
+  ([PyTorch and vLLM across both cards](#pytorch-and-vllm-across-both-cards)).
 
 **No lookup program uses it yet.** The storage numbers come from test programs. A program that keeps a table in the
 AMD card's memory needs a few lines of code for it ([how](#for-program-authors)).
+
+<a id="which-amd-card"></a>
+## Will it work with my AMD card?
+
+The steps on this page are the same for every AMD card. What changes with the card: where its PyTorch comes from, a
+few settings, how much of a model fits on it, and every number. Its family's page has those; the commands below carry
+the values of the card we tested.
+
+| Your AMD card | Storage and llama.cpp | PyTorch and vLLM | Tested | Its page |
+|---|---|---|---|---|
+| Radeon RX 470, 480, 570, 580 (also RX 460, 550, 560, 590: AMD's chip code `gfx803`) | yes: Linux's `amdgpu` and Vulkan | our ROCm build: AMD no longer ships one | an RX 470 4 GB beside an RTX 3080, five reports | [RX 400/500](amd/rx-400-500.md) |
+| Radeon RX 6800, 6800 XT, 6900 XT (`gfx1030`) | should: `amdgpu` and Vulkan | AMD's own ROCm should run them (the same chip code as the Radeon PRO W6800 on AMD's list) | not yet: an RX 6800 is next | when tested |
+| Other Radeon cards from the RX 400 series on | should | as far as AMD's ROCm supports the card | not tested | |
+
+Tested another pair? [Open an issue](https://github.com/Cinderella-Man/vramshare/issues) with what you ran: every tested
+pair gets a report and a row here.
 
 <a id="what-it-gets-you"></a>
 ## What it gets you
@@ -153,43 +175,17 @@ take that part instead. llama.cpp can drive the NVIDIA card through CUDA and the
 program, with no change and no VRAMShare. VRAMShare adds one more mode, for long chats.
 
 <a id="what-each-option-gave"></a>
-### What each option gave on the test machine
+### What each option gives
 
-RTX 3080 12 GB and Radeon RX 470 4 GB; Ryzen 9 3900X with 8 GB of DDR4-2667; Qwen3.8-27B, Unsloth's GGUF files.
-Tokens per second, reading the prompt / generating:
+Which option is fastest depends on the AMD card and the model file. On an RX 470 beside an RTX 3080, with a 14.4 GB
+file of a 27B model: the NVIDIA card alone, with the rest on the CPU, generated 11 tokens per second; both cards with
+stock llama.cpp 25; a smaller 10.9 GB file on the NVIDIA card alone 47, at some cost in quality. Prompts got slower
+with the RX 470 in stock llama.cpp (200 against 440 tokens per second); the offload patch below made them faster than
+on the NVIDIA card alone (860). Every option with its numbers: [on the RX 400/500 page](amd/rx-400-500.md#llamacpp).
 
-| Option | Model file | Short chat | After a 32,000-token prompt |
-|---|---|---|---|
-| NVIDIA card alone, the rest on the CPU | IQ4_XS, 14.4 GB | 440 / 11 | 320 / 4 |
-| NVIDIA card alone, a smaller file that fits | IQ3_XXS, 10.9 GB | 1,350 / 47 | 16,000 fit at most: 1,210 / 38 |
-| Both cards, the smaller file (CUDA + Vulkan) | IQ3_XXS | 270 / 30 | 260 / 22 |
-| **Both cards, stock llama.cpp** (CUDA + Vulkan, split by hand) | IQ4_XS | **200 / 25** | **180 / 19** |
-| **Both cards, llama.cpp with the offload patch** ([below](#both-cards-with-the-offload-patch)) | IQ4_XS | **860 / 25** (1,090 with bigger batches) | **660 / 20** (after 30,700) |
-| Both cards, VRAMShare's tensor parallel | IQ4_XS | 180 / 25 | **140 / 22** |
-| Both cards, stock tensor parallel | IQ4_XS | 180 / 25 | 150 / 7 |
-| Both cards, a bigger file | Q5_K_S, 18.8 GB | 120 / 7 | does not fit: prompts past about 4,000 tokens fill the AMD card |
-
-- **The fastest was the smaller file on the NVIDIA card alone**, at a quality cost: on the same text its perplexity
-  was 6.34 against IQ4_XS's 6.12 (lower is better). It also fit only 16,000 tokens of context; with the AMD card added
-  it holds 32,000. Try it first if its answers are good enough for you.
-- **The AMD card pays off when the file you want does not fit.** Generation more than doubles, and long chats stay
-  usable instead of dropping to 4 tokens per second.
-- **Prompts get slower** with the AMD card in stock llama.cpp: it is slow at the math. A patch moves that work to the
-  NVIDIA card, which copies the AMD card's share of the model over for every prompt. Prompts then beat the NVIDIA card
-  alone (860 tokens per second, 1,090 with bigger batches, against at most 880, and that only with generation at 8),
-  and generation keeps its gain
-  ([below](#both-cards-with-the-offload-patch)).
-- **VRAMShare's tensor parallel generates about 15 % faster than the stock split after very long prompts**, and reads
-  prompts about a quarter slower. For short chats it gives nothing over stock llama.cpp. Stock tensor parallel stays at 7 tokens per
-  second once there is a prompt.
-- **The gain depends on your RAM.** This machine has slow DDR4, which is what the CPU part waits for. With faster RAM
-  the CPU part costs less and the gain shrinks; not measured.
-- **The bigger Q5_K_S file is not worth it here.** On the NVIDIA card alone it froze the 8 GB machine until Linux
-  stopped llama.cpp a quarter of an hour later. With the AMD card it runs, at 7 tokens per second.
-- **The same model file gives the same answers** in every option (perplexity 6.12 for IQ4_XS on one card, two cards,
-  tensor parallel). The RX 470 draws 70 to 90 W while it computes.
-
-Every number with its settings: [results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp).
+- **Try a smaller file on the NVIDIA card alone first**, if its answers are good enough for you.
+- **The AMD card pays off when the file you want does not fit.** Long chats then stay usable too.
+- **The same model file gives the same answers** in every option.
 
 <a id="both-cards-stock-llamacpp"></a>
 ### Both cards, stock llama.cpp
@@ -210,7 +206,8 @@ Every number with its settings: [results](results/amd.md#radeon-rx-470--rtx-3080
    ```
    Expected: `CUDA0` (NVIDIA) and `Vulkan0` (AMD), nothing else.
 3. **Run with the split set by hand.** `-ts 4,1` puts four fifths of the model on the NVIDIA card and one fifth on
-   the AMD card: right for 12 GB beside 4 GB. Give the AMD card a bit less than its share of the memory.
+   the AMD card: right for 12 GB beside 4 GB. Split by the two cards' memory and give the AMD card a bit less than its
+   share; your card's page has the splits measured on it.
    ```bash
    ~/llama.cpp/build/bin/llama-server -m model.gguf -ngl 99 -sm layer -dev CUDA0,Vulkan0 -ts 4,1 \
      -c 32768 -ctk q8_0 -ctv q8_0
@@ -232,8 +229,8 @@ RX 470 too much. A build with Vulkan alone also works (`-DGGML_VULKAN=ON` only, 
 ### Both cards, with the offload patch (faster prompts)
 
 The AMD card speeds up generation as above, and prompts stop slowing down: the NVIDIA card does the prompt work for the
-AMD card's layers too. On the test machine, with the same file: prompts 860 tokens per second instead of 200 (1,090
-with bigger batches), generation 25. The patch is `sched-offload-peer` from [our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp),
+AMD card's layers too. On an RX 470 beside an RTX 3080, with the same file: prompts 860 tokens per second instead of
+200 (1,090 with bigger batches), generation 25. The patch is `sched-offload-peer` from [our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp),
 applied to the newest llama.cpp. It is experimental and was measured on this machine only.
 
 1. **Get llama.cpp and the patches, and apply the patch.**
@@ -257,46 +254,22 @@ applied to the newest llama.cpp. It is experimental and was measured on this mac
      of the model on the CPU (answers at 10 tokens per second instead of 24).
    - `-np 1` serves one chat at a time; llama-server's default of several at once needs more working memory than a
      12 GB card has left here, and it then stops at start with `cudaMalloc failed: out of memory`.
-   - Without the patch, keep the default batches instead: at 2,048 tokens the AMD card's working memory no longer
-     fits its 4 GB, part of it moves to system RAM, and generation drops (24 to 21 tokens per second here).
+   - Without the patch, keep the default batches instead: on a 4 GB AMD card, at 2,048 tokens its working memory no
+     longer fits, part of it moves to system RAM, and generation drops (24 to 21 tokens per second on the RX 470).
    - Check the AMD card for overflow as in step 4 above.
 
-   Expected: the server starts and answers. On the test machine a 3,400-token prompt was read at about 670 tokens per
-   second (a full 2,048-token batch and a smaller one, which still pays the whole copy) and the answer came at about 24.
-   Short messages and the answers run as fast as without the patch: prompts under 256 tokens stay on the AMD card.
+   Expected: the server starts and answers. Short messages and the answers run as fast as without the patch: prompts
+   under 256 tokens stay on the AMD card.
 
-   With a 12,000-token context there is room for 4,096-token batches, which read prompts faster:
+   With a shorter context there is room for bigger batches, which read prompts faster; here 4,096 tokens beside a
+   12,000-token context:
    ```bash
    GGML_SCHED_OFFLOAD_PEER=1 ~/llama.cpp/build/bin/llama-server -m model.gguf -ngl 99 -sm layer \
      -dev CUDA0,Vulkan0 -ts 4,1 -b 4096 -ub 4096 -c 12288 -ctk q8_0 -ctv q8_0 -np 1
    ```
-   On the test machine the same prompt was read at about 910 tokens per second, the answer at 24. With 16,000 tokens
-   of context this line started but stopped at the first long prompt with `CUDA error: out of memory`; with 32,000
-   the NVIDIA card has no room for 4,096-token batches at all.
-
-   A shorter context also leaves the NVIDIA card room for more layers, which speeds up prompts and answers alike: with
-   the first line (2,048-token batches), `-c 16384 -ts 54,11` read the prompt at about 740 and answered at 25, and
-   `-c 12288 -ts 55,10` at about 780 and 26. One layer more on the NVIDIA card stopped at the first long prompt.
-
-What it gave on the test machine (tokens per second, reading the prompt / generating; Qwen3.8-27B UD-IQ4_XS):
-
-| | Short chat | After a 30,700-token chat |
-|---|---|---|
-| NVIDIA card alone, set up for generation (55 layers) | 440 / 11 | 320 / 4 (50 layers, after 32,500) |
-| NVIDIA card alone, set up for prompts (44 layers, `-ub 2048`) | 630 / 7 | 330 / not measured cleanly (40 layers) |
-| NVIDIA card alone, set up for prompts as llama-server can run it (48 layers, `-ub 4096`) | 880 / 8 | not measured |
-| Both cards, stock llama.cpp | 200 / 25 | 110 / 18 |
-| **Both cards, with the patch** | **860 / 25** | **660 / 20** |
-| **Both cards, with the patch, `-ub 4096`** | **1,090 / 25** | does not fit next to a 30,700-token chat |
-
-`llama-bench`, which these rows come from, sets aside room for one result per prompt token that `llama-server` never
-needs (2 GB at 2,048-token batches here). The rows with more layers or 4,096-token batches were measured with that
-room capped (`LLAMA_N_OUTPUTS_MAX=64`, patch `llama-outputs-cap`), so they show what `llama-server` can run. llama.cpp
-from 2026-12-08 on fits the NVIDIA card's 48-52 layers in `llama-bench` without the cap; the AMD card still needs it at
-4,096-token batches.
-
-The same file gave the same answers with and without the patch (perplexity 4.2714 against 4.2713 in 2,048-token
-chunks).
+   A shorter context also leaves the NVIDIA card room for more layers (a larger first number in `-ts`), which speeds
+   up prompts and answers alike. What each of these gave on an RX 470:
+   [the offload patch's numbers](amd/rx-400-500.md#llamacpp-offload-patch).
 
 With VRAMShare's `amdgpu_nv_peer` loaded, a second patch, `offload-peer-vramshare`, lets the NVIDIA card read those
 layers straight from the AMD card's memory, with no CPU and no system RAM in the copy. On the test machine it is as
@@ -327,8 +300,8 @@ speed on the test machine (a 2,400-token prompt at 20 tokens per second, answers
 `-np 1`): the extra working memory did not fit the AMD card.
 
 `-dev` names the NVIDIA card first: on the test machine the RX 470 was `Vulkan0` and the RTX 3080 `Vulkan1`
-(`--list-devices` shows yours). `-ts 10,3` was the split that fit a 32,000-token context on 12 GB beside 4 GB; `4,1`
-is a little faster for short chats; `3,1` overflowed the RX 470.
+(`--list-devices` shows yours). `-ts 10,3` was the split that fit a 32,000-token context on 12 GB beside 4 GB; your
+card's page has the splits measured on it.
 
 Expected in the log: `all-reduce writes straight into peer VRAM (dma-buf P2P)` and `P2P all-reduce: ... MiB receive
 buffer in each device's VRAM`. Check the AMD card for overflow as in step 4 above. If the log says `P2P all-reduce
@@ -341,30 +314,21 @@ this change stopped instead, with `device lost` after `Not enough memory for com
 
 - **What you get:** PyTorch training and vLLM run one job across your NVIDIA card and your AMD card, with no change to
   them, the way they run across two NVIDIA cards. The gain is memory: a model too big for vLLM or PyTorch on the
-  NVIDIA card runs across both. In vLLM 7 times faster than with part of it in system RAM; in training at the NVIDIA
-  card's full speed, 10 % faster than the best we could do with system RAM ([step 3](#pytorch-and-vllm-step-3)).
+  NVIDIA card runs across both. With an RX 470 beside an RTX 3080: in vLLM 7 times faster than with part of it in
+  system RAM; in training at the NVIDIA card's full speed, 10 % faster than the best we could do with system RAM
+  ([step 3](#pytorch-and-vllm-step-3)).
 - **Who it is for:** one NVIDIA card and one AMD card, and a model or a training job that does not fit the NVIDIA card.
 - **What you need first:** Docker; a CUDA PyTorch on the machine (and vLLM 0.35.0 for step 4); `nvcc` and the Vulkan
-  headers; a ROCm PyTorch for the AMD card. AMD no longer ships one for the Radeon RX 400/500 series (RX 470, 480,
-  570, 580): build ours, once, with
-  [one command](https://github.com/Cinderella-Man/patches/tree/gfx803/tools/gfx803-build) (several hours of
-  compiling). VRAMShare's `nvidia-drm` change is optional: without it the data goes through system RAM. With both
-  cards on CPU lanes, VRAMShare's routes were faster: the library's all-reduce up to a third faster; vLLM and training
+  headers; a ROCm PyTorch for the AMD card, in an image or on the machine. For the Radeon RX 400/500 series AMD no
+  longer ships one: build ours, once ([RX 400/500: what you need](amd/rx-400-500.md#software)). VRAMShare's
+  `nvidia-drm` change is optional: without it the data goes through system RAM. With both cards on CPU lanes, VRAMShare's routes were faster: the library's all-reduce up to a third faster; vLLM and training
   ran at the same speed either way ([details](#pytorch-and-vllm-limits)).
 
-| Yi-1.5-6B (12 GB in fp16), vLLM 0.35, on the test machine (both cards on the CPU's lanes) | Generating, tokens per second | Reading a 768-token prompt |
-|---|---|---|
-| RTX 3080 alone | does not fit (vLLM's working memory on top of the weights) | |
-| RTX 3080, 0.5 GB of the model in system RAM (vLLM's CPU offload, the least that fits) | 5.1 | 688 tokens per second |
-| **RTX 3080 + Radeon RX 470**, 28 of its 32 layers on the RTX 3080 | **37** (40 with graphs) | 725 tokens per second |
-
-Every token was the same as on the RTX 3080 alone. To be fair to the other tools: llama.cpp needs less memory around
-the model and runs this one on the RTX 3080 alone at 69 tokens per second, and an 8-bit file of it at 118 with nearly
-the same quality; the RX 470 helps llama.cpp in fp16 only with a long context, with llama.cpp's own stock split
-([every way, measured](results/amd.md#a-model-too-big-for-vllm-on-the-rtx-3080-every-way-measured)). The RX 470 is for
-programs that need vLLM or PyTorch. A model that fits the NVIDIA card gets slower across both: the
-pair runs at the AMD card's pace (Qwen3-0.6B: about 400 tokens per second on the RTX 3080 alone, 130 across both).
-All numbers: [the report](results/amd.md#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards).
+On an RX 470 beside an RTX 3080, a model too big for vLLM on the RTX 3080 (Yi-1.5-6B in fp16) generated 37-40 tokens
+per second across both, against 5 with vLLM's own CPU offload, every token the same as on the RTX 3080 alone
+([the table](amd/rx-400-500.md#vllm)). llama.cpp runs that model on the RTX 3080 alone, faster: the AMD card is for
+programs that need vLLM or PyTorch. A model that fits the NVIDIA card gets slower across both: the pair runs at the
+AMD card's pace.
 
 **How it works, in one paragraph.** Each card runs its own copy of the program: the CUDA build on the NVIDIA card, the
 ROCm build on the AMD card ([one process per card](glossary.md#one-process-for-all-cards-or-one-process-per-card)).
@@ -375,17 +339,21 @@ calls meet in it. The data goes through system RAM, or straight into the NVIDIA 
 <a id="pytorch-and-vllm-step-1"></a>
 ### Step 1: build the library for both cards
 
-What it gets you: the library each side loads instead of NCCL. Run in this repository's folder. The second command
-builds the AMD side inside the AMD card's image (`gfx803-next/rocm10.2-ours:latest` for an RX 400/500).
+What it gets you: the library each side loads instead of NCCL. Run in this repository's folder. `AMD_IMAGE` and
+`GFX` are your AMD card's image and chip code, from its page; here an RX 400/500's. The last command builds the AMD
+side inside that image, and the later steps read `AMD_IMAGE` too.
 
 ```bash
 cd tools/amd/nccl-bridge
+export AMD_IMAGE=gfx803-next/rocm10.2-ours:latest GFX=gfx803
 ./build.sh cuda sm_86
-docker run --rm -v "$PWD/..:$PWD/.." -w "$PWD" --entrypoint ./build.sh gfx803-next/rocm10.2-ours:latest hip gfx803
+docker run --rm -v "$PWD/..:$PWD/.." -w "$PWD" --entrypoint ./build.sh $AMD_IMAGE hip $GFX
 ```
 
 Expected: `build-cuda/libnccl.so.2` and `build-hip/librccl.so.1`, each with four test programs. `sm_86` is the RTX 30
-series; use `sm_75` for the RTX 20 series and `sm_89` for the RTX 40 series.
+series; use `sm_75` for the RTX 20 series and `sm_89` for the RTX 40 series. With a ROCm PyTorch installed on the
+machine instead of an image, run `./build.sh hip $GFX` there and set `AMD_PY` to that Python for the later steps
+(`run-pair.sh`'s header lists its settings).
 
 <a id="pytorch-and-vllm-step-2"></a>
 ### Step 2: check that the two cards work together
@@ -416,9 +384,9 @@ same way: `run-pair.sh your_script.py`, with `torch.distributed.init_process_gro
 <a id="training-a-model-too-big-for-the-nvidia-card"></a>
 **A model too big for the NVIDIA card.** [`examples/train_big.py`](../tools/amd/nccl-bridge/examples/train_big.py)
 fully fine-tunes a Qwen3 model with its embedding table (one vector for each of the 152,000 tokens it knows) and that
-table's optimizer state on the AMD card, and everything else on the NVIDIA card. It uses Qwen3-0.6B with its own output layer: 0.75 billion
-parameters, 12 GB of training state with AdamW, more than an RTX 3080 holds. Download the model first
-(`hf download Qwen/Qwen3-0.6B`), then:
+table's optimizer state on the AMD card, and everything else on the NVIDIA card. It uses Qwen3-0.6B with its own
+output layer: 0.75 billion parameters, 12 GB of training state with AdamW, more than an RTX 3080 holds. Download the
+model first (`hf download Qwen/Qwen3-0.6B`), then:
 
 ```bash
 M=$(ls -d ~/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/*/ | head -1)
@@ -431,24 +399,13 @@ nvidia rank 0, amd rank 0`. For comparison on the NVIDIA card alone: `~/venv-cud
 token ids, which measure the speed just as well; `--text <file>` trains on your text (it needs the `tokenizers` package
 on both sides).
 
-| Qwen3-0.6B with its own output layer, training on the test machine | Tokens per second |
-|---|---|
-| RTX 3080 12 GB alone | out of memory |
-| RTX 3080, the table in system RAM with PyTorch's ready-made CPU offload (FSDP2) | out of memory: it brings the table onto the card to use it |
-| RTX 3080, the table in system RAM, the obvious code (`--mode ram-plain`) | 3,220 |
-| RTX 3080, the table in system RAM, the best code we wrote (`--mode ram`) | 4,610 |
-| **RTX 3080 + Radeon RX 470, the table on the RX 470** (`--mode pair`) | **5,060**, the RTX 3080's full speed |
-
-The loss was the same, step for step, in every AdamW setup that ran. The RX 470 does little work here: it looks up the rows,
-gets their gradient back and updates the table, so it keeps pace with the RTX 3080, and about 64 MB cross between the
-cards per three-second step. Whether that went through system RAM or card to card made no difference, and PyTorch's
-own gloo backend, without this repository's library, did nearly as well (`--backend gloo`: 4,970, 2 % slower): here
-the AMD card's memory is what counts, and on an RX 400/500 a PyTorch for it (our image). Limits: the
-table and its optimizer state took 3 GB of the RX 470's 4 GB; a model that needs more moved would put layers on the AMD
-card, which then run at its pace (not measured). An 8-bit optimizer (bitsandbytes) or LoRA would let the RTX 3080
-train this model alone; not measured. Adafactor fits the RTX 3080 alone and ran at 5,060 too, but with the same
-settings its loss went up: another optimizer, to be tuned. All numbers:
-[the report](results/amd.md#training-a-model-too-big-for-the-rtx-3080-every-way-measured).
+On an RX 470 beside an RTX 3080 the RTX 3080 alone ran out of memory, and PyTorch's ready-made CPU offload (FSDP2)
+too. With the table on the RX 470 the model trained at 5,060 tokens per second, the RTX 3080's full speed; with the
+table in system RAM at 4,610 (`--mode ram`, the best code we wrote) and 3,220 (`--mode ram-plain`, the obvious code).
+The loss was the same, step for step. PyTorch's own gloo backend, without this repository's library, did nearly as well
+(`--backend gloo`: 4,970): here the AMD card's memory is what counts, not the link. The table and its optimizer state
+took 3 GB of the RX 470's 4 GB; a model that needs more moved would put layers on the AMD card, at its pace (not
+measured). All numbers, and what was not measured: [RX 400/500: training](amd/rx-400-500.md#training).
 
 <a id="pytorch-and-vllm-step-4"></a>
 ### Step 4: one model in vLLM
@@ -468,11 +425,13 @@ XMEM_NVIDIA=0.95 XMEM_AMD=0.92 VLLM_PP_LAYER_PARTITION=28,4 CUDA_PY=~/venv-cuda/
 Expected: the patch prints `patching file ...` for each file; the run prints the same `ids-sha` for each prompt on
 both cards, then `decode: 128 tokens in ... tok/s`.
 
+The numbers in this command are for a 4 GB AMD card beside a 12 GB NVIDIA card; your card's page has its own
+([RX 400/500's](amd/rx-400-500.md#values-for-a-4-gb-card)).
+
 - `VLLM_PP_LAYER_PARTITION` gives the NVIDIA card (the first number) most of the layers. The AMD card's share must
-  leave it room to work: on a 4 GB card about 2 GB of the model. Yi-1.5-6B has 32 layers; 28,4 put 9.5 GB on the
-  RTX 3080 and 1.8 GB on the RX 470.
+  leave it room to work.
 - `XMEM_NVIDIA` and `XMEM_AMD` are each card's share of its own memory.
-- `--max-batched 1024 --blocks 128` keep a 4 GB card from running out of memory on long prompts.
+- `--max-batched 1024 --blocks 128` keep a small AMD card from running out of memory on long prompts.
 - `--arch MistralForCausalLM` is for Llama-architecture models (Llama, Yi): it runs them on vLLM's own code. Leave it
   out for Qwen models.
 - `--graphs` captures CUDA and HIP graphs: faster generation, a slower start.
@@ -487,8 +446,8 @@ the rest.
 ### Limits of this part
 
 - **One NVIDIA card and one AMD card.** Three or more cards in one job are not supported.
-- **One pair tested:** a Radeon RX 470 4 GB with an RTX 3080 12 GB. Newer AMD cards are not tested; they would use
-  AMD's own ROCm PyTorch instead of our image.
+- **Tested pairs:** [which AMD card](#which-amd-card). Newer AMD cards would use AMD's own ROCm PyTorch instead of
+  our image.
 - **The pair runs at the slower card's pace.** Put most of the model on the NVIDIA card.
 - **vLLM's Python API only.** vLLM's server (`vllm serve`) was not tested across the pair.
 - **How much VRAMShare's memory sharing gains depends on the slots.** With the RTX 3080 behind the chipset, the RX
@@ -498,9 +457,9 @@ the rest.
   with `XCCL_TRANSPORT=vram2` (both directions card to card), 7 % faster at 64 MiB with `auto`'s choice there. vLLM's
   generation and DDP training ran at the same speed on every route, within 4 %
   ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
-- **`XCCL_TRANSPORT=vram2` on an RX 400/500 needs our image built after 2026-12-09** (ROCm with
-  `gfx8-coherent-vram-aperture`) and `amdgpu_nv_peer` loaded. The library checks it at the start and refuses `vram2`
-  otherwise, with the reason; everything else works without it.
+- **`XCCL_TRANSPORT=vram2` needs `amdgpu_nv_peer` loaded**, and on an RX 400/500 our image built after 2026-12-09
+  ([its page](amd/rx-400-500.md#known-problems)). The library checks it at the start and refuses `vram2` otherwise,
+  with the reason; everything else works without it.
 - **Not tested on this pair:** Strata (it runs all cards in one process), SGLang, DeepSpeed (it ran only with two
   NVIDIA cards in the library's test mode), fp8.
 
@@ -530,8 +489,9 @@ each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it
 <a id="limits"></a>
 ## Limits
 
-- **One pair tested:** a Radeon RX 470 4 GB and an RTX 3080 12 GB, on one AMD B550 board, kernel 7.0, NVIDIA's closed
-  driver 580. Newer AMD cards, other boards and other drivers are not tested.
+- **One pair tested so far:** a Radeon RX 470 4 GB and an RTX 3080 12 GB, on one AMD B550 board, kernel 7.0, NVIDIA's
+  closed driver 580 ([which AMD card](#which-amd-card)). Other AMD cards, other boards and other drivers are not
+  tested.
 - **No lookup program uses it yet.** The storage numbers come from the test programs above. llama.cpp's tensor parallel
   uses it ([one model across both cards](#one-model-across-both-cards)).
 - **The module hooks one function of `amdgpu` by name.** A future kernel that renames that function, or changes what
@@ -547,5 +507,18 @@ each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it
 - **Not needed to run one model across both cards.** Stock llama.cpp already splits a model across an NVIDIA and an
   AMD card. VRAMShare adds a tensor-parallel mode that is about 15 % faster at generating after very long prompts,
   and slower at reading them ([the comparison](#one-model-across-both-cards)).
-- **A 4 GB AMD card fills up quickly.** On the test machine a model file larger than the two cards' memory left the
-  AMD card no room for long prompts.
+- **A small AMD card fills up quickly** ([RX 400/500](amd/rx-400-500.md#known-problems)).
+
+<a id="moved-from-this-page"></a>
+## Moved from this page
+
+What was measured on one AMD card, and the values that only fit it, are on that card family's page:
+
+| What | Where it is now |
+|---|---|
+| Every llama.cpp option on an RX 470 beside an RTX 3080, with its numbers | [RX 400/500: llama.cpp](amd/rx-400-500.md#llamacpp) |
+| The offload patch's numbers, server runs and layer splits | [RX 400/500: with the offload patch](amd/rx-400-500.md#llamacpp-offload-patch) |
+| The vLLM table for Yi-1.5-6B | [RX 400/500: vLLM](amd/rx-400-500.md#vllm) |
+| The training table for a model too big for the RTX 3080 | [RX 400/500: training](amd/rx-400-500.md#training) |
+| Building ROCm, PyTorch and vLLM for an RX 400/500, and its three settings | [RX 400/500: what you need](amd/rx-400-500.md#software) |
+| Splits and vLLM settings for a 4 GB AMD card | [RX 400/500: values for a 4 GB card](amd/rx-400-500.md#values-for-a-4-gb-card) |
