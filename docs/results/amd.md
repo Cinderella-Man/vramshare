@@ -8,7 +8,8 @@
   Running one model across both: [the second report](#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp);
   faster prompts with a llama.cpp patch: [the third](#radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts).
   PyTorch and vLLM across both cards, including a model too big for vLLM on the RTX 3080:
-  [the fourth](#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards). Both cards on the CPU's lanes through
+  [the fourth](#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards); training a model too big for the
+  RTX 3080: [every way, measured](#training-a-model-too-big-for-the-rtx-3080-every-way-measured). Both cards on the CPU's lanes through
   a splitter, every route measured, RAM against VRAMShare:
   [the fifth](#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes).
 - **Who it is for:** you own an NVIDIA card and an AMD card and want to know what to expect, or you want the number
@@ -521,3 +522,53 @@ What this means:
   split, without VRAMShare.
 - So the RX 470 helps programs that need vLLM or PyTorch's `nccl` backend with a model just past the NVIDIA card's
   memory. Training such a model across both cards was not measured.
+
+### Training a model too big for the RTX 3080, every way, measured
+
+**The job:** full fine-tuning (every weight trained, AdamW) of Qwen3-0.6B with its own output layer, a copy of its
+embedding trained apart: 0.75 billion parameters, 12.0 GB of training state in the standard recipe (fp32 weights and
+gradients, AdamW's two fp32 moments: 16 bytes per parameter). No common model sits just past the RTX 3080 in this
+recipe: Qwen3-0.6B as shipped (9.5 GB of state) fits it, Qwen3-1.7B (27.5 GB) fits neither card nor both.
+
+**The recipe, the same everywhere:** bf16 autocast over fp32 weights, gradient checkpointing per layer, cross-entropy
+in 512-token chunks, one 2,048-token sequence per micro-batch, eight micro-batches per optimizer step (16,384 tokens),
+AdamW at 1e-5, 12 steps, the median of steps 2-11. Text: 161,060 tokens of English prose, the same windows in every
+run. PyTorch 2.14.1 (CUDA 12.6) on the RTX 3080, 2.14.0 in the RX 470's image. Every process on the RTX 3080 ran with
+`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`: its part sits at the card's limit, and without it, whether AdamW's
+last 594 MiB tensor found room changed from run to run. The model code is plain PyTorch, the same on both cards; its
+loss over the first 2,048 tokens was 2.9778 against 2.9786 from transformers. The script:
+[`tools/amd/nccl-bridge/examples/train_big.py`](../../tools/amd/nccl-bridge/examples/train_big.py).
+
+| Setup | Training, tokens per second | Memory used | Loss at the 12th step |
+|---|---|---|---|
+| RTX 3080 alone, AdamW | out of memory: 10.98 GiB in use when AdamW asked for 594 MiB more | 11.63 GiB card | |
+| RTX 3080, the embedding table in system RAM with PyTorch's FSDP2 CPU offload | out of memory: FSDP2 brings the table and its gradient onto the card for forward and backward | | |
+| RTX 3080, the table in system RAM, plain code (lookup and AdamW on the CPU, dense gradient per micro-batch) | 3,224 | 11.12 GiB; the table's 2.5 GB in RAM | 2.3495 |
+| RTX 3080, the table in system RAM, the best code we wrote (sparse gradient per micro-batch, PyTorch's fused CPU AdamW once per step) | 4,608 (default CPU AdamW: 4,190 / 4,204) | 11.12 GiB | 2.3493 |
+| **RTX 3080 + RX 470, the table on the RX 470** (lookup, gradient and AdamW there; through the NCCL bridge) | **5,056 / 5,057** (`vram`), 5,058 (`host`), 5,051 (`vram2`) | 11.20 GiB; RX 470 3.00 of 4 GiB | 2.3499 |
+| RTX 3080 + RX 470, the same, through PyTorch's own gloo backend instead of the library (`--backend gloo`: each hand-over through system RAM) | 4,965 / 4,969 (the library in the same session: 5,058) | 11.20 GiB; RX 470 3.00 GiB | (random token ids, as below) |
+| RTX 3080 alone, Adafactor instead of AdamW | 5,055 | 7.84 GiB | 2.9702 (went up) |
+
+- **The RX 470 gave the RTX 3080's full speed.** 5,056 tokens per second, the same as the RTX 3080 running the whole
+  model itself (the Adafactor row, whose smaller state fits). The RTX 3080 waited 0.09 s per 3.24-second step for the
+  RX 470, mostly its AdamW step over the table (0.08 s).
+- **System RAM came close with care:** 4,608 tokens per second, 9 % slower, the CPU's AdamW over the 155.6 M-parameter
+  table taking 0.33 s per step. The plain code ran at 3,224, 36 % slower. PyTorch's ready-made offload, FSDP2, did not
+  fit at all.
+- **The route between the cards made no difference:** about 64 MB per step crossed between them, so system RAM
+  (`host`), one way into the RTX 3080's memory (`vram`, `auto`'s choice) and both ways card to card (`vram2`) all ran
+  at 5,051-5,058. PyTorch's own gloo backend, without this repository's library, ran at 4,965-4,969, 2 % slower. Here
+  the RX 470 serves as memory plus a little work, not as a fast link; what made it usable at all is a PyTorch for the
+  RX 470, which AMD no longer ships (our build).
+- **The same training:** the per-step losses of the pair and the system-RAM runs agree within 0.0015 at every step
+  (2.91825 at step 0 in all). Adafactor is another optimizer: with the same settings its loss went up (2.97 against
+  AdamW's 2.35 at the 12th step); it fits and is fast, but needs its own tuning.
+- **Run as a reader would** (`run-pair.sh`, `XCCL_TRANSPORT=auto`, the RX 470's power level at its default, random token
+  ids): 5,072 tokens per second on the pair, 4,558 with `--mode ram`, 3,197 with `--mode ram-plain`, 5,062 with
+  `--mode adafactor`, `--mode alone` and `--mode fsdp-offload` out of memory; `--backend gloo` 4,965 and 4,969 around
+  the library's 5,058.
+- **Not measured:** an 8-bit optimizer (bitsandbytes) or LoRA, either of which would let the RTX 3080 train this model
+  alone; a model needing more than the RX 470's 4 GB, which would put layers on the RX 470 at its pace.
+
+Our test rig, 2026-12-09, both cards on the CPU's lanes as above, the machine otherwise idle (2 x 4 GB DDR4-2667, dual
+channel).

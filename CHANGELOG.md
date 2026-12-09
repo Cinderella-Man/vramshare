@@ -13,6 +13,12 @@
   RTX 3080 generated 37-40 tokens per second across it and a Radeon RX 470. (Corrected the same day: against 5, not 1.2,
   with vLLM's own CPU offload at its smallest; llama.cpp runs that model on the RTX 3080 alone at 69, the fair
   comparison is [every way, measured](docs/results/amd.md#a-model-too-big-for-vllm-on-the-rtx-3080-every-way-measured).)
+- **Training a model too big for the NVIDIA card**, with its embedding table on the AMD card:
+  `tools/amd/nccl-bridge/examples/train_big.py`, steps on [docs/amd.md](docs/amd.md#training-a-model-too-big-for-the-nvidia-card).
+  On the test machine a 0.75-billion-parameter model (12 GB of AdamW training state) ran out of memory on the RTX
+  3080 alone and trained at its full speed with the RX 470 beside it, 5,060 tokens per second, against 4,610 with the
+  table in system RAM (the best code we wrote) and 3,220 with plain code; PyTorch's own gloo backend instead of the
+  library: 4,970 ([every way, measured](docs/results/amd.md#training-a-model-too-big-for-the-rtx-3080-every-way-measured)).
 - **The Radeon RX 400/500 software** for it, ROCm, PyTorch and vLLM built from upstream sources with reviewed patches:
   [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/gfx803/tools/gfx803-build), branch `gfx803`.
 - **The bridge, faster when the NVIDIA card sits behind the chipset**: `auto` reads the slot layout and takes system RAM

@@ -341,7 +341,8 @@ this change stopped instead, with `device lost` after `Not enough memory for com
 
 - **What you get:** PyTorch training and vLLM run one job across your NVIDIA card and your AMD card, with no change to
   them, the way they run across two NVIDIA cards. The gain is memory: a model too big for vLLM or PyTorch on the
-  NVIDIA card runs across both, far faster than with the rest of it in system RAM.
+  NVIDIA card runs across both. In vLLM 7 times faster than with part of it in system RAM; in training at the NVIDIA
+  card's full speed, 10 % faster than the best we could do with system RAM ([step 3](#pytorch-and-vllm-step-3)).
 - **Who it is for:** one NVIDIA card and one AMD card, and a model or a training job that does not fit the NVIDIA card.
 - **What you need first:** Docker; a CUDA PyTorch on the machine (and vLLM 0.35.0 for step 4); `nvcc` and the Vulkan
   headers; a ROCm PyTorch for the AMD card. AMD no longer ships one for the Radeon RX 400/500 series (RX 470, 480,
@@ -411,6 +412,43 @@ CUDA_PY=~/venv-cuda/bin/python examples/run-pair.sh examples/train_check.py --mo
 Expected: a `median step` line from each card and `exit: nvidia rank 0, amd rank 0`. Your own training script runs the
 same way: `run-pair.sh your_script.py`, with `torch.distributed.init_process_group("nccl")` as on NVIDIA cards.
 `--mode fsdp` runs FSDP2.
+
+<a id="training-a-model-too-big-for-the-nvidia-card"></a>
+**A model too big for the NVIDIA card.** [`examples/train_big.py`](../tools/amd/nccl-bridge/examples/train_big.py)
+fully fine-tunes a Qwen3 model with its embedding table (one vector for each of the 152,000 tokens it knows) and that
+table's optimizer state on the AMD card, and everything else on the NVIDIA card. It uses Qwen3-0.6B with its own output layer: 0.75 billion
+parameters, 12 GB of training state with AdamW, more than an RTX 3080 holds. Download the model first
+(`hf download Qwen/Qwen3-0.6B`), then:
+
+```bash
+M=$(ls -d ~/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/*/ | head -1)
+CUDA_PY=~/venv-cuda/bin/python examples/run-pair.sh examples/train_big.py --mode pair --model $M
+```
+
+Expected: a line per step with the loss and the tokens per second, then `RESULT pair: median ... tokens/s` and `exit:
+nvidia rank 0, amd rank 0`. For comparison on the NVIDIA card alone: `~/venv-cuda/bin/python examples/train_big.py
+--mode ram --model $M` keeps the table in system RAM, `--mode alone` shows the out-of-memory. It trains on random
+token ids, which measure the speed just as well; `--text <file>` trains on your text (it needs the `tokenizers` package
+on both sides).
+
+| Qwen3-0.6B with its own output layer, training on the test machine | Tokens per second |
+|---|---|
+| RTX 3080 12 GB alone | out of memory |
+| RTX 3080, the table in system RAM with PyTorch's ready-made CPU offload (FSDP2) | out of memory: it brings the table onto the card to use it |
+| RTX 3080, the table in system RAM, the obvious code (`--mode ram-plain`) | 3,220 |
+| RTX 3080, the table in system RAM, the best code we wrote (`--mode ram`) | 4,610 |
+| **RTX 3080 + Radeon RX 470, the table on the RX 470** (`--mode pair`) | **5,060**, the RTX 3080's full speed |
+
+The loss was the same, step for step, in every AdamW setup that ran. The RX 470 does little work here: it looks up the rows,
+gets their gradient back and updates the table, so it keeps pace with the RTX 3080, and about 64 MB cross between the
+cards per three-second step. Whether that went through system RAM or card to card made no difference, and PyTorch's
+own gloo backend, without this repository's library, did nearly as well (`--backend gloo`: 4,970, 2 % slower): here
+the AMD card's memory is what counts, and on an RX 400/500 a PyTorch for it (our image). Limits: the
+table and its optimizer state took 3 GB of the RX 470's 4 GB; a model that needs more moved would put layers on the AMD
+card, which then run at its pace (not measured). An 8-bit optimizer (bitsandbytes) or LoRA would let the RTX 3080
+train this model alone; not measured. Adafactor fits the RTX 3080 alone and ran at 5,060 too, but with the same
+settings its loss went up: another optimizer, to be tuned. All numbers:
+[the report](results/amd.md#training-a-model-too-big-for-the-rtx-3080-every-way-measured).
 
 <a id="pytorch-and-vllm-step-4"></a>
 ### Step 4: one model in vLLM

@@ -69,6 +69,7 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
 |---|---|
 | [`examples/torch_check.py`](examples/torch_check.py) | every `torch.distributed` operation through the `nccl` backend, against values computed on the CPU: 471 checks |
 | [`examples/train_check.py`](examples/train_check.py) | a small training job with DDP or FSDP2 across both cards, against the same job on one card |
+| [`examples/train_big.py`](examples/train_big.py) | full fine-tuning of a model too big for the NVIDIA card, its embedding table on the AMD card (`--mode pair`), or in system RAM, or on the NVIDIA card alone, for comparison ([results](../../../docs/results/amd.md#training-a-model-too-big-for-the-rtx-3080-every-way-measured)) |
 | [`examples/vllm_pair.py`](examples/vllm_pair.py) | one model in vLLM on one card, or across both (`--tp 2`, `--pp 2`); prints the token ids per prompt and the speed |
 | [`examples/run-pair.sh`](examples/run-pair.sh) | starts a script on both cards with the library and the settings |
 
