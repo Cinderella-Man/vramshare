@@ -30,6 +30,7 @@ already works, so this table lists every pair from this repository and from the 
 | [RTX 2060 + RTX 3060](#rtx-2060--rtx-3060) | Turing + Ampere | works with workarounds | **works** |
 | [Three RTX 3090s](#three-rtx-3090s) | Ampere | works | **works** |
 | [Radeon RX 470 + RTX 3080 12 GB](#radeon-rx-470--rtx-3080-12-gb) | AMD Polaris + NVIDIA Ampere | not possible (two vendors) | **works**: each card reads and writes the other's memory; PyTorch and vLLM run across both; the AMD card on CPU lanes, in a slot not split |
+| [Radeon RX 6800 XT + RTX 3080 12 GB](#radeon-rx-6800-xt--rtx-3080-12-gb) | AMD RDNA 2 + NVIDIA Ampere | not possible (two vendors) | **works**: each card reads and writes the other's memory; PyTorch across both, DDP 20 % faster with VRAMShare; the AMD card kept awake with a big model on it |
 | [RTX 3080 12 GB + RTX 3080 10 GB](#pairs-vramshare-has-not-run-on) | Ampere | works | not tested |
 | [RTX 2060 + GTX 1650 SUPER](#pairs-vramshare-has-not-run-on) | Turing | works | not tested |
 | [Two P106-090s](#pairs-vramshare-has-not-run-on) | Pascal | works | not tested |
@@ -242,6 +243,24 @@ An AMD card beside an NVIDIA card, on the test rig's B550 board, NVIDIA's closed
   - Limits: the RX 470 must sit on CPU lanes (behind the chipset its memory is read at 0.55 GB/s); on a split slot it
     started only with the BIOS's Re-Size BAR on. No lookup program uses it yet: only the test programs ran
     ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).
+- **CUDA P2P: not possible.** CUDA does not run on AMD cards.
+
+### Radeon RX 6800 XT + RTX 3080 12 GB
+
+The same board and splitter as the RX 470's fifth report, NVIDIA's closed driver 580 (2026-12-09). The page for this
+card family: [amd/rx-6000.md](amd/rx-6000.md).
+
+- **VRAMShare: works.**
+  - Each card reads and writes the other's memory, every word checked; the RX 6800 XT writes into the RTX 3080's at
+    3.6 GB/s, the RTX 3080 reads the RX 6800 XT's at about 2 GB/s.
+  - PyTorch across both with this repository's NCCL bridge (AMD's ROCm 10.2 / PyTorch 2.15 image on the RX 6800 XT):
+    471 of 471 operations right; DDP training 20 % faster with VRAMShare than through system RAM (71 against 88 ms a
+    step). It needs `amdgpu_nv_peer` built with `pahole`, which maps the NVIDIA card's memory uncached for this card.
+  - llama.cpp across both (stock): Qwen3.8-27B IQ4_XS at 31 tokens per second, against 9 on the RTX 3080 with the rest
+    on the CPU; Q8_0 (27.7 GB) at 18.
+  - Limits: keep the card awake with a model on it (an idle card moves its video memory into system RAM; on this 8 GB
+    machine that ran it out of memory); a single read of its memory from the RTX 3080 takes 10-18 µs. vLLM not tested
+    ([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 - **CUDA P2P: not possible.** CUDA does not run on AMD cards.
 
 ## Not tested yet

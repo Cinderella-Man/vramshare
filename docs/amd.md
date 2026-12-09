@@ -26,6 +26,13 @@ Measured with a Radeon RX 470 4 GB beside an RTX 3080 12 GB:
   trained at its full speed, 10 % faster than with part of it in system RAM
   ([PyTorch and vLLM across both cards](#pytorch-and-vllm-across-both-cards)).
 
+Measured with a Radeon RX 6800 XT 16 GB beside the same RTX 3080 ([its page](amd/rx-6000.md)):
+
+- **A 27B model too big for the NVIDIA card, in llama.cpp:** 31 tokens per second across both, against 9 with the rest
+  on the CPU; stock llama.cpp. An 8-bit file of it (27.7 GB) runs across both at 18.
+- **PyTorch training across both:** 20 % faster with VRAMShare's memory sharing than through system RAM (a DDP step of
+  71 against 88 ms).
+
 **No lookup program uses it yet.** The storage numbers come from test programs. A program that keeps a table in the
 AMD card's memory needs a few lines of code for it ([how](#for-program-authors)).
 
@@ -34,12 +41,12 @@ AMD card's memory needs a few lines of code for it ([how](#for-program-authors))
 
 The steps on this page are the same for every AMD card. What changes with the card: where its PyTorch comes from, a
 few settings, how much of a model fits on it, and every number. Its family's page has those; the commands below carry
-the values of the card we tested.
+an RX 400/500's values, and the RX 6000 page gives its own.
 
 | Your AMD card | Storage and llama.cpp | PyTorch and vLLM | Tested | Its page |
 |---|---|---|---|---|
 | Radeon RX 470, 480, 570, 580 (also RX 460, 550, 560, 590: AMD's chip code `gfx803`) | yes: Linux's `amdgpu` and Vulkan | our ROCm build: AMD no longer ships one | an RX 470 4 GB beside an RTX 3080, five reports | [RX 400/500](amd/rx-400-500.md) |
-| Radeon RX 6800, 6800 XT, 6900 XT (`gfx1030`) | should: `amdgpu` and Vulkan | AMD's own ROCm should run them (the same chip code as the Radeon PRO W6800 on AMD's list) | not yet: an RX 6800 is next | when tested |
+| Radeon RX 6800, 6800 XT, 6900 XT (`gfx1030`) | yes: `amdgpu` and Vulkan | AMD's own ROCm and PyTorch image | an RX 6800 XT 16 GB beside an RTX 3080, one report | [RX 6000](amd/rx-6000.md) |
 | Other Radeon cards from the RX 400 series on | should | as far as AMD's ROCm supports the card | not tested | |
 
 Tested another pair? [Open an issue](https://github.com/Cinderella-Man/vramshare/issues) with what you ran: every tested
@@ -86,6 +93,9 @@ needs nothing from this page. Every number, the machine and the second slot layo
   ([troubleshooting](troubleshooting.md#an-amd-card-does-not-come-up-in-a-split-cpu-slot)). NVIDIA cards worked on the
   split slot either way.
 - **The AMD card must run on Linux's own `amdgpu` driver**, the default for Radeon cards from the RX 400 series on.
+- **A big model on the AMD card needs the card kept awake.** An idle AMD card suspends itself after about 5 seconds,
+  and `amdgpu` first copies its video memory into system RAM. With more on the card than the RAM has free, the machine
+  runs out of memory ([step 4](#try-it); [troubleshooting](troubleshooting.md#the-machine-runs-out-of-memory-when-a-model-sits-idle-on-an-amd-card)).
 - **The kernel must allow it.** Ubuntu's kernels do: `CONFIG_PCI_P2PDMA` and `CONFIG_DMABUF_MOVE_NOTIFY` set.
 - **NVIDIA's driver as it is.** Tested with NVIDIA's closed driver 580. Nothing of NVIDIA's is replaced for this
   direction: the NVIDIA card reading the AMD card.
@@ -106,25 +116,33 @@ These steps load the module until the next reboot and run the storage test. Noth
    Expected: the AMD card is **not** listed under the chipset's bridge. On an AMD board that is the branch with the
    chipset's USB and SATA controllers.
    If it is, move it to a CPU slot before going on; the test still runs, at a fifth of the speed.
-3. **Build and load the module for AMD's driver.** It tells `amdgpu` that NVIDIA cards may have its video memory.
+3. **Build and load the module for AMD's driver.** It tells `amdgpu` that NVIDIA cards may have its video memory, and
+   on an RX 6000 or newer it maps the NVIDIA card's memory uncached, so that card's writes arrive in order. `dwarves`
+   brings `pahole`, which the build needs for that second part.
    ```bash
-   sudo apt install build-essential linux-headers-$(uname -r)
+   sudo apt install build-essential linux-headers-$(uname -r) dwarves
    make -C tools/amd
    sudo insmod tools/amd/amdgpu_nv_peer.ko
-   sudo dmesg | tail -2
+   sudo dmesg | tail -4
    ```
-   Expected: `amdgpu_nv_peer: NVIDIA importers of amdgpu dma-bufs get VRAM (peer2peer) where amdgpu allows P2P`.
+   Expected: `amdgpu_nv_peer: NVIDIA importers of amdgpu dma-bufs get VRAM (peer2peer) where amdgpu allows P2P` and
+   `imports of NVIDIA VRAM mapped uncached (gmc_v10_0_get_vm_pte)`. If it says `built without BTF (pahole)`, an RX 400/500
+   is fine; an RX 6000 or newer needs `pahole` and a rebuild.
    If `insmod` says `Key was rejected by service`, Secure Boot is on and the module must be signed first
    ([Secure Boot, MOK](glossary.md#secure-boot-mok)). If the log says `cannot probe amdgpu_dma_buf_attach`, see
    [the limits](#limits).
-4. **Keep the AMD card at full speed (optional).** By default an idle AMD card slows itself and its slot down, and
-   reads from it come out about 13 % slower. This holds it at full speed until the next reboot:
+4. **Keep the AMD card awake, and at full speed (optional).** By default an idle AMD card suspends itself after about 5
+   seconds, and `amdgpu` first copies everything in its video memory into system RAM: with a big model on the card that
+   can run the machine out of memory. Its clocks and slot also slow down, and reads from it come out about 13 % slower.
+   The first line below keeps it awake (needed with a model bigger than your free RAM); the second holds it at full
+   speed (optional); both until the next reboot:
    ```bash
    D=$(dirname $(grep -ls 0x1002 /sys/class/drm/card*/device/vendor | head -1))
    echo on | sudo tee $D/power/control
    echo high | sudo tee $D/power_dpm_force_performance_level
    ```
-   Expected: `cat $D/current_link_speed` says `8.0 GT/s PCIe` (PCIe 3.0) or more. To undo, write `auto` to both files.
+   Expected: `cat $D/power/runtime_status` says `active`, and `cat $D/current_link_speed` says `8.0 GT/s PCIe` (PCIe
+   3.0) or more. To undo, write `auto` to both files; the kernel option `amdgpu.runpm=0` keeps it awake for good.
 5. **Run the storage test.** It needs the CUDA toolkit and the Vulkan headers (`libvulkan-dev`).
    ```bash
    cd tools/amd

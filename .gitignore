@@ -5,6 +5,15 @@ tools/keep_busy
 tools/bar1_probe
 tools/p2p_iomem
 
+# amdgpu_nv_peer's build: kernel module objects and the offsets header made from the running kernel's BTF
+tools/amd/amdgpu_offsets.h
+tools/amd/*.ko
+tools/amd/*.o
+tools/amd/*.mod*
+tools/amd/.*.cmd
+tools/amd/Module.symvers
+tools/amd/modules.order
+
 # llama.cpp benchmark: local runs (logs hold paths and the hostname)
 benchmarks/llama/results/local/
 __pycache__/

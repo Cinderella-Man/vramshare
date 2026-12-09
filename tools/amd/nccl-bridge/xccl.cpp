@@ -1950,6 +1950,12 @@ XAPI ncclResult_t ncclAllToAllv(const void* send, const size_t sendcounts[], con
   x.lcSrc = (const char*)send + sdispls[r] * ts; x.lcDst = (char*)recv + rdispls[r] * ts; x.lcBytes = sendcounts[r] * ts;
   return submit(c, 0, x, st, "ncclAllToAllv");
 }
+// RCCL in ROCm 10.2 also names it ncclAlltoAllv (as ncclAlltoAll); PyTorch 2.15's ROCm build calls that one for an
+// uneven all_to_all_single.
+XAPI ncclResult_t ncclAlltoAllv(const void* send, const size_t sendcounts[], const size_t sdispls[], void* recv,
+                                const size_t recvcounts[], const size_t rdispls[], ncclDataType_t t, ncclComm_t c, gpuStream_t st) {
+  return ncclAllToAllv(send, sendcounts, sdispls, recv, recvcounts, rdispls, t, c, st);
+}
 XAPI ncclResult_t ncclGather(const void* send, void* recv, size_t count, ncclDataType_t t, int root, ncclComm_t c, gpuStream_t st) {
   Xfer x;
   size_t ts = type_size(t);

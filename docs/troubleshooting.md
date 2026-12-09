@@ -28,6 +28,9 @@
 | An AMD card imports an NVIDIA card's memory, then its first copy fails: `Not enough memory for command submission`, `VK_ERROR_DEVICE_LOST` | [An AMD card cannot use an NVIDIA card's memory](#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission) |
 | An NVIDIA card reads an AMD card's memory at about 0.5 GB/s, whatever the size | [Reading an AMD card behind the chipset](#reading-an-amd-card-behind-the-chipset-about-05-gbs) |
 | llama.cpp across an NVIDIA and an AMD card generates at a few tokens per second; the AMD card's `mem_info_gtt_used` grew | [llama.cpp with an AMD card: generation crawls](#llamacpp-with-an-amd-card-generation-crawls-at-about-5-tokens-a-second) |
+| The machine slows down and stops answering while a model sits idle on an AMD card; the kernel log says `Out of memory: Killed process`; the AMD card's `mem_info_gtt_used` grows as `mem_info_vram_used` falls | [Out of memory with a model idle on an AMD card](#the-machine-runs-out-of-memory-when-a-model-sits-idle-on-an-amd-card) |
+| PyTorch or the NCCL bridge across an NVIDIA card and an RX 6000 (or newer) card: wrong values from about 4 MB up with `XCCL_TRANSPORT=vram` or `vram2`, right through system RAM | [Wrong results card to card with an RX 6000](#wrong-results-card-to-card-with-an-rx-6000-or-newer) |
+| PyTorch 2.15 on the AMD card and an older PyTorch on the NVIDIA card: both wait at the start, then `bootstrap socket ... Connection timed out` or `Failed to recv, got 0 bytes` from `ProcessGroupNCCL2` | [PyTorch 2.15 beside an older PyTorch](#pytorch-215-beside-an-older-pytorch-both-sides-wait-at-the-start) |
 | PyTorch or vLLM across an NVIDIA and an AMD card: both sides wait without a message; `VRAMShare's nvidia-drm is not loaded`; `hipErrorLaunchOutOfResources` on a 4 GB AMD card; `a transfer timed out waiting for the peer` | [PyTorch or vLLM across an NVIDIA and an AMD card](#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails) |
 | An NVIDIA card's Vulkan import of an AMD card's buffer fails: `VK_ERROR_OUT_OF_DEVICE_MEMORY` (`ErrorOutOfDeviceMemory`) | [The NVIDIA card cannot import an AMD buffer](#the-nvidia-card-cannot-import-an-amd-buffer-vk_error_out_of_device_memory) |
 | llama.cpp's tensor parallel with VRAMShare: `radv/amdgpu: Not enough memory for command submission.`, then `device lost on Vulkan0` | [An AMD card cannot use an NVIDIA card's memory](#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission) |
@@ -693,6 +696,73 @@ known yet.
 
 **How it was found:** an RTX 3080 and a Radeon RX 470, Qwen3.8-27B, 2026-12-07: 5 tokens per second without `-ts`,
 28 with `-ts 11,2` ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
+
+## The machine runs out of memory when a model sits idle on an AMD card
+
+**You see:** with a model loaded on an AMD card, the machine slows down and stops answering, often a few seconds after
+the model finished loading (llama.cpp compiling its shaders) or during a pause between prompts. After a restart,
+`journalctl -b -1 -k | grep -i "out of memory"` shows `Out of memory: Killed process`. While it happens, the AMD card's
+`mem_info_gtt_used` (in `/sys/class/drm/card*/device/`) grows as its `mem_info_vram_used` falls.
+
+**What it means:** an idle AMD card suspends itself after about 5 seconds to save power, and `amdgpu` first copies
+everything in its video memory into system RAM (and back when it wakes). When the model on the card is bigger than the
+free system RAM, the machine runs out of memory.
+
+**What to do:** keep the card awake while a model is on it, until the next reboot:
+
+```bash
+D=$(dirname $(grep -ls 0x1002 /sys/class/drm/card*/device/vendor | head -1))
+echo on | sudo tee $D/power/control
+```
+
+Expected: `cat $D/power/runtime_status` stays `active` when idle. The kernel option `amdgpu.runpm=0` does the same for
+good. With enough free RAM the machine survives, but every pause still moves the whole model out and back: keep the
+card awake there too.
+
+**How it was found:** a Radeon RX 6800 XT 16 GB on a machine with 8 GB of RAM, Qwen3.8-27B (10-14 GB on the card) in
+llama.cpp, 2026-12-09: the machine stopped answering twice; with the card awake the same runs went through, and a
+0.6 GB model showed the move: 687 MiB from video memory to system RAM 5 seconds after it went idle
+([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+
+## Wrong results card to card with an RX 6000 or newer
+
+**You see:** the NCCL bridge's test (`xccl_test`) or `examples/torch_check.py` reports wrong values, from calls of
+about 4 MB up, with `XCCL_TRANSPORT=vram` or `vram2`; the same through system RAM (`host`) is right. The AMD card is a
+Radeon RX 6000 or newer.
+
+**What it means:** this AMD card caches its writes into the NVIDIA card's memory and sends them on later, out of order,
+some after the signal that says the data is there. `amdgpu_nv_peer` maps that memory uncached for these cards, but
+only when it was built with `pahole`; built without it, it says `built without BTF (pahole)` when it loads.
+
+**What to do:** install `pahole` and rebuild the module:
+
+```bash
+sudo apt install dwarves
+make -C tools/amd clean && make -C tools/amd
+sudo rmmod amdgpu_nv_peer; sudo insmod tools/amd/amdgpu_nv_peer.ko
+sudo dmesg | grep amdgpu_nv_peer | tail -3
+```
+
+Expected: `imports of NVIDIA VRAM mapped uncached (gmc_v10_0_get_vm_pte)` (or `gmc_v11_0`). Then the test passes on
+every route.
+
+**How it was found:** a Radeon RX 6800 XT with an RTX 3080, 2026-12-09: 61 to 189 of the test's 1,106 checks failed on
+`vram` and `vram2`, 0 on `host`; with the uncached mapping 0 on every route
+([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)). An RX 400/500 does not need it.
+
+## PyTorch 2.15 beside an older PyTorch: both sides wait at the start
+
+**You see:** PyTorch 2.15 on the AMD card (AMD's ROCm image) and PyTorch 2.14 on the NVIDIA card, `nccl` backend through
+this repository's library: both sides wait at the first collective; then the NVIDIA side reports `bootstrap socket ...
+Connection timed out` and the AMD side `Failed to recv, got 0 bytes` from `ProcessGroupNCCL2`.
+
+**What it means:** PyTorch 2.15 starts its NCCL group a new way (`nccl2`), which 2.14 does not follow.
+
+**What to do:** set `TORCH_DIST_USE_NCCL2=0` on both sides; `run-pair.sh` does. It keeps 2.15 on the classic group,
+which both versions have.
+
+**How it was found:** an RX 6800 XT with AMD's `rocm/pytorch` ROCm 10.2 / PyTorch 2.15 image beside PyTorch 2.14.1 on an
+RTX 3080, 2026-12-09; with the setting, 471 of 471 operations right on both sides.
 
 ## The NVIDIA card cannot import an AMD buffer: `VK_ERROR_OUT_OF_DEVICE_MEMORY`
 

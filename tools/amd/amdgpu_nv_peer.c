@@ -19,15 +19,29 @@
  * amdgpu: a kprobe on amdgpu_dma_buf_attach() (static, but its address is taken for amdgpu_dmabuf_ops, so it is
  * never inlined). amdgpu must be loaded first.
  *
+ * The other direction, an AMD card writing into an NVIDIA card's VRAM (a dma-buf nvidia-drm exported, imported by
+ * amdgpu/KFD): KFD maps an import without its COHERENT/UNCACHED flags, so on GFX10/11 the pages get MTYPE NC and the
+ * AMD card's L2 (write-back) keeps its writes, which reach the NVIDIA card in eviction order, after the flag that
+ * says they are there (found with an RX 6800, gfx1030; the RX 400/500 have no per-page cache type). A kretprobe on
+ * gmc_v10_0_get_vm_pte / gmc_v11_0_get_vm_pte(adev, vm, bo, vm_flags, *flags) sets MTYPE UC in the PTE flags of
+ * buffers that nvidia_drm exported. amdgpu_bo's offset of its ttm_buffer_object is private: the build reads it
+ * from the running kernel's BTF (gen-offsets.sh, pahole) into amdgpu_offsets.h.
+ *
  * Build: make (in this folder)     Load: sudo insmod amdgpu_nv_peer.ko     Unload: sudo rmmod amdgpu_nv_peer
  */
+#include <drm/drm_gem.h>
+#include <drm/ttm/ttm_bo.h>
 #include <linux/atomic.h>
 #include <linux/dma-buf.h>
 #include <linux/kprobes.h>
 #include <linux/module.h>
 #include <linux/pci.h>
+#include <linux/string.h>
+
+#include "amdgpu_offsets.h"
 
 static atomic_t marked = ATOMIC_INIT(0);
+static atomic_t uncached = ATOMIC_INIT(0);
 
 static int amdgpu_nv_peer_pre(struct kprobe *p, struct pt_regs *regs)
 {
@@ -52,6 +66,59 @@ static struct kprobe amdgpu_nv_peer_kp = {
 	.pre_handler = amdgpu_nv_peer_pre,
 };
 
+#define PTE_MTYPE_NV10_SHIFT 48 /* AMDGPU_PTE_MTYPE_NV10, GFX10 and GFX11 */
+#define PTE_MTYPE_NV10_MASK (7ULL << PTE_MTYPE_NV10_SHIFT)
+#define MTYPE_UC 3ULL
+
+/* Is this amdgpu_bo an import of a dma-buf that nvidia_drm exported? */
+static bool nv_import(void *bo)
+{
+	struct ttm_buffer_object *tbo = (void *)((char *)bo + (AMDGPU_BO_TBO_OFFSET < 0 ? 0 : AMDGPU_BO_TBO_OFFSET));
+	struct drm_gem_object *obj = &tbo->base;
+	struct dma_buf *db = NULL;
+
+	if (obj->import_attach)
+		db = obj->import_attach->dmabuf;
+	return db && db->owner && !strcmp(module_name(db->owner), "nvidia_drm");
+}
+
+struct pte_call {
+	u64 *flags;
+};
+
+static int nv_pte_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	/* gmc_v1x_0_get_vm_pte(adev, vm, bo, vm_flags, u64 *flags) */
+	struct pte_call *c = (void *)ri->data;
+	void *bo = (void *)regs_get_kernel_argument(regs, 2);
+
+	c->flags = (u64 *)regs_get_kernel_argument(regs, 4);
+	return (bo && c->flags && nv_import(bo)) ? 0 : 1; /* non-zero: no return handler */
+}
+
+static int nv_pte_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct pte_call *c = (void *)ri->data;
+
+	*c->flags = (*c->flags & ~PTE_MTYPE_NV10_MASK) | (MTYPE_UC << PTE_MTYPE_NV10_SHIFT);
+	if (atomic_inc_return(&uncached) <= 4)
+		pr_info("amdgpu_nv_peer: an import of NVIDIA VRAM mapped uncached (MTYPE UC)\n");
+	return 0;
+}
+
+static struct kretprobe nv_pte_krp[] = {
+	{ .kp.symbol_name = "gmc_v10_0_get_vm_pte", .entry_handler = nv_pte_entry, .handler = nv_pte_ret,
+	  .data_size = sizeof(struct pte_call), .maxactive = 64 },
+	{ .kp.symbol_name = "gmc_v11_0_get_vm_pte", .entry_handler = nv_pte_entry, .handler = nv_pte_ret,
+	  .data_size = sizeof(struct pte_call), .maxactive = 64 },
+};
+static bool nv_pte_on[ARRAY_SIZE(nv_pte_krp)];
+#if AMDGPU_BO_TBO_OFFSET < 0
+#define NV_PTE_HOOK 0 /* built without the running kernel's BTF: amdgpu_bo's layout is unknown */
+#else
+#define NV_PTE_HOOK 1
+#endif
+
 static int __init amdgpu_nv_peer_init(void)
 {
 	int ret = register_kprobe(&amdgpu_nv_peer_kp);
@@ -61,13 +128,24 @@ static int __init amdgpu_nv_peer_init(void)
 		return ret;
 	}
 	pr_info("amdgpu_nv_peer: NVIDIA importers of amdgpu dma-bufs get VRAM (peer2peer) where amdgpu allows P2P\n");
+	if (!NV_PTE_HOOK)
+		pr_warn("amdgpu_nv_peer: built without BTF (pahole): on an RX 6000/7000 card, its writes into NVIDIA VRAM can arrive out of order; install pahole (dwarves) and rebuild\n");
+	for (size_t i = 0; NV_PTE_HOOK && i < ARRAY_SIZE(nv_pte_krp); i++) {
+		nv_pte_on[i] = register_kretprobe(&nv_pte_krp[i]) == 0;
+		if (nv_pte_on[i])
+			pr_info("amdgpu_nv_peer: imports of NVIDIA VRAM mapped uncached (%s)\n", nv_pte_krp[i].kp.symbol_name);
+	}
 	return 0;
 }
 
 static void __exit amdgpu_nv_peer_exit(void)
 {
+	for (size_t i = 0; i < ARRAY_SIZE(nv_pte_krp); i++)
+		if (nv_pte_on[i])
+			unregister_kretprobe(&nv_pte_krp[i]);
 	unregister_kprobe(&amdgpu_nv_peer_kp);
-	pr_info("amdgpu_nv_peer: unloaded after marking %d attachments\n", atomic_read(&marked));
+	pr_info("amdgpu_nv_peer: unloaded after marking %d attachments and %d uncached PTE updates\n",
+		atomic_read(&marked), atomic_read(&uncached));
 }
 
 module_init(amdgpu_nv_peer_init);

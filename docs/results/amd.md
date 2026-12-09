@@ -26,6 +26,7 @@
 | Radeon RX 470 4 GB | RTX 3080 12 GB | as the second | the offload patch, faster prompts | 2026-12-07 and 08 | works | [third](#radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts) |
 | Radeon RX 470 4 GB | RTX 3080 12 GB | as the second | PyTorch and vLLM across both | 2026-12-09 | works with limits | [fourth](#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards) |
 | Radeon RX 470 4 GB | RTX 3080 12 GB | both on the CPU's lanes through a splitter, PCIe 3.0 x4 each | every route, RAM against VRAMShare; a model and a training job too big for the RTX 3080, every way | 2026-12-09 | works | [fifth](#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes) |
+| Radeon RX 6800 XT 16 GB ([RX 6000](../amd/rx-6000.md)) | RTX 3080 12 GB | as the fifth | storage, copies, the NCCL bridge, PyTorch (DDP 20 % faster with VRAMShare), llama.cpp every way | 2026-12-09 | works | [sixth](#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes) |
 
 <a id="radeon-rx-470--rtx-3080-12-gb"></a>
 ## Radeon RX 470 + RTX 3080 12 GB, AMD B550 board (works with limits)
@@ -584,3 +585,121 @@ loss over the first 2,048 tokens was 2.9778 against 2.9786 from transformers. Th
 
 Our test rig, 2026-12-09, both cards on the CPU's lanes as above, the machine otherwise idle (2 x 4 GB DDR4-2667, dual
 channel).
+
+<a id="radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes"></a>
+## Radeon RX 6800 XT + RTX 3080 12 GB: both cards on the CPU's lanes, through a splitter (works)
+
+**In short:** an RX 6800 XT in the RX 470's place, on the same splitter. Everything that ran with the RX 470 ran, with
+three fixes on the way: `amdgpu_nv_peer` maps the NVIDIA card's memory uncached for this card (without it the NCCL
+bridge gave wrong results card to card), the bridge answers `ncclAlltoAllv`, and `run-pair.sh` keeps PyTorch 2.15 on
+its classic NCCL group. With this faster card VRAMShare's memory sharing made PyTorch's DDP training 20 % faster than
+through system RAM. In llama.cpp a 27B model too big for the RTX 3080 ran at 31 tokens per second across both,
+against 9 with the rest on the CPU. An idle card moves its video memory into system RAM: keep it awake.
+
+| | |
+|---|---|
+| Cards | NVIDIA GeForce RTX 3080 12 GB behind root port 00:03.3; XFX Speedster MERC 319 Radeon RX 6800 XT 16 GB (Navi 21, gfx1030, 72 compute units) behind 00:03.4, its own PCIe switch in front of the GPU; both through the passive x16-to-4x4 splitter in PCI_E1, PCIe 3.0 x4 each (the RX 6800 XT drops to 2.5 GT/s x1 when idle); the chipset slot empty |
+| Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB RAM (2 x 4 GB DDR4-2667). BIOS as in the fifth report: x4+x4+x4+x4, Gen3, Re-Size BAR on (the RX 6800 XT's 16 GB window, all of its memory), Above 4G on, ASPM for CPU PCIe off |
+| Software | Ubuntu 26.04, kernel 7.0, NVIDIA's closed driver 580 (VRAMShare's `nvidia-drm` for the AMD-to-NVIDIA direction); `amdgpu_nv_peer` with the uncached mapping (built with pahole); AMD's `rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0` on the AMD side (PyTorch 2.15.0, ROCm 10.2), PyTorch 2.14.1 (CUDA 12.6) on the NVIDIA side; llama.cpp `aace1f594` stock and llama.cpp-vramshare `c984f7b19` |
+| Who, when | our test rig, 2026-12-09 |
+
+**Bring-up.** One cold boot; the card came up on the split slot with the BIOS left as for the RX 470. `amdgpu` started
+it without errors. Its PyTorch 2.15 multiplies 4096 x 4096 matrices at 18.4 TFLOPS in fp32, 36.2 in fp16 and 9.6 in
+bf16 (RDNA 2 has no bf16 hardware).
+
+**As storage** (`xv_lookup 1024`, the RTX 3080 gathering random rows, every row checked):
+
+| Row | RX 6800 XT's VRAM, held at full speed (two runs) | at amdgpu's default | system RAM |
+|---|---|---|---|
+| 64 B | 2.69 / 2.71 GB/s (42.1 / 42.3 M rows/s) | 2.88 GB/s (45.0 M) | 2.93 GB/s (45.75 M) |
+| 256 B | 2.86 / 3.25 | 3.32 | 3.36 |
+| 4 KiB | 2.51 / 2.53 | 3.32 | 3.36 |
+| one read alone | 10.0 us | 18.5 us | 1.49 us |
+
+As fast as system RAM in bulk at the default, but a single dependent read takes 7 to 12 times as long (2.4 us on the
+RX 470). Why is not known.
+
+**Copies** (`xv_dmabuf`, 64 MiB, every word checked):
+
+| Copy | Card to card | (RX 470) |
+|---|---|---|
+| RTX 3080 into the RX 6800 XT's VRAM | 3.30 GB/s | 3.30 |
+| RTX 3080 reading the RX 6800 XT's VRAM | 1.86-2.11 GB/s | 3.33 |
+| RX 6800 XT into the RTX 3080's VRAM | **3.58 GB/s** | 2.65 |
+| RX 6800 XT reading the RTX 3080's VRAM | **3.56 GB/s** | 2.90 |
+| through system RAM, one hop after the other / overlapped at best | 1.72 / 3.30-3.36 GB/s | 1.54 / 2.90 |
+
+The test program's own copy through system RAM into the RX 6800 XT was wrong in 2 of 18 runs (240 and 320 words of 16.7
+million); every card-to-card copy was right.
+
+**The NCCL bridge** (`xccl_test`, 1,106 checks per side, in place and out of place, every route: 0 failed with the
+uncached mapping). All-reduce time per call, in place:
+
+| Size | system RAM | `vram` (`auto`'s choice here) | `vram2` |
+|---|---|---|---|
+| 4 B | 14.7 us | 15.5 us | 16.3 us |
+| 64 KiB | 53.7 us | 54.3 us | **46.2 us** |
+| 1 MiB | 642 us | 596 us | **549 us** |
+| 16 MiB | 10.05 ms | 9.37 ms | **8.94 ms** |
+| 64 MiB | 33.6 ms | **27.9 ms** | 37.8 ms |
+| 256 MiB | 128.0 ms | **91.4 ms** | 148.3 ms |
+
+Per direction (PyTorch, 32 MiB): AMD to NVIDIA 3.26 GB/s through RAM, **3.55** into the RTX 3080's VRAM; NVIDIA to AMD
+3.30 through RAM, 2.96 into the RX 6800 XT's VRAM; all-reduce 1.89 against **2.53**.
+
+**PyTorch** (2.14.1 on the RTX 3080, 2.15.0 on the RX 6800 XT): `torch_check.py` 471 of 471 operations right on both
+sides on every route. DDP (`train_check.py`, 42 M parameters, step time, two runs each): **70.9 and 71.0 ms with
+`vram`**, 88.1 and 88.6 ms through system RAM, 94.2 and 94.3 ms with `vram2`; the parameters identical on both cards
+every time. With the RX 470 all three routes ran at 118-121 ms.
+
+**llama.cpp** (Qwen3.8-27B, Unsloth's GGUFs; `llama-bench -p 512 -n 128 -r 3`; tokens per second, prompt / generating;
+the card kept awake, its clocks at the default):
+
+| Setup | File | Prompt / generating |
+|---|---|---|
+| RTX 3080 alone | UD-IQ3_XXS, 10.4 GB | 1,355 / 47.1 |
+| RTX 3080, 50 layers, the rest on the CPU | UD-IQ4_XS, 13.7 GB | 383 / 8.6 |
+| RX 6800 XT alone (Vulkan) | UD-IQ4_XS | 462 / 27.3 |
+| RX 6800 XT, 52 layers, the rest on the CPU | UD-Q5_K_S, 17.9 GB | 183 / 6.3 |
+| Both, stock layer split, CUDA + Vulkan, `-ts 3/4` | UD-IQ4_XS | **687 / 31.2** |
+| Both, stock layer split, Vulkan for both | UD-IQ4_XS | 641 / 26.6 |
+| Both, stock layer split, CUDA + Vulkan | UD-Q5_K_S | 563 / 26.9 |
+| Both, stock layer split, Vulkan for both | Q8_0, 27.7 GB | 633 / 17.6 (CUDA + Vulkan ran out of CUDA memory) |
+| Both, stock tensor parallel | UD-IQ4_XS | 507 / 31.4 |
+| Both, VRAMShare's tensor parallel | UD-IQ4_XS | 585 / 32.3 |
+| Both, stock tensor parallel / VRAMShare's | UD-Q5_K_S | 456 / 27.7 and 501 / 28.4 |
+
+Long chats (`llama-batched-bench`, a 32,768-token context allocated, UD-IQ4_XS; tokens per second generating after
+512 / 4,096 / 16,384 / 32,512 tokens, and reading the prompt at those lengths):
+
+| Setup | Generating | Reading the prompt |
+|---|---|---|
+| Both, stock layer split, CUDA + Vulkan, `-ts 3,4` | 30.8 / 30.3 / 26.8 / 23.9 | 633 / 796 / 751 / 652 |
+| Both, stock layer split, Vulkan for both | 28.1 / 27.0 / 26.2 / 23.3 | 592 / 788 / 745 / 648 |
+| Both, stock tensor parallel (the sums through system RAM) | 7.3 / 7.4 / 7.4 / 7.5 | 317 / 498 / 459 / 411 |
+| **Both, VRAMShare's tensor parallel** (the sums in each other's VRAM) | **25.6 / 31.1 / 30.1 / 29.0** | 544 / 572 / 522 / 461 |
+
+After 32,500 tokens VRAMShare's tensor parallel generates 21 % faster than the stock split and four times as fast as
+stock tensor parallel; it reads prompts about 30 % more slowly than the stock split. With the RX 470 the same mode gave
+22.4 after 32,500 tokens against 7.3 for stock tensor parallel.
+
+**On the way:**
+
+- **Wrong results card to card.** The bridge's checks failed on `vram` (115-189 of 1,106) and `vram2` (23-63), from 4 MiB
+  calls up; system RAM was right. The RX 6800 XT's L2 cache holds its writes into the imported NVIDIA memory and sends
+  them on in its own order, some after the "data is here" flag: AMD's driver maps an import with the cache type for
+  memory only this card uses. `amdgpu_nv_peer` now sets the uncached type in the page tables of buffers `nvidia-drm`
+  exported, on RX 6000 and 7000 cards ([troubleshooting](../troubleshooting.md#wrong-results-card-to-card-with-an-rx-6000-or-newer)).
+  The RX 470 has no per-page cache type and never showed it.
+- **PyTorch 2.15 and 2.14 did not meet.** 2.15 starts its NCCL group a new way; `TORCH_DIST_USE_NCCL2=0` keeps the
+  classic one ([troubleshooting](../troubleshooting.md#pytorch-215-beside-an-older-pytorch-both-sides-wait-at-the-start)).
+  2.15's ROCm build also calls `ncclAlltoAllv` for an uneven all-to-all; the bridge now answers it.
+- **AMD's image hides nothing, ours did.** Our RX 470 image sets `HSA_OVERRIDE_GFX_VERSION=8.0.3`, which made ROCm see
+  no usable card in the RX 6800 XT.
+- **The machine ran out of memory twice** while llama.cpp had 10-14 GB on the card: the idle card suspended itself and
+  `amdgpu` copied its video memory into the 8 GB of system RAM. A 0.6 GB model showed the move (687 MiB from VRAM to
+  system RAM 5 seconds after going idle, and back on waking); with `power/control` at `on` nothing moved and every run
+  went through ([troubleshooting](../troubleshooting.md#the-machine-runs-out-of-memory-when-a-model-sits-idle-on-an-amd-card)).
+
+**Not tested:** vLLM (AMD's PyTorch image has none for this chip), training a model too big for the RTX 3080 with
+layers on the RX 6800 XT, the other RX 6000 cards, other boards.

@@ -7,6 +7,13 @@
 
 ## 2026-12-09
 
+- **Radeon RX 6000 beside an NVIDIA card:** tested with an RX 6800 XT and an RTX 3080
+  ([docs/amd/rx-6000.md](docs/amd/rx-6000.md), the [sixth report](docs/results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+  Three fixes it needed: `amdgpu_nv_peer` maps the NVIDIA card's memory uncached on RX 6000/7000 cards (build it with
+  `pahole`, from `dwarves`; without it the NCCL bridge gave wrong results card to card there); the bridge answers
+  `ncclAlltoAllv` (PyTorch 2.15's ROCm build calls it); `run-pair.sh` sets `TORCH_DIST_USE_NCCL2=0` so PyTorch 2.15
+  meets an older PyTorch. The AMD guide's step 4 now keeps the card awake: an idle AMD card copies its video memory into
+  system RAM.
 - **Has NVIDIA + AMD training been done before?** [docs/amd.md](docs/amd.md#done-before) lists the earlier work we
   found, with code (HetCCL, gpubridge, HeteroShard, a PyTorch + UCC setup on AWS) and without: all of it joins separate
   machines over a network, one vendor per machine. HetCCL and Schaka/rocm-gfx803 are in the README's credits.

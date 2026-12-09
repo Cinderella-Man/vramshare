@@ -17,6 +17,8 @@
 #   VLLM_PP_LAYER_PARTITION layers per stage for vLLM's pipeline parallel, NVIDIA card first (e.g. 28,4)
 #   GFX8             1: the three settings an RX 400/500 card needs    default: 1 when AMD_IMAGE is a gfx803 image
 #   MASTER_PORT      default: 29513
+#   TORCH_DIST_USE_NCCL2  PyTorch 2.15+: 0 (default here) keeps the classic process group, so a 2.15 side and a 2.14
+#                    side can meet
 #
 # Output: each rank's lines, prefixed [nvidia] / [amd]; the exit code is non-zero when either rank failed.
 set -u
@@ -40,7 +42,9 @@ mkdir -p /tmp/vllm-ipc "$CACHE/nvidia" "$CACHE/amd"
 COMMON=(MASTER_ADDR=127.0.0.1 "MASTER_PORT=${MASTER_PORT:-29513}" WORLD_SIZE=2 LOCAL_RANK=0 GLOO_SOCKET_IFNAME=lo
         PYTHONUNBUFFERED=1 "HF_HOME=$MODELS" "XCCL_TRANSPORT=${XCCL_TRANSPORT:-auto}"
         VLLM_ENABLE_V1_MULTIPROCESSING=0 VLLM_RPC_BASE_PATH=/tmp/vllm-ipc
-        VLLM_PP_TRANSPORT=nccl)   # the stages' hand-over through NCCL on both sides (vLLM picks per vendor otherwise)
+        VLLM_PP_TRANSPORT=nccl    # the stages' hand-over through NCCL on both sides (vLLM picks per vendor otherwise)
+        "TORCH_DIST_USE_NCCL2=${TORCH_DIST_USE_NCCL2:-0}")  # PyTorch 2.15's new process group ("nccl2") does not
+        # meet 2.14's at the start; the classic one, which both versions have, does (older versions ignore this)
 [ -n "${VLLM_PP_LAYER_PARTITION:-}" ] && COMMON+=("VLLM_PP_LAYER_PARTITION=$VLLM_PP_LAYER_PARTITION")
 G8=(); [ "$GFX8" = 1 ] && G8=(GPU_PINNED_MIN_XFER_SIZE=100000 HSA_ENABLE_SDMA=0 HSA_ENABLE_INTERRUPT=0)
 

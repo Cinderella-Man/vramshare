@@ -29,7 +29,7 @@ ROCm's import functions refuse memory that another driver shared.
 
 ```bash
 ./build.sh cuda sm_86      # NVIDIA side (sm_86: RTX 30xx; sm_75 RTX 20xx, sm_89 RTX 40xx): build-cuda/libnccl.so.2
-./build.sh hip gfx803      # AMD side, in the ROCm environment (gfx803: RX 470/480/570/580): build-hip/librccl.so.1
+./build.sh hip gfx803      # AMD side, in the ROCm environment (gfx803: RX 470/480/570/580; gfx1030: RX 6800/6800 XT/6900 XT): build-hip/librccl.so.1
 ```
 
 Expected: each prints its folder with the library and four test programs. The CUDA build includes
@@ -163,7 +163,10 @@ system RAM. Other NVIDIA + AMD training we found also joins separate machines ov
 ## Limits
 
 - **Two cards: one NVIDIA, one AMD**, in one machine. Three or more cards are not supported.
-- **One pair tested:** a Radeon RX 470 (gfx803) with an RTX 3080. Newer AMD cards (RX 6000 and later) are not tested.
+- **Two AMD cards tested, each with an RTX 3080:** a Radeon RX 470 (gfx803) and an RX 6800 XT (gfx1030). On an RX 6000
+  or newer, `vram` and `vram2` need `amdgpu_nv_peer` built with `pahole` (it maps the NVIDIA card's memory uncached
+  there; without it the checks fail from 4 MiB up). With the RX 6800 XT, DDP training ran 20 % faster over `vram` than
+  through system RAM ([results](../../../docs/results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 - **NVIDIA to AMD card to card on an RX 400/500 needs a patched ROCm.** Stock ROCm keeps all of the card's video
   memory cached, and its running kernels then never see another card's writes into it. The patch set's
   `gfx8-coherent-vram-aperture` makes uncached memory uncached there; the RX 400/500 image built from that set has it.
