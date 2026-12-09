@@ -729,6 +729,12 @@ AMD card, which a layer split gives whole layers, the result may differ; not tes
 (`--n-cpu-moe`), the usual way on a small card, needs more RAM than this 8 GB machine has: it ran the machine out of
 memory, paging from the SSD.
 
+**An hour under load** (the route `auto` takes, `vram`, and every fourth round `vram2` too): 96 rounds back to back of
+the bridge's own checks, PyTorch's distributed operations (`torch_check.py`) and DDP training (`train_check.py`). All
+177,936 checks were right on both cards, DDP's parameters were equal on both cards after every round, and a training
+step took 69-73 ms from the first round to the last. No driver errors on either card and no PCIe errors; the RTX 3080
+reached 64 °C, the RX 6800 XT 51 °C.
+
 **On the way:**
 
 - **Wrong results card to card.** The bridge's checks failed on `vram` (115-189 of 1,106) and `vram2` (23-63), from 4 MiB
@@ -747,4 +753,5 @@ memory, paging from the SSD.
   system RAM 5 seconds after going idle, and back on waking); with `power/control` at `on` nothing moved and every run
   went through ([troubleshooting](../troubleshooting.md#the-machine-runs-out-of-memory-when-a-model-sits-idle-on-an-amd-card)).
 
-**Not tested:** vLLM (AMD's PyTorch image has none for this chip), the other RX 6000 cards, other boards.
+**Not tested:** vLLM (AMD's PyTorch image has none, and AMD's vLLM image is built for other AMD chips: its kernels
+skip `gfx1030`), the other RX 6000 cards, other boards.

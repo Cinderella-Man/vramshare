@@ -7,6 +7,9 @@
 
 ## 2026-12-09
 
+- **An hour under load** on the RX 6800 XT + RTX 3080: 96 rounds of the bridge's checks, PyTorch's distributed
+  operations and DDP, all 177,936 checks right on both cards, no driver or PCIe errors
+  ([the sixth report](docs/results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 - **Radeon RX 6000 beside an NVIDIA card:** tested with an RX 6800 XT and an RTX 3080
   ([docs/amd/rx-6000.md](docs/amd/rx-6000.md), the [sixth report](docs/results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
   Three fixes it needed: `amdgpu_nv_peer` maps the NVIDIA card's memory uncached on RX 6000/7000 cards (build it with
