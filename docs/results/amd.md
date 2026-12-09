@@ -335,6 +335,11 @@ VRAMShare (1,198 against 1,309). In this layout the RX 470 writes into the RTX 3
 
 **On the way:**
 
+- The first image for the RX 470 (ROCm 10.1, vLLM 0.29) ran PyTorch and this library: the suite, the 471 operations
+  and DDP above all passed on it. It did not run vLLM. Its `torch.topk` is built without optimisation, because ROCm
+  10.1's compiler did not finish it otherwise, and on the RX 470 that build faults and never returns: vLLM hung at its
+  first sampled token. The ROCm 10.2 image builds the same kernel optimised, and vLLM runs there
+  ([where the older image stops](https://github.com/Cinderella-Man/patches/tree/gfx803/tools/gfx803-build#where-current-stops)).
 - vLLM's start hung with both cards waiting: the container had its own `/tmp`, where vLLM keeps the socket files the
   two sides connect through ([troubleshooting](../troubleshooting.md#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails)).
 - vLLM's pipeline parallel hung after loading: vLLM chose the hand-over between the stages per vendor, and the two
