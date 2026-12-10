@@ -42,6 +42,10 @@ p.add_argument("--reserve", type=float, default=1.5, help="GiB per card kept fre
 p.add_argument("--order", default="auto", choices=["auto", "ranks"],
                help="which card is which stage: auto = the card with the most free memory first (it holds the embedding "
                     "table), the next most last (the output layer), the rest in rank order; ranks = rank order")
+p.add_argument("--backend", default="nccl", choices=["nccl", "gloo"],
+               help="nccl = this repository's library (card to card, or through system RAM when the slots need it); "
+                    "gloo = PyTorch's own CPU backend: every hand-over copied through system RAM, slower, and works "
+                    "for any mix of cards without the library")
 p.add_argument("--compute", default="auto", choices=["auto", "bf16", "fp32"],
                help="each card's compute: auto = bf16 autocast where the card has bf16, fp32 elsewhere")
 a = p.parse_args()
@@ -53,7 +57,8 @@ dev = torch.device("cuda", 0)
 torch.cuda.set_device(dev)
 name = torch.cuda.get_device_name(0)
 if world > 1:
-    dist.init_process_group("nccl", rank=rank, world_size=world)
+    dist.init_process_group(a.backend, rank=rank, world_size=world)
+cdev = dev if a.backend == "nccl" else torch.device("cpu")  # where the tensors of collective calls live
 
 
 def log(*x):
@@ -197,7 +202,7 @@ def split_by_memory():
     cap = [int(r // lay) for r in room]
     if a.split == "speed":
         tl, th = measure()
-        t = torch.tensor([tl, th], dtype=torch.float64, device=dev)
+        t = torch.tensor([tl, th], dtype=torch.float64, device=cdev)
         allt = [torch.zeros_like(t) for _ in range(world)]
         dist.all_gather(allt, t)
         tls, thead = [allt[order[st]][0].item() for st in range(world)], allt[order[-1]][1].item()
@@ -228,7 +233,7 @@ def split_by_memory():
 
 
 if world > 1:  # which card is which stage
-    t = torch.tensor([torch.cuda.mem_get_info()[0] / 2**30], dtype=torch.float64, device=dev)
+    t = torch.tensor([torch.cuda.mem_get_info()[0] / 2**30], dtype=torch.float64, device=cdev)
     allf = [torch.zeros_like(t) for _ in range(world)]
     dist.all_gather(allf, t)
     free_rank = [x.item() for x in allf]
@@ -361,28 +366,28 @@ for step in range(a.steps):
     for mb in range(a.accum):  # every micro-batch forward
         x, y = batch(step, mb)
         if not is_first:
-            x = torch.empty(1, a.seq, H, device=dev)
+            x = torch.empty(1, a.seq, H, device=cdev)
             dist.recv(x, src=prev_rank)
-            x.requires_grad_()
+            x = x.to(dev).requires_grad_()
         o = model(x, y if is_last else None)
         if is_last:
             o = o / (a.accum * a.seq)
         else:
-            dist.send(o.detach(), dst=next_rank)
+            dist.send(o.detach().to(cdev), dst=next_rank)
         ins.append(x)
         outs.append(o)
     for mb in reversed(range(a.accum)):  # every micro-batch backward, the last first
         if is_last:
             outs[mb].backward()
         else:
-            g = torch.empty(1, a.seq, H, device=dev)
+            g = torch.empty(1, a.seq, H, device=cdev)
             dist.recv(g, src=next_rank)
-            outs[mb].backward(g)
+            outs[mb].backward(g.to(dev))
         if not is_first:
-            dist.send(ins[mb].grad, dst=prev_rank)
+            dist.send(ins[mb].grad.to(cdev), dst=prev_rank)
     opt.step()
     opt.zero_grad(set_to_none=True)
-    loss = sum(o.detach() for o in outs) if is_last else torch.zeros((), device=dev)
+    loss = (sum(o.detach() for o in outs) if is_last else torch.zeros((), device=dev)).to(cdev)
     if world > 1:
         dist.broadcast(loss, src=order[-1])
     torch.cuda.synchronize()
