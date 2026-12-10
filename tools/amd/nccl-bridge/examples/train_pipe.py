@@ -4,8 +4,9 @@
 #
 # The model: a Qwen3 model folder (config.json, model.safetensors or its shards) read with plain PyTorch, so the same
 # code runs on every card. Stage 0 holds the embedding table, the last stage the final norm and the output layer (a
-# copy of the table, trained apart, when the model ties them); the decoder layers in between are shared out by each
-# card's measured speed within its free memory (--split speed, the default; --split memory; or --layers). Standard recipe: fp32 weights, gradients and AdamW's two moments (16 bytes per parameter),
+# copy of the table, trained apart, when the model ties them); the card with the most free memory is stage 0, the next
+# the last stage (--order auto; --order ranks: rank order). The decoder layers in between are shared out by each card's
+# measured speed within its free memory (--split speed, the default; --split memory; or --layers). Standard recipe: fp32 weights, gradients and AdamW's two moments (16 bytes per parameter),
 # autocast to bf16 on cards that have it (fp32 on the others: V100 and older), gradient checkpointing per layer,
 # cross-entropy in chunks. The pipeline: GPipe (every micro-batch forward, then every one backward), activations and
 # their gradients handed on with send / receive in fp32.
@@ -38,6 +39,9 @@ p.add_argument("--warm", type=int, default=2, help="steps left out of the median
 p.add_argument("--lr", type=float, default=1e-5)
 p.add_argument("--chunk", type=int, default=512, help="cross-entropy chunk, tokens")
 p.add_argument("--reserve", type=float, default=1.5, help="GiB per card kept free when splitting by memory")
+p.add_argument("--order", default="auto", choices=["auto", "ranks"],
+               help="which card is which stage: auto = the card with the most free memory first (it holds the embedding "
+                    "table), the next most last (the output layer), the rest in rank order; ranks = rank order")
 p.add_argument("--compute", default="auto", choices=["auto", "bf16", "fp32"],
                help="each card's compute: auto = bf16 autocast where the card has bf16, fp32 elsewhere")
 a = p.parse_args()
@@ -53,7 +57,8 @@ if world > 1:
 
 
 def log(*x):
-    print(f"[stage {rank}/{world} {name} {time.strftime('%H:%M:%S')}]", *x, flush=True)
+    st = f"stage {globals()['stage']}/{world}" if "stage" in globals() else f"rank {rank}/{world}"
+    print(f"[{st} {name} {time.strftime('%H:%M:%S')}]", *x, flush=True)
 
 
 def gib(x):
@@ -174,16 +179,17 @@ def measure():  # this card's time for one decoder layer (and, on the last card,
 
 
 def split_by_memory():
-    free = torch.cuda.mem_get_info()[0] / 2**30 - a.reserve
-    t = torch.tensor([free], dtype=torch.float64, device=dev)
-    allf = [torch.zeros_like(t) for _ in range(world)]
-    dist.all_gather(allf, t)
-    free = [x.item() for x in allf]
+    free = [free_rank[order[st]] - a.reserve for st in range(world)]  # stage order
     act = a.accum * a.seq * H * 4 / 2**30  # each layer's checkpointed input, every micro-batch, fp32
     lay = per_layer * 16 / 2**30 + act      # a layer's training state + its checkpoints
     fixed = [0.0] * world
     fixed[0] += per_table * 16 / 2**30                                   # the embedding table
     fixed[-1] += per_table * 16 / 2**30 + a.chunk * V * 4 * 3 / 2**30   # the output layer, its logits in chunks
+    for st in (0, world - 1):
+        if free[st] < fixed[st]:
+            sys.exit(f"stage {st} (rank {order[st]}) has {free[st] + a.reserve:.1f} GiB free; its "
+                     f"{'embedding table' if st == 0 else 'output layer'} alone needs {fixed[st]:.1f} GiB with "
+                     f"{a.reserve} kept free: order the cards so bigger ones are first and last (--order), or a smaller model")
     room = [max(0.0, f - x) for f, x in zip(free, fixed)]
     if sum(room) < L * lay:
         sys.exit(f"the model needs about {L * lay + sum(fixed):.1f} GiB across the cards; they have {sum(free):.1f} GiB "
@@ -194,7 +200,7 @@ def split_by_memory():
         t = torch.tensor([tl, th], dtype=torch.float64, device=dev)
         allt = [torch.zeros_like(t) for _ in range(world)]
         dist.all_gather(allt, t)
-        tls, thead = [x[0].item() for x in allt], allt[-1][1].item()
+        tls, thead = [allt[order[st]][0].item() for st in range(world)], allt[order[-1]][1].item()
         fixed_t = [0.0] * world
         fixed_t[-1] = thead
 
@@ -209,7 +215,7 @@ def split_by_memory():
             i = max((j for j in range(world) if n[j] > 0), key=lambda j: n[j] * tls[j] + fixed_t[j])
             n[i] -= 1
         if rank == 0:
-            log("one layer forward + backward, ms per card: " + ", ".join(f"{x * 1e3:.1f}" for x in tls) +
+            log("one layer forward + backward, ms per stage: " + ", ".join(f"{x * 1e3:.1f}" for x in tls) +
                 f"; the output layer on the last card {thead * 1e3:.1f} ms; stage times "
                 + ", ".join(f"{(k * x + f) * 1e3:.0f}" for k, x, f in zip(n, tls, fixed_t)) + " ms")
         return n, free
@@ -221,7 +227,21 @@ def split_by_memory():
     return n, free
 
 
-is_first, is_last = rank == 0, rank == world - 1
+if world > 1:  # which card is which stage
+    t = torch.tensor([torch.cuda.mem_get_info()[0] / 2**30], dtype=torch.float64, device=dev)
+    allf = [torch.zeros_like(t) for _ in range(world)]
+    dist.all_gather(allf, t)
+    free_rank = [x.item() for x in allf]
+    order = list(range(world))
+    if a.order == "auto":
+        big = sorted(range(world), key=lambda r: -free_rank[r])
+        order = [big[0]] + [r for r in range(world) if r not in (big[0], big[1])] + [big[1]]
+else:
+    free_rank, order = [torch.cuda.mem_get_info()[0] / 2**30], [0]
+stage = order.index(rank)
+is_first, is_last = stage == 0, stage == world - 1
+prev_rank = order[stage - 1] if stage > 0 else None
+next_rank = order[stage + 1] if stage < world - 1 else None
 if a.compute == "auto":  # bf16 where the chip computes it natively; elsewhere fp32 (emulated bf16 was slower than fp32
     # on an RX 6800 XT, RDNA 2; V100 and the GTX 16xx / RTX 20xx Turing cards have no bf16)
     props = torch.cuda.get_device_properties(0)
@@ -253,11 +273,11 @@ if world > 1:
         counts, frees = split_by_memory()
 else:
     counts, frees = [L], None
-first = sum(counts[:rank])
-mine = range(first, first + counts[rank])
+first = sum(counts[:stage])
+mine = range(first, first + counts[stage])
 if rank == 0:
-    log(f"model {os.path.basename(a.model.rstrip('/'))}: {L} layers, hidden {H}, vocab {V}; layers per stage {counts}"
-        + (f" (free GiB per card {[round(f + a.reserve, 1) for f in frees]})" if frees else ""))
+    log(f"model {os.path.basename(a.model.rstrip('/'))}: {L} layers, hidden {H}, vocab {V}; layers per stage {counts}, "
+        f"stages on ranks {order}" + (f" (free GiB per stage {[round(f + a.reserve, 1) for f in frees]})" if frees else ""))
 
 
 class Stage(nn.Module):
@@ -342,13 +362,13 @@ for step in range(a.steps):
         x, y = batch(step, mb)
         if not is_first:
             x = torch.empty(1, a.seq, H, device=dev)
-            dist.recv(x, src=rank - 1)
+            dist.recv(x, src=prev_rank)
             x.requires_grad_()
         o = model(x, y if is_last else None)
         if is_last:
             o = o / (a.accum * a.seq)
         else:
-            dist.send(o.detach(), dst=rank + 1)
+            dist.send(o.detach(), dst=next_rank)
         ins.append(x)
         outs.append(o)
     for mb in reversed(range(a.accum)):  # every micro-batch backward, the last first
@@ -356,15 +376,15 @@ for step in range(a.steps):
             outs[mb].backward()
         else:
             g = torch.empty(1, a.seq, H, device=dev)
-            dist.recv(g, src=rank + 1)
+            dist.recv(g, src=next_rank)
             outs[mb].backward(g)
         if not is_first:
-            dist.send(ins[mb].grad, dst=rank - 1)
+            dist.send(ins[mb].grad, dst=prev_rank)
     opt.step()
     opt.zero_grad(set_to_none=True)
     loss = sum(o.detach() for o in outs) if is_last else torch.zeros((), device=dev)
     if world > 1:
-        dist.broadcast(loss, src=world - 1)
+        dist.broadcast(loss, src=order[-1])
     torch.cuda.synchronize()
     dt = time.perf_counter() - t0
     if step >= a.warm:
