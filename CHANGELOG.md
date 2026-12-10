@@ -35,6 +35,10 @@
   job's out-of-memory kills are printed beside its memory peak.
 - `examples/run-pair.sh` and `run-group.sh` pick the AMD side's image by the card's chip when `AMD_IMAGE` isn't set: an
   RX 400/500 this project's gfx803 image, a newer card AMD's own PyTorch image.
+- The bridge's path through system RAM (cards of one vendor without a shared library) overlaps its copies with its
+  combining: two cards as one group, an all-reduce of 64 MiB 13.9 ms instead of 18.1 (both on CPU lanes) and 19.6
+  instead of 27.6 (one behind the chipset); DDP across five ranks about 10 % faster. Where the link between the vendors
+  sets the pace (three cards, one of each kind on its own), little changes.
 - `examples/train_pipe.py` starts its communicator at once (`device_id`), so the stages' sends go over it instead of a
   new two-rank communicator for every pair (PyTorch's lazy default): 5 communicators instead of 8 on three cards, 9
   instead of 14 on five ranks, a little less memory, the same losses (within their run-to-run variation). `--lazy` for

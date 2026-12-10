@@ -1,9 +1,12 @@
 // hostgroup.h, included by multi.h: a vendor group through system RAM, for the cards of one vendor that have no shared
 // library to talk through (two AMD cards whose chips RCCL wasn't built for, as an RX 470 beside an RX 6800 XT; or
 // XCCL_GROUP_LIB=host). It answers the few NCCL calls multi.h makes of a vendor's library, with NCCL's signatures, over
-// one POSIX shared-memory segment per group: a control page, one slot per rank, one mailbox per ordered pair. Every call
-// is synchronous: it waits for the caller's stream, copies through the slots and back, and returns with the result in
-// place (slower than a vendor library, no graph capture). A barrier in the control page orders the ranks.
+// one POSIX shared-memory segment per group: a control page, two slots per rank (two buffers), a result area per buffer,
+// one mailbox per ordered pair. Every call is synchronous: it waits for the caller's stream, copies through the slots
+// and back, and returns with the result in place (slower than a vendor library, no graph capture). A barrier in the
+// control page orders the ranks. All-reduce, reduce-scatter and all-gather go in chunks over the two buffers, so the
+// copy of the next chunk from the card, the CPU's combining of this one and the copy back of the last overlap (the
+// copies on two streams of the group's own, one each way).
 
 #include <sys/mman.h>
 
@@ -33,11 +36,17 @@ struct Comm {
   Ctl* ctl = nullptr;
   std::string name;
   std::vector<uint64_t> sent, got;  // per peer: chunks this rank sent to / took from it
-  std::vector<char> tmp;
   bool pinned = false;
   std::chrono::steady_clock::time_point until{};  // during CommInitRank only: when waiting for the others gives up
-  char* slot(int r) const { return base + kCtl + (size_t)r * kSlot; }
-  char* mbox(int i, int j) const { return base + kCtl + (size_t)k * kSlot + (size_t)(i * k + j) * kMbox; }
+  gpuStream_t sd = nullptr, sh = nullptr;          // the copies from the card (sd) and to it (sh)
+  GPU(Event_t) evD[2] = {}, evH[2] = {};           // per buffer: its last copy from the card / to the card done
+  GPU(Event_t) evIn = nullptr;                     // the caller's stream at a call's start (both streams wait for it)
+  // [control][buffer 0: k slots][buffer 1: k slots][result 0][result 1][k * k mailboxes]
+  char* slotb(int b, int r) const { return base + kCtl + ((size_t)b * k + r) * kSlot; }
+  char* slot(int r) const { return slotb(0, r); }
+  char* res(int b) const { return base + kCtl + (size_t)2 * k * kSlot + (size_t)b * kSlot; }
+  size_t pinBytes() const { return ((size_t)2 * k + 2) * kSlot; }
+  char* mbox(int i, int j) const { return base + kCtl + ((size_t)2 * k + 2) * kSlot + (size_t)(i * k + j) * kMbox; }
 };
 
 struct Op { int kind; int peer; const void* s; void* r; size_t bytes; gpuStream_t st; };  // 1 send, 2 recv
@@ -120,29 +129,29 @@ static uint16_t f2b(float f) {
 
 // out = slots[0] op slots[1] op ... op slots[k-1], left to right (the same on every rank), n elements of type t from
 // byte offset off of each slot. A rank's own piece only: out may be slot 0's bytes at off (the caller's piece).
-template <class T, int OP> static void fold(Comm* c, T* out, size_t off, size_t n) {
-  const T* a = (const T*)(c->slot(0) + off);
+template <class T, int OP> static void fold(Comm* c, int b, T* out, size_t off, size_t n) {
+  const T* a = (const T*)(c->slotb(b, 0) + off);
   if ((const void*)out != (const void*)a) memcpy(out, a, n * sizeof(T));
   for (int r = 1; r < c->k; r++) {
-    const T* x = (const T*)(c->slot(r) + off);
+    const T* x = (const T*)(c->slotb(b, r) + off);
     for (size_t i = 0; i < n; i++) out[i] = h_op<T>(out[i], x[i], OP);
   }
 }
-template <class T> static void fold_op(Comm* c, T* out, size_t off, size_t n, int op) {
+template <class T> static void fold_op(Comm* c, int b, T* out, size_t off, size_t n, int op) {
   switch (op) {
-    case ncclSum: fold<T, ncclSum>(c, out, off, n); break;
-    case ncclProd: fold<T, ncclProd>(c, out, off, n); break;
-    case ncclMax: fold<T, ncclMax>(c, out, off, n); break;
-    default: fold<T, ncclMin>(c, out, off, n); break;
+    case ncclSum: fold<T, ncclSum>(c, b, out, off, n); break;
+    case ncclProd: fold<T, ncclProd>(c, b, out, off, n); break;
+    case ncclMax: fold<T, ncclMax>(c, b, out, off, n); break;
+    default: fold<T, ncclMin>(c, b, out, off, n); break;
   }
 }
 // 16-bit floats: in float, rounded once at the end (blocks of 4096 elements)
-template <int OP> static void fold16(Comm* c, uint16_t* out, size_t off, size_t n, bool bf) {
+template <int OP> static void fold16(Comm* c, int bu, uint16_t* out, size_t off, size_t n, bool bf) {
   float acc[4096];
   for (size_t b = 0; b < n; b += 4096) {
     const size_t m = std::min<size_t>(4096, n - b);
     for (int r = 0; r < c->k; r++) {
-      const uint16_t* x = (const uint16_t*)(c->slot(r) + off) + b;
+      const uint16_t* x = (const uint16_t*)(c->slotb(bu, r) + off) + b;
       if (r == 0)
         for (size_t i = 0; i < m; i++) acc[i] = bf ? b2f(x[i]) : h2f(x[i]);
       else
@@ -151,25 +160,25 @@ template <int OP> static void fold16(Comm* c, uint16_t* out, size_t off, size_t 
     for (size_t i = 0; i < m; i++) out[b + i] = bf ? f2b(acc[i]) : f2h(acc[i]);
   }
 }
-static ncclResult_t reduce_slots(Comm* c, char* out, size_t off, size_t n, ncclDataType_t t, int op) {
+static ncclResult_t reduce_slots(Comm* c, int b, char* out, size_t off, size_t n, ncclDataType_t t, int op) {
   switch (t) {
-    case ncclInt8: fold_op(c, (int8_t*)out, off, n, op); break;
-    case ncclUint8: fold_op(c, (uint8_t*)out, off, n, op); break;
-    case ncclInt32: fold_op(c, (int32_t*)out, off, n, op); break;
-    case ncclUint32: fold_op(c, (uint32_t*)out, off, n, op); break;
-    case ncclInt64: fold_op(c, (int64_t*)out, off, n, op); break;
-    case ncclUint64: fold_op(c, (uint64_t*)out, off, n, op); break;
-    case ncclFloat32: fold_op(c, (float*)out, off, n, op); break;
-    case ncclFloat64: fold_op(c, (double*)out, off, n, op); break;
+    case ncclInt8: fold_op(c, b, (int8_t*)out, off, n, op); break;
+    case ncclUint8: fold_op(c, b, (uint8_t*)out, off, n, op); break;
+    case ncclInt32: fold_op(c, b, (int32_t*)out, off, n, op); break;
+    case ncclUint32: fold_op(c, b, (uint32_t*)out, off, n, op); break;
+    case ncclInt64: fold_op(c, b, (int64_t*)out, off, n, op); break;
+    case ncclUint64: fold_op(c, b, (uint64_t*)out, off, n, op); break;
+    case ncclFloat32: fold_op(c, b, (float*)out, off, n, op); break;
+    case ncclFloat64: fold_op(c, b, (double*)out, off, n, op); break;
     case ncclFloat16:
     case ncclBfloat16: {
       const bool bf = t == ncclBfloat16;
       auto* o16 = (uint16_t*)out;
       switch (op) {
-        case ncclSum: fold16<ncclSum>(c, o16, off, n, bf); break;
-        case ncclProd: fold16<ncclProd>(c, o16, off, n, bf); break;
-        case ncclMax: fold16<ncclMax>(c, o16, off, n, bf); break;
-        default: fold16<ncclMin>(c, o16, off, n, bf); break;
+        case ncclSum: fold16<ncclSum>(c, b, o16, off, n, bf); break;
+        case ncclProd: fold16<ncclProd>(c, b, o16, off, n, bf); break;
+        case ncclMax: fold16<ncclMax>(c, b, o16, off, n, bf); break;
+        default: fold16<ncclMin>(c, b, o16, off, n, bf); break;
       }
       break;
     }
@@ -225,7 +234,7 @@ static ncclResult_t CommInitRank(void** out, int k, ncclUniqueId id, int me) {
   auto* c = new Comm();
   c->k = k;
   c->me = me;
-  c->bytes = kCtl + (size_t)k * kSlot + (size_t)k * k * kMbox;
+  c->bytes = kCtl + ((size_t)2 * k + 2) * kSlot + (size_t)k * k * kMbox;
   uint64_t nonce;
   memcpy(&nonce, id.internal + 8, 8);
   char nm[64];
@@ -267,16 +276,43 @@ static ncclResult_t CommInitRank(void** out, int k, ncclUniqueId id, int me) {
   }
   c->sent.assign(k, 0);
   c->got.assign(k, 0);
-  c->tmp.resize(kSlot);
-  // the slots pinned for the card's copies (direct DMA instead of staging); without it (a cap on locked memory) they
-  // still work, slower
-  c->pinned = GPU(HostRegister)(c->slot(0), (size_t)k * kSlot, GPU(HostRegisterDefault)) == GPU(Success);
-  if (!c->pinned) (void)GPU(GetLastError)();
-  if (barrier(c) != ncclSuccess) {
-    if (c->pinned) (void)GPU(HostUnregister)(c->slot(0));
-    munmap(p, c->bytes);
-    if (me == 0) shm_unlink(nm);
+  // the slots and result areas pinned for the card's copies (direct DMA, and copies that really run beside the CPU);
+  // without it (a cap on locked memory) they still work, slower
+  {
+    const auto e = GPU(HostRegister)(c->slotb(0, 0), c->pinBytes(), GPU(HostRegisterDefault));
+    c->pinned = e == GPU(Success);
+    if (!c->pinned) {
+      if (dbg() || me == 0) logf("the host group's slots (%zu MiB) could not be pinned (%s): copies go through staging", c->pinBytes() >> 20, GPU(GetErrorString)(e));
+      (void)GPU(GetLastError)();
+    }
+  }
+  bool streams = GPU(StreamCreateWithFlags)(&c->sd, GPU(StreamNonBlocking)) == GPU(Success) &&
+                 GPU(StreamCreateWithFlags)(&c->sh, GPU(StreamNonBlocking)) == GPU(Success);
+  for (int b = 0; b < 2 && streams; b++)
+    streams = GPU(EventCreateWithFlags)(&c->evD[b], GPU(EventDisableTiming)) == GPU(Success) &&
+              GPU(EventCreateWithFlags)(&c->evH[b], GPU(EventDisableTiming)) == GPU(Success);
+  streams = streams && GPU(EventCreateWithFlags)(&c->evIn, GPU(EventDisableTiming)) == GPU(Success);
+  auto drop = [&] {
+    for (int b = 0; b < 2; b++) {
+      if (c->evD[b]) (void)GPU(EventDestroy)(c->evD[b]);
+      if (c->evH[b]) (void)GPU(EventDestroy)(c->evH[b]);
+    }
+    if (c->evIn) (void)GPU(EventDestroy)(c->evIn);
+    if (c->sd) (void)GPU(StreamDestroy)(c->sd);
+    if (c->sh) (void)GPU(StreamDestroy)(c->sh);
+    if (c->pinned) (void)GPU(HostUnregister)(c->slotb(0, 0));
+    munmap(c->base, c->bytes);
     delete c;
+  };
+  if (!streams) {  // (the others then wait for this rank at the barrier until XCCL_TIMEOUT or the watcher stops them)
+    (void)GPU(GetLastError)();
+    if (me == 0) shm_unlink(nm);
+    drop();
+    return gone("the group's copy streams could not be made");
+  }
+  if (barrier(c) != ncclSuccess) {
+    if (me == 0) shm_unlink(nm);
+    drop();
     return gone("not every member arrived");
   }
   c->until = {};
@@ -288,7 +324,16 @@ static ncclResult_t CommInitRank(void** out, int k, ncclUniqueId id, int me) {
 static ncclResult_t CommDestroy(void* v) {
   auto* c = (Comm*)v;
   if (!c) return ncclSuccess;
-  if (c->pinned) (void)GPU(HostUnregister)(c->slot(0));
+  if (c->sd) (void)GPU(StreamSynchronize)(c->sd);
+  if (c->sh) (void)GPU(StreamSynchronize)(c->sh);
+  for (int b = 0; b < 2; b++) {
+    if (c->evD[b]) (void)GPU(EventDestroy)(c->evD[b]);
+    if (c->evH[b]) (void)GPU(EventDestroy)(c->evH[b]);
+  }
+  if (c->evIn) (void)GPU(EventDestroy)(c->evIn);
+  if (c->sd) (void)GPU(StreamDestroy)(c->sd);
+  if (c->sh) (void)GPU(StreamDestroy)(c->sh);
+  if (c->pinned) (void)GPU(HostUnregister)(c->slotb(0, 0));
   munmap(c->base, c->bytes);
   delete c;
   return ncclSuccess;
@@ -304,22 +349,58 @@ static ncclResult_t CommGetAsyncError(void* v, ncclResult_t* e) {
 }
 static const char* GetErrorString(ncclResult_t r) { return r == ncclSuccess ? "no error" : "the host group failed"; }
 
-// all-reduce and reduce (root >= 0: only the root writes the result). Each rank folds its own piece of the chunk
-// into slot 0 (no other rank touches that piece of slot 0), then every rank (or the root) copies slot 0 out.
+// The chunked calls: chunk i goes through buffer i % 2. Per chunk: wait for this rank's copy from the card of chunk i
+// (issued one chunk earlier) and for its copy back of the chunk that last used the buffer's result area; barrier (every
+// slot of the buffer holds chunk i); issue the copy from the card of chunk i + 1 into the other buffer (its slots were
+// last read before the previous barrier); combine; copy back. So the copy from the card of i + 1, the combining of i and
+// the copy back of i - 1 overlap. Every copy is on the group's own streams (sd from the card, sh to it) with an event
+// per buffer; the call returns when the last copy back is done.
+// A call's copies start after everything before the call on the caller's stream, as NCCL's kernels on that stream
+// would, including what a blocking stream implicitly waits for (a cudaMemcpy from pageable memory on the legacy stream
+// can return before its data lands: group_test's inputs did, and copies on the group's own non-blocking streams read
+// them half-written; 2026-12-10). So: an event on the caller's stream, and both of the group's streams wait for it.
+static ncclResult_t start(Comm* c, gpuStream_t st) {
+  HN(sync(st));
+  HG(GPU(EventRecord)(c->evIn, st));
+  HG(GPU(StreamWaitEvent)(c->sd, c->evIn, 0));
+  HG(GPU(StreamWaitEvent)(c->sh, c->evIn, 0));
+  return ncclSuccess;
+}
+static ncclResult_t pre(Comm* c, int b, bool waitBack) {  // before chunk's barrier: its data in, the buffer's last copy back done
+  HG(GPU(EventSynchronize)(c->evD[b]));
+  if (waitBack) HG(GPU(EventSynchronize)(c->evH[b]));
+  return ncclSuccess;
+}
+
+// all-reduce and reduce (root >= 0: only the root copies the result back). Each rank folds its own piece of the chunk
+// from every slot into the buffer's result area, barrier, then every rank (or the root) copies the result back.
 static ncclResult_t reduce_any(const void* in, void* out, size_t count, ncclDataType_t t, ncclRedOp_t op, int root,
                                Comm* c, gpuStream_t st) {
-  const size_t ts = type_size(t), per = kSlot / ts;
-  HN(sync(st));
-  for (size_t o = 0; o < count; o += per) {
-    const size_t n = std::min(per, count - o);
-    HN(copy(c->slot(c->me), (const char*)in + o * ts, n * ts, GPU(MemcpyDeviceToHost), st));
+  const size_t ts = type_size(t), per = kSlot / ts, nch = (count + per - 1) / per;
+  const bool back = root < 0 || root == c->me;
+  HN(start(c, st));
+  auto in_ = [&](size_t i) -> ncclResult_t {  // chunk i from the card into this rank's slot of buffer i % 2
+    const size_t o = i * per, n = std::min(per, count - o);
+    HG(GPU(MemcpyAsync)(c->slotb(i & 1, c->me), (const char*)in + o * ts, n * ts, GPU(MemcpyDeviceToHost), c->sd));
+    HG(GPU(EventRecord)(c->evD[i & 1], c->sd));
+    return ncclSuccess;
+  };
+  if (nch) HN(in_(0));
+  for (size_t i = 0; i < nch; i++) {
+    const int b = i & 1;
+    const size_t o = i * per, n = std::min(per, count - o);
+    HN(pre(c, b, back && i >= 2));
     HN(barrier(c));
-    const size_t q = (n + c->k - 1) / c->k, a = std::min(n, (size_t)c->me * q), b = std::min(n, a + q);
-    if (b > a) HN(reduce_slots(c, c->slot(0) + a * ts, a * ts, b - a, t, op));
+    if (i + 1 < nch) HN(in_(i + 1));
+    const size_t q = (n + c->k - 1) / c->k, lo = std::min(n, (size_t)c->me * q), hi = std::min(n, lo + q);
+    if (hi > lo) HN(reduce_slots(c, b, c->res(b) + lo * ts, lo * ts, hi - lo, t, op));
     HN(barrier(c));
-    if (root < 0 || root == c->me) HN(copy((char*)out + o * ts, c->slot(0), n * ts, GPU(MemcpyHostToDevice), st));
-    HN(barrier(c));
+    if (back) {
+      HG(GPU(MemcpyAsync)((char*)out + o * ts, c->res(b), n * ts, GPU(MemcpyHostToDevice), c->sh));
+      HG(GPU(EventRecord)(c->evH[b], c->sh));
+    }
   }
+  HG(GPU(StreamSynchronize)(c->sh));
   return ncclSuccess;
 }
 static ncclResult_t AllReduce(const void* in, void* out, size_t count, ncclDataType_t t, ncclRedOp_t op, void* c, gpuStream_t st) {
@@ -341,33 +422,64 @@ static ncclResult_t Broadcast(const void* send, void* recv, size_t count, ncclDa
   }
   return ncclSuccess;
 }
+// all-gather: each rank's chunk into its slot, barrier, every slot of the buffer copied back. The copy from the card of
+// chunk i + 1 overwrites the slots chunk i - 1 was copied back from, so each rank's copy back of i - 1 is waited for
+// before the barrier of i. (In place, send is recv's block of this rank: read a chunk ahead of where it is written.)
 static ncclResult_t AllGather(const void* send, void* recv, size_t count, ncclDataType_t t, void* v, gpuStream_t st) {
   auto* c = (Comm*)v;
-  const size_t ts = type_size(t), per = kSlot / ts;
-  HN(sync(st));
-  std::vector<char> mine(std::min(per, count) * ts);
-  for (size_t o = 0; o < count; o += per) {
-    const size_t n = std::min(per, count - o);
-    HN(copy(c->slot(c->me), (const char*)send + o * ts, n * ts, GPU(MemcpyDeviceToHost), st));
-    HN(barrier(c));  // (in place: send is recv's block of this rank; it is read before anything is written)
-    for (int r = 0; r < c->k; r++) HN(copy((char*)recv + ((size_t)r * count + o) * ts, c->slot(r), n * ts, GPU(MemcpyHostToDevice), st));
+  const size_t ts = type_size(t), per = kSlot / ts, nch = (count + per - 1) / per;
+  HN(start(c, st));
+  auto in_ = [&](size_t i) -> ncclResult_t {
+    const size_t o = i * per, n = std::min(per, count - o);
+    HG(GPU(MemcpyAsync)(c->slotb(i & 1, c->me), (const char*)send + o * ts, n * ts, GPU(MemcpyDeviceToHost), c->sd));
+    HG(GPU(EventRecord)(c->evD[i & 1], c->sd));
+    return ncclSuccess;
+  };
+  if (nch) HN(in_(0));
+  for (size_t i = 0; i < nch; i++) {
+    const int b = i & 1;
+    const size_t o = i * per, n = std::min(per, count - o);
+    HG(GPU(EventSynchronize)(c->evD[b]));
+    if (i >= 1) HG(GPU(EventSynchronize)(c->evH[b ^ 1]));  // chunk i - 1's copies back out of the other buffer
     HN(barrier(c));
+    if (i + 1 < nch) HN(in_(i + 1));
+    for (int r = 0; r < c->k; r++)
+      HG(GPU(MemcpyAsync)((char*)recv + ((size_t)r * count + o) * ts, c->slotb(b, r), n * ts, GPU(MemcpyHostToDevice), c->sh));
+    HG(GPU(EventRecord)(c->evH[b], c->sh));
   }
+  HG(GPU(StreamSynchronize)(c->sh));
+  HN(barrier(c));  // no rank's next call writes a slot another rank is still copying back from
   return ncclSuccess;
 }
+// reduce-scatter: each rank's k pieces of a chunk into its slot (piece j for rank j), barrier, each rank folds its own
+// piece across the slots into its part of the buffer's result area and copies it back. Only this rank reads its part,
+// and the slots are overwritten only after the next barrier, which every rank reaches after its fold: one barrier a
+// chunk.
 static ncclResult_t ReduceScatter(const void* send, void* recv, size_t count, ncclDataType_t t, ncclRedOp_t op, void* v, gpuStream_t st) {
   auto* c = (Comm*)v;
-  const size_t ts = type_size(t), per = kSlot / ts / c->k;  // each slot: k pieces of `per` elements
-  HN(sync(st));
-  for (size_t o = 0; o < count; o += per) {
-    const size_t n = std::min(per, count - o);
+  const size_t ts = type_size(t), per = kSlot / ts / c->k, nch = (count + per - 1) / per;  // a slot: k pieces of `per`
+  HN(start(c, st));
+  auto in_ = [&](size_t i) -> ncclResult_t {
+    const size_t o = i * per, n = std::min(per, count - o);
     for (int j = 0; j < c->k; j++)
-      HN(copy(c->slot(c->me) + (size_t)j * per * ts, (const char*)send + ((size_t)j * count + o) * ts, n * ts, GPU(MemcpyDeviceToHost), st));
+      HG(GPU(MemcpyAsync)(c->slotb(i & 1, c->me) + (size_t)j * per * ts, (const char*)send + ((size_t)j * count + o) * ts,
+                          n * ts, GPU(MemcpyDeviceToHost), c->sd));
+    HG(GPU(EventRecord)(c->evD[i & 1], c->sd));
+    return ncclSuccess;
+  };
+  if (nch) HN(in_(0));
+  for (size_t i = 0; i < nch; i++) {
+    const int b = i & 1;
+    const size_t o = i * per, n = std::min(per, count - o), mine = (size_t)c->me * per * ts;
+    HN(pre(c, b, i >= 2));
     HN(barrier(c));
-    HN(reduce_slots(c, c->tmp.data(), (size_t)c->me * per * ts, n, t, op));
-    HN(copy((char*)recv + o * ts, c->tmp.data(), n * ts, GPU(MemcpyHostToDevice), st));
-    HN(barrier(c));
+    if (i + 1 < nch) HN(in_(i + 1));
+    HN(reduce_slots(c, b, c->res(b) + mine, mine, n, t, op));
+    HG(GPU(MemcpyAsync)((char*)recv + o * ts, c->res(b) + mine, n * ts, GPU(MemcpyHostToDevice), c->sh));
+    HG(GPU(EventRecord)(c->evH[b], c->sh));
   }
+  HG(GPU(StreamSynchronize)(c->sh));
+  HN(barrier(c));  // every rank's fold of the last chunks done before anyone's next call writes the slots
   return ncclSuccess;
 }
 
