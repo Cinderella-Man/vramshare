@@ -72,6 +72,7 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
 | File | What it checks or does |
 |---|---|
 | [`examples/torch_check.py`](examples/torch_check.py) | every `torch.distributed` operation through the `nccl` backend, against values computed on the CPU, on any number of ranks (about 470 checks on two, 515 on three) |
+| [`examples/frameworks_check.py`](examples/frameworks_check.py) | DTensor tensor parallel, PyTorch's own pipelining, DeepSpeed ZeRO-1/2/3 and Hugging Face Accelerate across the cards, each against the same training on one device |
 | [`examples/train_check.py`](examples/train_check.py) | a small training job with DDP or FSDP2 across the cards, against the same job on one card; `--rows` for cards of different speeds, `--compress bf16` (half the bytes on the link), `--accum` |
 | [`examples/one_process.cpp`](examples/one_process.cpp) | both vendors in one process: the CUDA and the ROCm build of this library loaded side by side, a thread per card, one communicator; all-reduce checked on both cards |
 | [`examples/train_pipe.py`](examples/train_pipe.py) | full fine-tuning of a model too big for any one card, as a pipeline across any number of cards: each card a stage (the two with the most free memory at the ends), its share of the layers by its measured speed within its free memory |
@@ -132,6 +133,9 @@ The vendor's own library: `XCCL_GROUP_LIB` (NVIDIA) or `AMD_GROUP_LIB` (AMD) in 
 that came with the rank's PyTorch. PyTorch loads that one itself at `import torch`, where its calls would meet this
 library's; so the library loads a private copy of it, made once in `~/.cache/vramshare` (about 240 MB for NCCL) and
 shared by every rank.
+
+`examples/frameworks_check.py` (DTensor, PyTorch's pipelining, DeepSpeed ZeRO-1/2/3, Accelerate) passed on three ranks:
+each framework's result equal to the same training on one device (ZeRO and Accelerate within 1.2e-7).
 
 Tested on three RTX 3090s (PCIe 4.0 x8 and x4), one of them playing the AMD card (the test mode below), in six
 orders: every check of `group_test` and `torch_check.py` right on every rank (one skipped: PyTorch 2.13 passes a bf16
