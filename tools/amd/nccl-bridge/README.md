@@ -116,18 +116,22 @@ across the vendors, then each vendor's broadcast. Every collective, send and rec
 cards, or the list in `CARDS`), with the library preloaded:
 
 ```bash
-CUDA_PY=~/venv-cuda/bin/python AMD_IMAGE=rocm/pytorch:... examples/run-group.sh examples/torch_check.py
-CARDS="nvidia:0 nvidia:1 amd:0" MEM_CAP=2500M examples/run-group.sh examples/train_check.py --mode ddp --backend nccl --rows 64,32,16
+CUDA_PY=~/venv-cuda/bin/python examples/run-group.sh examples/torch_check.py
+CARDS="nvidia:0 nvidia:1 amd:0" MEM_TOTAL=6000M examples/run-group.sh examples/train_check.py --mode ddp --backend nccl --rows 64,32,16
 ```
 
 Expected: each rank's lines with `[r<rank> nvidia:<i>]` or `[r<rank> amd:<i>]` in front, `... checks, 0 failed` on
 every rank, then `exit: 0 0 0`. `--rows` gives each card its own share of every batch (a fast card more); the loss is
-weighted so the training is the same as one card on all the rows. `MEM_CAP` keeps each rank under a memory cap, for a
-machine with little RAM.
+weighted so the training is the same as one card on all the rows. Each AMD card runs in the image for its chip (this
+project's for an RX 400/500, AMD's PyTorch image for newer cards) unless `AMD_IMAGE` or `AMD_IMAGE_<i>` names one.
+`MEM_TOTAL` keeps the whole job under one memory cap, for a machine with little RAM (the job is stopped, not the
+machine; its peak and any out-of-memory kills are printed); five ranks of DDP fitted in 4.5 GB.
 
 A rank that exits without ending the job (a crash, an out-of-memory kill) is noticed by the others within a second:
 their waiting calls stop and every later call fails ("a rank of this communicator exited"), instead of waiting for
-PyTorch's watchdog.
+PyTorch's watchdog. The same during the start (every rank out within about two seconds). A rank that dies before the
+library even starts (a container that doesn't start, an import error) can't be noticed that way: `run-group.sh` stops
+the other ranks 30 seconds after one failed (`FAIL_GRACE`).
 
 The vendor's own library: `XCCL_GROUP_LIB` (NVIDIA) or `AMD_GROUP_LIB` (AMD) in `run-group.sh`, or by default the one
 that came with the rank's PyTorch. PyTorch loads that one itself at `import torch`, where its calls would meet this
@@ -159,8 +163,8 @@ reduce-scatters, each of its cards all-reduces its own slice with the single car
 whose steps overlap. Speed on that machine: an all-reduce of 64 MiB took 22.4 ms across the three (3.0 GB/s; 27.8 ms
 one step after another), against 11 ms for the two NVIDIA cards alone through NCCL; a DDP step of train_check.py 62.5
 ms (73.3 before), 35.0 ms with `--compress bf16`. FSDP2's reduce-scatter and all-gather go the slice way too (every
-card's own block over its own pair): an FSDP2 step 97.9 ms (139.6 before). `XCCL_MULTI_PIPE_KB` (8192) is the size from which calls go this
-way, `XCCL_MULTI_CHUNK_KB` (4096) the chunk; rank 0's values count.
+card's own block over its own pair): an FSDP2 step 97.9 ms (139.6 before). `XCCL_MULTI_PIPE_KB` (8192) is the size
+from which calls go this way, `XCCL_MULTI_CHUNK_KB` (4096) the chunk; rank 0's values count.
 
 ## Settings (environment; rank 0's value wins where both must agree)
 
