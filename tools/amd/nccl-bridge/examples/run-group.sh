@@ -19,8 +19,11 @@
 #   XCCL_TRANSPORT   auto: VRAMShare when it is loaded and the slots suit it, else system RAM; vram; host  default: auto
 #   XCCL_GROUP_LIB   the NCCL the NVIDIA cards use among themselves             default: the one CUDA_PY's PyTorch came with
 #   AMD_GROUP_LIB    the RCCL two or more AMD cards use among themselves        default: the one in the AMD ranks' PyTorch
-#   MEM_CAP          a cap on each rank's system memory, e.g. 2500M: NVIDIA ranks in a systemd scope, AMD containers
-#                    with --memory (a machine with little RAM: a rank over its cap is stopped, not the machine)
+#   MEM_TOTAL        a cap on the whole job's system memory, e.g. 6500M: every rank in one systemd slice (the AMD
+#                    containers through --cgroup-parent), so the ranks share what they need and a job that outgrows the
+#                    machine is stopped instead of freezing it (a machine with little RAM; needs root and systemd)
+#   MEM_CAP          a cap on each rank's system memory instead, e.g. 2500M: NVIDIA ranks in a systemd scope each, AMD
+#                    containers with --memory
 #   GFX8             1: the three settings an RX 400/500 card needs    default: 1 when AMD_IMAGE is a gfx803 image
 #   MASTER_PORT      default: 29513
 #   TORCH_DIST_USE_NCCL2  PyTorch 2.15+: 0 (default here) keeps the classic process group, so 2.15 and 2.14 can meet
@@ -28,7 +31,7 @@
 # Output: each rank's lines, prefixed [r<rank> nvidia:<i>] / [r<rank> amd:<i>]; the exit code is non-zero when any
 # rank failed.
 set -u
-[ $# -ge 1 ] || { sed -n 2,32p "$0"; exit 1; }
+[ $# -ge 1 ] || { sed -n 2,36p "$0"; exit 1; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)                 # tools/amd/nccl-bridge
 SCRIPT=$(realpath "$1"); shift
 SDIR=$(dirname "$SCRIPT")
@@ -69,6 +72,17 @@ COMMON=(MASTER_ADDR=127.0.0.1 "MASTER_PORT=${MASTER_PORT:-29513}" "WORLD_SIZE=$N
 [ -n "${XCCL_TIMEOUT:-}" ] && COMMON+=("XCCL_TIMEOUT=$XCCL_TIMEOUT")
 G8=(); [ "$GFX8" = 1 ] && G8=(GPU_PINNED_MIN_XFER_SIZE=100000 HSA_ENABLE_SDMA=0 HSA_ENABLE_INTERRUPT=0)
 CAP=(); [ -n "${MEM_CAP:-}" ] && CAP=(systemd-run --scope --quiet -p "MemoryMax=$MEM_CAP" -p MemorySwapMax=0)
+SLICE=""
+if [ -n "${MEM_TOTAL:-}" ]; then  # one slice for every rank, its cap set as soon as it exists
+  SLICE=rungroup$$.slice
+  CAP=(systemd-run --scope --quiet --slice=$SLICE)
+  ( for i in $(seq 1 100); do
+      systemctl set-property --runtime $SLICE MemoryMax=$MEM_TOTAL MemorySwapMax=0 2>/dev/null && exit 0; sleep 0.1
+    done; echo "run-group.sh: could not cap $SLICE" ) &
+  PEAK=$(mktemp)
+  ( while :; do p=$(cat /sys/fs/cgroup/$SLICE/memory.peak 2>/dev/null) && echo $p > $PEAK; sleep 1; done ) &
+  SAMPLER=$!
+fi
 
 r=0; pids=(); xs=()
 for c in $CARDS; do
@@ -89,6 +103,7 @@ for c in $CARDS; do
     else
       EV=(); for e in "${AE[@]}"; do EV+=(-e "$e"); done
       DM=(); [ -n "${MEM_CAP:-}" ] && DM=(--memory "$MEM_CAP" --memory-swap "$MEM_CAP")
+      [ -n "$SLICE" ] && DM=(--cgroup-parent=$SLICE)
       MOUNTS=(-v "$HERE:$HERE:ro" -v "$SDIR:$SDIR:ro" -v "$MODELS:$MODELS" -v /tmp/vllm-ipc:/tmp/vllm-ipc -v "$CACHE:$CACHE"
               -v "$VCACHE:$VCACHE")
       [ -n "${AMD_GROUP_LIB:-}" ] && MOUNTS+=(-v "$(dirname "$AMD_GROUP_LIB"):$(dirname "$AMD_GROUP_LIB"):ro")
@@ -100,6 +115,11 @@ for c in $CARDS; do
   pids+=($!); r=$((r + 1))
 done
 for p in "${pids[@]}"; do wait $p; done
+if [ -n "$SLICE" ]; then
+  kill $SAMPLER 2>/dev/null
+  echo "run-group.sh: the job's memory peak $(( $(cat $PEAK 2>/dev/null || echo 0) >> 20 )) MiB of MEM_TOTAL $MEM_TOTAL"
+  rm -f $PEAK
+fi
 codes=""; bad=0
 for x in "${xs[@]}"; do e=$(cat "$x" 2>/dev/null); e=${e:-1}; codes+="$e "; [ "$e" = 0 ] || bad=1; rm -f "$x"; done
 echo "exit: $codes(rank 0 first)"
