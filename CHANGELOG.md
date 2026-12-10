@@ -30,6 +30,11 @@
 - The NCCL bridge, more than two cards: a rank whose start fails (a card that can't map the other's memory, a process
   killed) now stops the other ranks' starts within seconds, instead of leaving them waiting for `XCCL_INIT_TIMEOUT`
   (30 minutes).
+- `examples/run-group.sh`: when a rank fails, the others get 30 seconds to stop by themselves, then are stopped
+  (`FAIL_GRACE`), so a rank that dies before the library starts no longer leaves the job waiting; with `MEM_TOTAL`, the
+  job's out-of-memory kills are printed beside its memory peak.
+- `examples/run-pair.sh` and `run-group.sh` pick the AMD side's image by the card's chip when `AMD_IMAGE` isn't set: an
+  RX 400/500 this project's gfx803 image, a newer card AMD's own PyTorch image.
 
 ## 2026-12-09
 

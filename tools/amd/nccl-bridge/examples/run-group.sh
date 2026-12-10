@@ -13,7 +13,8 @@
 #                    (nvidia-peer:<i>: an NVIDIA card in the bridge's test mode, playing an AMD card, for testing)
 #   CUDA_PY          the NVIDIA ranks' python (CUDA PyTorch)                    default: python3
 #   CUDA_PY_<i>      for NVIDIA card i only (an older card may need a PyTorch built for it)
-#   AMD_IMAGE        the AMD ranks' container image                             default: gfx803-next/rocm10.2-ours:latest
+#   AMD_IMAGE        the AMD ranks' container image   default: by each card's chip (an RX 400/500: gfx803-next/
+#                    rocm10.2-ours:latest; newer: AMD's rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0)
 #   AMD_IMAGE_<i>    for AMD card i only (an RX 470 needs the gfx803 image, an RX 6800 XT AMD's own); the RX 400/500
 #                    settings (GFX8) follow each card's image
 #   AMD_PY           instead of a container: the AMD ranks' python on this machine (a ROCm PyTorch)
@@ -36,12 +37,28 @@
 # Output: each rank's lines, prefixed [r<rank> nvidia:<i>] / [r<rank> amd:<i>]; the exit code is non-zero when any
 # rank failed.
 set -u
-[ $# -ge 1 ] || { sed -n 2,37p "$0"; exit 1; }
+[ $# -ge 1 ] || { sed -n 2,38p "$0"; exit 1; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)                 # tools/amd/nccl-bridge
 SCRIPT=$(realpath "$1"); shift
 SDIR=$(dirname "$SCRIPT")
 CUDA_PY=${CUDA_PY:-python3}
-AMD_IMAGE=${AMD_IMAGE:-gfx803-next/rocm10.2-ours:latest}
+# The AMD side's image when none is set: by the card's chip, read from the kernel's KFD topology (ROCm's order of the
+# AMD cards): an RX 400/500 (gfx8) needs this project's gfx803 image, newer cards AMD's own PyTorch image; a chip that
+# can't be read keeps the gfx803 image. KFD_TOPOLOGY: another topology folder (tests).
+amd_chip() {  # gfx_target_version of AMD card $1 (gfx803 = 80003, gfx1030 = 100300), empty if unknown
+  local k=0 n
+  for n in $(ls -d "${KFD_TOPOLOGY:-/sys/class/kfd/kfd/topology}"/nodes/* 2>/dev/null | sort -V); do
+    [ -f "$n/gpu_id" ] && [ "$(cat "$n/gpu_id")" != 0 ] || continue
+    [ $k = "$1" ] && { awk '$1 == "gfx_target_version" {print $2}' "$n/properties" 2>/dev/null; return; }
+    k=$((k + 1))
+  done
+}
+image_for() {
+  local v; v=$(amd_chip "$1")
+  if [ -n "$v" ] && [ "$v" -ge 90000 ] 2>/dev/null; then echo rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0
+  else echo gfx803-next/rocm10.2-ours:latest; fi
+}
+AMD_IMAGE=${AMD_IMAGE:-}
 AMD_PY=${AMD_PY:-}
 MODELS=${MODELS:-$HOME/.cache/huggingface}
 CACHE=${PAIR_CACHE:-$HOME/.cache/vramshare-pair}
@@ -103,6 +120,9 @@ for c in $CARDS; do
         "${CAP[@]}" $py -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$x" ) | sed -u "s/^/$tag/" &
   else
     img=AMD_IMAGE_$i; img=${!img:-$AMD_IMAGE}
+    if [ -z "$img" ] && [ -z "$AMD_PY" ]; then
+      img=$(image_for $i); echo "run-group.sh: amd:$i in $img (by its chip, gfx_target_version $(amd_chip $i))"
+    fi
     G8=(); if [ -n "${GFX8:-}" ] && [ "$GFX8" = 1 ]; then G8=("${G8SET[@]}"); elif [ -z "$AMD_PY" ] && [[ $img == *gfx803* ]] && [ "${GFX8_SET_BY_USER:-0}" = 0 ]; then G8=("${G8SET[@]}"); fi
     AE=("${COMMON[@]}" "${G8[@]}" RANK=$r HIP_VISIBLE_DEVICES=$i ${AMD_GROUP_LIB:+XCCL_GROUP_LIB=$AMD_GROUP_LIB}
         "LD_PRELOAD=$HERE/build-hip/librccl.so.1" "VLLM_NCCL_SO_PATH=$HERE/build-hip/librccl.so.1"

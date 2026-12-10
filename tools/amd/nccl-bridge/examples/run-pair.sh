@@ -9,7 +9,8 @@
 #
 # Settings (environment):
 #   CUDA_PY          the NVIDIA side's python, with CUDA PyTorch (and vLLM)          default: python3
-#   AMD_IMAGE        the AMD side's container image                                  default: gfx803-next/rocm10.2-ours:latest
+#   AMD_IMAGE        the AMD side's container image          default: by the card's chip (an RX 400/500: gfx803-next/
+#                    rocm10.2-ours:latest; newer: AMD's rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0)
 #   AMD_PY           instead of a container: the AMD side's python on this machine (a ROCm PyTorch)
 #   MODELS           the folder models are read from (Hugging Face cache)            default: ~/.cache/huggingface
 #   XCCL_TRANSPORT   auto: VRAMShare when it is loaded and the slots suit it, else system RAM; vram; host  default: auto
@@ -22,11 +23,30 @@
 #
 # Output: each rank's lines, prefixed [nvidia] / [amd]; the exit code is non-zero when either rank failed.
 set -u
-[ $# -ge 1 ] || { sed -n 2,22p "$0"; exit 1; }
+[ $# -ge 1 ] || { sed -n 2,24p "$0"; exit 1; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)                 # tools/amd/nccl-bridge
 SCRIPT=$(realpath "$1"); shift
 SDIR=$(dirname "$SCRIPT")
 CUDA_PY=${CUDA_PY:-python3}
+# The AMD side's image when none is set: by the card's chip, read from the kernel's KFD topology (ROCm's order of the
+# AMD cards): an RX 400/500 (gfx8) needs this project's gfx803 image, newer cards AMD's own PyTorch image; a chip that
+# can't be read keeps the gfx803 image. KFD_TOPOLOGY: another topology folder (tests).
+amd_chip() {  # gfx_target_version of AMD card $1 (gfx803 = 80003, gfx1030 = 100300), empty if unknown
+  local k=0 n
+  for n in $(ls -d "${KFD_TOPOLOGY:-/sys/class/kfd/kfd/topology}"/nodes/* 2>/dev/null | sort -V); do
+    [ -f "$n/gpu_id" ] && [ "$(cat "$n/gpu_id")" != 0 ] || continue
+    [ $k = "$1" ] && { awk '$1 == "gfx_target_version" {print $2}' "$n/properties" 2>/dev/null; return; }
+    k=$((k + 1))
+  done
+}
+image_for() {
+  local v; v=$(amd_chip "$1")
+  if [ -n "$v" ] && [ "$v" -ge 90000 ] 2>/dev/null; then echo rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0
+  else echo gfx803-next/rocm10.2-ours:latest; fi
+}
+if [ -z "${AMD_IMAGE:-}" ] && [ -z "${AMD_PY:-}" ]; then
+  AMD_IMAGE=$(image_for 0); echo "run-pair.sh: AMD_IMAGE $AMD_IMAGE (by the AMD card's chip, gfx_target_version $(amd_chip 0))"
+fi
 AMD_IMAGE=${AMD_IMAGE:-gfx803-next/rocm10.2-ours:latest}
 AMD_PY=${AMD_PY:-}
 MODELS=${MODELS:-$HOME/.cache/huggingface}
