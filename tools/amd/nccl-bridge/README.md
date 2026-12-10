@@ -150,7 +150,10 @@ each framework's result equal to the same training on one device (ZeRO and Accel
 Tested on three RTX 3090s (PCIe 4.0 x8 and x4), one of them playing the AMD card (the test mode below), in six
 orders: every check of `group_test` and `torch_check.py` right on every rank (one skipped: PyTorch 2.13 passes a bf16
 premul factor wrongly, and stock NCCL gives the same wrong result), DDP and FSDP2 losses the same as one card's at
-every printed digit, with even and uneven batches. With a real AMD card among three or more cards: not tested yet.
+every printed digit, with even and uneven batches. Also with five and six ranks on those three cards (two ranks
+sharing a card, so through system RAM; one, two or three of them playing AMD cards, once as rank 0): every check
+right, DDP parameters equal on every rank, FSDP2's too with five. With a real AMD card among three or more cards:
+not tested yet.
 Large all-reduces with one card of one vendor and several of the other (the usual mix) go in slices: the group
 reduce-scatters, each of its cards all-reduces its own slice with the single card, the group all-gathers, in chunks
 whose steps overlap. Speed on that machine: an all-reduce of 64 MiB took 22.4 ms across the three (3.0 GB/s; 27.8 ms
