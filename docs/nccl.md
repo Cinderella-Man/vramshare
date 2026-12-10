@@ -434,6 +434,22 @@ loads for the newer card is replaced by code for the V100
 ([nbald/volta-forever#27](https://github.com/nbald/volta-forever/issues/27), fixed on its `main`, above). So
 vLLM's own start, one environment for all its workers, fails.
 
+#### With an AMD card among the cards: one process per card, through the NCCL bridge
+
+VRAMShare's NCCL bridge (for NVIDIA and AMD cards in one job) starts one process per card with
+[`run-group.sh`](../tools/amd/nccl-bridge/examples/run-group.sh). The V100's process runs under volta-forever's `main`
+through [`vf-rank.sh`](../tools/amd/nccl-bridge/examples/vf-rank.sh), set as that card's python; the other cards run
+vLLM as usual:
+
+```bash
+export VF=$HOME/volta-forever/scripts/vf    # volta-forever's launcher, built from its main
+CARDS="nvidia:0 nvidia:1 nvidia:2 amd:0" CUDA_PY_1=tools/amd/nccl-bridge/examples/vf-rank.sh \
+  tools/amd/nccl-bridge/examples/run-group.sh tools/amd/nccl-bridge/examples/vllm_pair.py --model Qwen/Qwen3-0.6B --pp 4
+```
+
+Tested 2026-12-10 with an RTX 2060, a V100 (`nvidia:1`), an RTX 3080 and a Radeon RX 6800 XT: pipeline parallel, every
+prompt's tokens the same as one card's ([results](results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
+
 ### Limits with one process per GPU
 
 - A process that dies keeps its peers waiting, as with any NCCL transport. The program's watchdog (PyTorch's NCCL

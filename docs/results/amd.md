@@ -898,8 +898,8 @@ XT ran out of its memory, since the output layer alone is 1.6 GB; a split with f
 VRAMShare's NCCL bridge, with identical weights on all four. A full fine-tune of Qwen3-1.7B ran as a pipeline across
 them, where the V100 alone (32 GB) ran out of memory. Stock llama.cpp ran a 42 GB model that no card or pair here
 holds. The limits: on this small test model four cards trained slower than one card alone, PyTorch's own pipelining
-needs the same PyTorch version on every card, and vLLM across three of the cards needs swap beside this machine's 8 GB
-of RAM.
+needs the same PyTorch version on every card, and vLLM across all four (the V100 through volta-forever) needs swap
+beside this machine's 8 GB of RAM.
 
 | | |
 |---|---|
@@ -938,10 +938,18 @@ of RAM.
   With `run-group.sh`'s `MEM_SWAP=3G` (the job may use up to 3 GB of the swap file beside its RAM cap) it ran, twice:
   Qwen3-0.6B at 44-45 tokens a second, 1.9-2.5 GB of swap at the peak, no process stopped. Three of the four prompts
   gave the same tokens as the RTX 2060 alone; the fourth took another word at some point, the same way in both runs
-  (the cards' fp16 arithmetic differs). The V100 needs a CUDA 12 build of vLLM.
+  (the cards' fp16 arithmetic differs).
+- vLLM across all four, the V100 too: vLLM's CUDA 13 build has no code for a V100, so its process ran under
+  [volta-forever](https://github.com/nbald/volta-forever) (its `main` at `2cd5e9b`), started by
+  `examples/vf-rank.sh` as that card's `CUDA_PY_<i>`. The V100 alone: 61-68 tokens a second in three runs. Pipeline
+  parallel across the RTX 2060, V100, RTX 3080 and RX 6800 XT, two runs: every prompt's tokens the same as one card's,
+  41 tokens a second, prompts at 7,700-8,600, no process stopped. Four vLLM processes needed about 8 GB here: the job
+  ran with `MEM_SWAP=3500M` and used up to 3.4 GB of it, so this machine has almost no room left; more RAM is the
+  better answer. (The fourth prompt above is not stable on any one card: the V100 alone gave both variants in different
+  runs.)
 - The RX 6800 XT's power cap goes no lower than 239 W, so the NVIDIA cards took lower caps to stay within the 850 W
   supply.
 
-**Not tested:** two AMD cards together; a card behind the chipset in this set; vLLM on the V100 (it needs a CUDA 12
-build of vLLM); speed with the cards uncapped.
+**Not tested:** two AMD cards together; a card behind the chipset in this set; vLLM's tensor parallel across all four;
+speed with the cards uncapped.
 

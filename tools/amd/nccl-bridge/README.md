@@ -72,7 +72,12 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
   repository's `tools/vllm-rocm-build` builds such a vLLM image for an RX 6000;
 - on an RX 6000, PyTorch's TunableOp on the AMD side (`AMD_TUNABLEOP=1` in `run-pair.sh` / `run-group.sh`): without
   it vLLM generates at about a third of the speed. The first run with a new model tunes for minutes without a message
-  (Qwen3-32B-AWQ: 12): run it with `XCCL_TIMEOUT=0`, or the other side gives up after 300 seconds.
+  (Qwen3-32B-AWQ: 12): run it with `XCCL_TIMEOUT=0`, or the other side gives up after 300 seconds;
+- a Tesla V100 among the cards: vLLM's CUDA 13 build has no code for it. Run that card's process under
+  [volta-forever](https://github.com/nbald/volta-forever) (built from its `main`) with
+  [`examples/vf-rank.sh`](examples/vf-rank.sh) as its python: `CUDA_PY_<i>=examples/vf-rank.sh` for `run-group.sh`
+  (`VF` = volta-forever's `scripts/vf`). Tested in a pipeline across an RTX 2060, a V100, an RTX 3080 and an RX 6800 XT
+  ([results](../../../docs/results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
 
 ## Examples
 
@@ -87,6 +92,7 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
 | [`examples/vllm_pair.py`](examples/vllm_pair.py) | one model in vLLM on one card, or across both (`--tp 2`, `--pp 2`); prints the token ids per prompt and the speed |
 | [`examples/run-pair.sh`](examples/run-pair.sh) | starts a script on both cards with the library and the settings |
 | [`examples/run-group.sh`](examples/run-group.sh) | the same for three or more cards, one rank per card |
+| [`examples/vf-rank.sh`](examples/vf-rank.sh) | one NVIDIA rank under volta-forever, for a Tesla V100 (or another Volta card) |
 
 <a id="both-vendors-in-one-process"></a>
 ## Both vendors in one process

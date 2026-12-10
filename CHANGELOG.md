@@ -47,6 +47,10 @@
   with this bug: with the fix, on an RX 6800 XT pair, VRAMShare's gain is prompts (+20 %), generation +2-4 %. The RX 470
   pages now say so beside their numbers. The RX 6800 XT's 27B long chats, measured again with the fix: tensor
   parallel's 21 % over the split by layer is its own; VRAMShare adds 1-3 % to generation, 12-16 % to prompts.
+- vLLM on a Tesla V100 beside an AMD card: `examples/vf-rank.sh` runs that card's process under volta-forever (its
+  `main`) as the card's `CUDA_PY_<i>`. vLLM pipeline parallel across an RTX 2060, a V100, an RTX 3080 and a Radeon
+  RX 6800 XT gave every prompt the same tokens as one card
+  ([results](docs/results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
 - `examples/run-group.sh`: `MEM_SWAP` lets a job use that much swap beside `MEM_TOTAL` (default none, as before), and
   the job's swap peak is printed beside its memory peak. vLLM pipeline parallel across an RTX 2060, an RTX 3080 and a
   Radeon RX 6800 XT, which ran out of an 8 GB machine's RAM, ran with `MEM_SWAP=3G` (2.5 GB used at the peak)

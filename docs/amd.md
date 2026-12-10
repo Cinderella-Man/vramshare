@@ -589,7 +589,8 @@ each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it
 - **NCCL programs: tested with real cards as pairs.** PyTorch and vLLM run across one NVIDIA and one AMD card with the
   library of [PyTorch and vLLM across both cards](#pytorch-and-vllm-across-both-cards). Three or more cards in one job
   work in the library ([more than two cards](#more-than-two-cards)): tested with three NVIDIA cards and an RX 6800 XT
-  (PyTorch training right; vLLM across three of them with swap beside this machine's 8 GB of RAM).
+  (PyTorch training right; vLLM across all four, the V100 through volta-forever, with swap beside this machine's 8 GB
+  of RAM).
 - **Not needed to run one model across both cards.** Stock llama.cpp already splits a model across an NVIDIA and an
   AMD card. VRAMShare lets llama.cpp's tensor parallel exchange its sums through the cards' memory: on an RX 6800 XT
   pair that read prompts 14-22 % faster and generated 2-4 % faster than stock tensor parallel on llama.cpp's current
