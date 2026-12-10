@@ -315,6 +315,8 @@ splitter (2026-12-10).
 - **An RTX 2060 in place of the GTX 1070 Ti: works.** Its six mixes passed the same checks, vLLM across all four cards
   in the last; every NVIDIA card of this machine has now run beside both AMD cards
   ([results](results/amd.md#rtx-2060-gtx-1650-super-rx-6800-xt-rx-470)).
+- **An RTX 3060 and an RTX 3090 beside both AMD cards: works.** All nine mixes of the four passed the same checks,
+  vLLM across every card of each ([results](results/amd.md#rtx-3060-rtx-3090-rx-6800-xt-rx-470)).
 
 ## Not tested yet
 
