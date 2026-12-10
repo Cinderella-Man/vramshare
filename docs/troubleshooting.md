@@ -716,6 +716,8 @@ generated token.
 **What to do:** build llama.cpp with the patch `vulkan-allreduce-host-shrink` of
 [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp/patches/vulkan-allreduce-host-shrink),
 which shrinks the buffer back after the prompt. Or split by layer (llama.cpp's default), which does not use the buffer.
+llama.cpp knows the bug ([issue #33332](https://github.com/ggml-org/llama.cpp/issues/33332)); a fix of its own is in
+review ([PR #34027](https://github.com/ggml-org/llama.cpp/pull/34027)).
 
 **How it was found:** an RTX 3080 and a Radeon RX 6800 XT, Yi-1.5-6B f16, 2026-12-10: after a 3,000-token prompt in
 `llama-server`, 16 tokens per second without the patch, 47 with it; `bpftrace` showed the driver's page checks taking
