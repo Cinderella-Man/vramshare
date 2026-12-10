@@ -18,8 +18,8 @@ Measured with a Radeon RX 470 4 GB beside an RTX 3080 12 GB:
   ([what it gets you](#what-it-gets-you)).
 - **A model too big for the NVIDIA card, in llama.cpp:** the AMD card held the part that would otherwise run on the
   CPU. Generation went from about 11 to 25 tokens per second, with slower prompts; a smaller model file on the NVIDIA
-  card alone was faster still. That part is stock llama.cpp; VRAMShare adds a mode for long chats
-  ([one model across both cards](#one-model-across-both-cards)).
+  card alone was faster still. That part is stock llama.cpp; VRAMShare makes llama.cpp's tensor parallel read prompts
+  14-22 % faster ([one model across both cards](#one-model-across-both-cards)).
 - **PyTorch and vLLM** ran one job across both cards, unchanged, with a small library from this repository. A model
   too big for vLLM on the RTX 3080 generated 37 to 40 tokens per second across both, against 5 with vLLM's own CPU
   offload (llama.cpp runs that model on the RTX 3080 alone, faster). A model too big to train on the RTX 3080 alone
@@ -193,7 +193,7 @@ into the other's memory. The AMD card needs VRAMShare's `nvidia-drm` on the NVID
 
 When a model does not fit your NVIDIA card, llama.cpp runs the rest on the CPU, from system RAM. An old AMD card can
 take that part instead. llama.cpp can drive the NVIDIA card through CUDA and the AMD card through Vulkan in one
-program, with no change and no VRAMShare. VRAMShare adds one more mode, for long chats.
+program, with no change and no VRAMShare. VRAMShare speeds up one of llama.cpp's modes, tensor parallel.
 
 <a id="what-each-option-gave"></a>
 ### What each option gives
@@ -300,7 +300,13 @@ fast as the copy through RAM, because the NVIDIA card's PCIe 3.0 x4 slot limits 
 such as both cards behind a PCIe switch; that case is not tested yet.
 
 <a id="vramshares-tensor-parallel-for-long-chats"></a>
-### VRAMShare's tensor parallel, for long chats
+### VRAMShare's tensor parallel: faster prompts
+
+Since 2026-12-10 llama.cpp's own tensor parallel works well with an AMD card. VRAMShare's part is speed: on an RTX
+3080 + Radeon RX 6800 XT it read prompts 14-22 % faster and generated 2-4 % faster than stock tensor parallel
+([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)). Tensor parallel itself (stock
+too) generates faster than the split by layer in long chats; the split by layer still reads prompts fastest, so for a
+long prompt with a short answer it finishes first.
 
 [Tensor parallel](glossary.md#tensor-parallel-tensor-split-layer-split): both cards work on every layer and add up
 their results after each one. VRAMShare lets them add straight into each other's memory instead of through system
@@ -584,9 +590,9 @@ each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it
   playing the AMD card.
 - **Not needed to run one model across both cards.** Stock llama.cpp already splits a model across an NVIDIA and an
   AMD card. VRAMShare lets llama.cpp's tensor parallel exchange its sums through the cards' memory: on an RX 6800 XT
-  pair that read prompts about 20 % faster and generated 2-4 % faster than stock tensor parallel, once a stock bug that
-  slowed generation after long prompts is fixed ([the comparison](#one-model-across-both-cards),
-  [the bug](troubleshooting.md#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt)).
+  pair that read prompts 14-22 % faster and generated 2-4 % faster than stock tensor parallel on llama.cpp's current
+  code ([the comparison](#one-model-across-both-cards)). Older llama.cpp slowed down after long prompts with an AMD
+  card ([the bug](troubleshooting.md#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt)).
 - **A small AMD card fills up quickly** ([RX 400/500](amd/rx-400-500.md#known-problems)).
 
 <a id="moved-from-this-page"></a>

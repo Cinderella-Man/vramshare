@@ -47,6 +47,13 @@
   with this bug: with the fix, on an RX 6800 XT pair, VRAMShare's gain is prompts (+20 %), generation +2-4 %. The RX 470
   pages now say so beside their numbers. The RX 6800 XT's 27B long chats, measured again with the fix: tensor
   parallel's 21 % over the split by layer is its own; VRAMShare adds 1-3 % to generation, 12-16 % to prompts.
+- llama.cpp on the RTX 3080 + Radeon RX 6800 XT measured again on llama.cpp's current code, which has its own fix
+  for AMD cards: VRAMShare's tensor parallel reads prompts 14-22 % faster than stock tensor parallel and generates
+  2-4 % faster; the Q8_0 file now fits across both with CUDA + Vulkan
+  ([results](docs/results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)). The AMD guide no
+  longer calls it the mode for long chats: that gain is tensor parallel's own.
+- vLLM across the same pair with Qwen3-32B-AWQ (19.3 GB): tensor parallel runs, the same tokens on both cards, but
+  slowly (7.8 tokens per second; not profiled yet).
 - `examples/run-pair.sh` and `run-group.sh` pass `XCCL_TIMEOUT` to every rank (the AMD side's container did not get
   it). The first vLLM run of a big model with `AMD_TUNABLEOP=1` tunes for minutes without a message (Qwen3-32B-AWQ:
   12); start it with `XCCL_TIMEOUT=0`

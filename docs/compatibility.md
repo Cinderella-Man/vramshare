@@ -258,7 +258,8 @@ card family: [amd/rx-6000.md](amd/rx-6000.md).
     471 of 471 operations right; DDP training 20 % faster with VRAMShare than through system RAM (71 against 88 ms a
     step). It needs `amdgpu_nv_peer` built with `pahole`, which maps the NVIDIA card's memory uncached for this card.
   - llama.cpp across both (stock): Qwen3.8-27B IQ4_XS at 31 tokens per second, against 9 on the RTX 3080 with the rest
-    on the CPU; Q8_0 (27.7 GB) at 18.
+    on the CPU; Q8_0 (27.7 GB) at 19. VRAMShare's tensor parallel: prompts 14-22 % faster than stock tensor parallel,
+    generation 2-4 %.
   - Limits: keep the card awake with a model on it (an idle card moves its video memory into system RAM; on this 8 GB
     machine that ran it out of memory); a single read of its memory from the RTX 3080 takes 10-18 µs. vLLM 0.35 runs
     across both (tensor and pipeline parallel, the same tokens as the RX 6800 XT alone) only in a build of your own for

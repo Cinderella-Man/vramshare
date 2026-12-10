@@ -791,25 +791,54 @@ VRAMShare's memory sharing made tensor parallel's prompts about 20 % faster and 
 the stock split by layer, tensor parallel generated about 11 % faster and read prompts about 35 % slower: for a long
 prompt with a short answer, the split by layer finished first.
 
-**On llama.cpp's current code (2026-12-10, master `64aa64d1d`, with llama.cpp's own fix for AMD cards).** The same
-two cards, the same tensor parallel, one session; stock against the patch `vulkan-allreduce-shared-vram` of
-[Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp/patches/vulkan-allreduce-shared-vram)
-(card to card through VRAMShare), tokens per second:
+**Measured again on llama.cpp's current code (2026-12-10, master `64aa64d1d`, with llama.cpp's own fix for AMD
+cards; every row in one session).** Stock llama.cpp, and for VRAMShare's rows the patch `vulkan-allreduce-shared-vram`
+of [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp/patches/vulkan-allreduce-shared-vram)
+(card to card); the RX 6800 XT kept awake; tokens per second.
 
-| Yi-1.5-6B f16, `-ts 1,1` | `llama-bench` prompt (512) / generating | `llama-server`, 3,013-token prompt: reading / generating |
+`llama-bench -p 512 -n 128 -r 5`, Qwen3.8-27B (Unsloth's GGUFs):
+
+| Setup | File | Prompt / generating |
 |---|---|---|
-| Stock tensor parallel (through system RAM) | 1,402 / 49.0 | 1,361 / 47.5 |
-| The patch, switch off | 1,386 / 48.9 | |
-| **The patch, card to card (`GGML_VK_ALLREDUCE_P2P=1`)** | **1,701 / 50.1** (+21 % / +2 %) | **1,606-1,639 / 48.0-49.0** |
+| RTX 3080 alone | UD-IQ3_XXS | 1,353 / 47.6 |
+| RTX 3080, 50 layers, the rest on the CPU | UD-IQ4_XS | 386 / 8.6 |
+| RX 6800 XT alone (Vulkan) | UD-IQ4_XS | 462 / 27.2 |
+| RX 6800 XT, 52 layers, the rest on the CPU | UD-Q5_K_S | 183 / 6.3 |
+| Both, stock layer split, CUDA + Vulkan, `-ts 3/4` | UD-IQ4_XS | **688 / 31.6** |
+| Both, stock layer split, Vulkan for both | UD-IQ4_XS | 645 / 26.0 |
+| Both, stock layer split, CUDA + Vulkan / Vulkan for both | UD-Q5_K_S | 563 / 26.9 and 537 / 22.8 |
+| Both, stock layer split, CUDA + Vulkan / Vulkan for both | Q8_0 | 670 / 19.4 (it fits now) and 635 / 17.2 |
+| Both, stock tensor parallel / **VRAMShare's** | UD-IQ4_XS | 496 / 31.3 and **588 / 32.5** |
+| Both, stock tensor parallel / **VRAMShare's** | UD-Q5_K_S | 454 / 27.8 and **519 / 28.8** |
 
-| Qwen3.8-27B UD-IQ4_XS, `-ts 3,4`, 32K context | Reading / generating after 4,096 tokens | after 16,384 | after 32,512 |
-|---|---|---|---|
-| Stock tensor parallel | 492 / 30.2 | 454 / 29.6 | 364 / 28.4 |
-| **Card to card** | **577 / 31.8** | **524 / 31.0** | **463 / 29.6** |
+Long chats (`llama-batched-bench`, 32,768-token context, UD-IQ4_XS, `-ts 3,4`), after 512 / 4,096 / 16,384 / 32,512
+tokens:
 
-So VRAMShare's part is faster prompt reading in tensor parallel (+15-27 %) with a little faster generation (2-5 %).
-The rest is llama.cpp's own: tensor parallel itself, and the stock split by layer still reads prompts fastest.
-`llama-server` gave the same answers either way; perplexity was identical (5.7450 both, 4 x 512 tokens at `-b 512`).
+| Setup | Generating | Reading the prompt |
+|---|---|---|
+| Stock layer split, CUDA + Vulkan | 31.4 / 30.5 / 27.0 / 24.2 | 629 / 813 / 751 / 652 |
+| Stock layer split, Vulkan for both | 25.1 / 27.4 / 26.0 / 25.1 | (its first pass) / 791 / 749 / 651 |
+| Stock tensor parallel | 30.9 / 30.6 / 29.6 / 28.5 | 449 / 490 / 453 / 407 |
+| **VRAMShare's tensor parallel** | **32.1 / 31.5 / 30.8 / 29.7** | **545 / 575 / 524 / 462** |
+
+`llama-server`, Yi-1.5-6B f16, chat requests (the same answers in every row):
+
+| | Short prompt: generating | 3,013-token prompt: reading / generating |
+|---|---|---|
+| Stock split by layer (CUDA + Vulkan) | 45.2-45.4 | 2,499-2,575 / 42.4-43.4 |
+| Stock tensor parallel | 48.5-49.1 | 1,316-1,364 / 46.5-46.6 |
+| **VRAMShare's tensor parallel** | **49.5-50.3** | **1,593-1,632 / 48.1-48.2** |
+
+`llama-bench` with Yi-1.5-6B f16 (an earlier session the same day): stock tensor parallel 1,402 / 49.0, VRAMShare's
+**1,701 / 50.1**; the patch with its switch off 1,386 / 48.9.
+
+**What is VRAMShare's here:** tensor parallel reads prompts 14-22 % faster card to card than through system RAM (21 %
+for Yi-1.5-6B) and generates 2-4 % faster. **What is llama.cpp's own:** tensor parallel itself, which in long chats
+generates faster than the split by layer (28.5 and 29.7 against 24.2 after 32,500 tokens), and the split by layer, which
+still reads prompts fastest (2,500 against 1,600 for a 3,000-token prompt). Perplexity was identical through VRAMShare
+and llama.cpp's own path (5.7450 both, 4 x 512 tokens at `-b 512`). The Q8_0 file now fits across both with CUDA +
+Vulkan, where it ran out of CUDA memory on the older llama.cpp. (An earlier run that day measured stock tensor parallel
+at 364 after 32,500 tokens, which made the gain there look like 27 %; this session's 407 is the one to compare.)
 
 **vLLM 0.35 (2026-12-10).** AMD's PyTorch image has no vLLM, and AMD's vLLM image is built for other AMD chips: its
 own kernels skip `gfx1030`. On this card: vLLM 0.35.0 built for `gfx1030` on that image, with AMD's three `gfx1030`
@@ -843,6 +872,13 @@ TunableOp, which times the kernels per shape and keeps the fastest, made it 30 a
 prompt took 32-62 s); later runs read the saved choices. The rows without TunableOp are the first runs above. A model this small gains nothing from two cards. VRAMShare's memory sharing changed prompt reading by up to
 10 % and generation by up to 2 %. Two runs of the RTX 3080 alone differed in one of the four prompts' tokens, so fp16
 greedy output is not stable from run to run even on one card.
+
+**Qwen3-32B-AWQ** (Qwen's own 4-bit release, 19.3 GB), tensor parallel across both cards with TunableOp, VRAMShare's
+memory sharing: generating 7.8 tokens per second, reading a 768-token prompt at 561. Both cards gave the same tokens;
+each held about 11 GB. That is slow, and not profiled yet. vLLM runs AWQ on the RTX 3080 with its Marlin kernels and
+on the RX 6800 XT with generic Triton kernels (vLLM's choice on ROCm), the likely brake. The first run tuned for 12
+minutes without a message (start it with `XCCL_TIMEOUT=0`). Pipeline parallel with 42 of the 64 layers on the RX 6800
+XT ran out of its memory, since the output layer alone is 1.6 GB; a split with fewer layers there is not tested yet.
 
 **On the way, vLLM:**
 
