@@ -51,6 +51,12 @@ ARCH_CC = {'Maxwell': (5, 0), 'Pascal': (6, 0), 'Volta': (7, 0), 'Turing': (7, 5
 # The oldest CUDA toolkit that builds for each generation, and the first that cannot.
 CUDA_FROM = {'Ampere': (11, 1), 'Ada': (11, 8), 'Hopper': (11, 8), 'Blackwell': (12, 8)}
 CUDA_UNTIL = {'Maxwell': (13, 0), 'Pascal': (13, 0), 'Volta': (13, 0)}
+# libcuda pairs only two cards of one chip: two different chips of one generation (TU104 + TU116, GB203 + GB206) get no
+# CUDA P2P even where the driver offers it, until the chip shim (tools/turing/chipid-shim.c) makes them look alike. Its
+# map is ARCH:FROM:TO: the generation's architecture number and the chips' implementation numbers, which are the chip
+# number's last digit except where listed. Seen with Turing (the test rig) and with RTX 50 (an outside report).
+SHIM_ARCH = {'Turing': 0x160, 'Blackwell': 0x1b0}
+CHIP_IMPL = {'TU116': 0x8}
 
 
 # ---------------------------------------------------------------------------------------------------------- reading
@@ -426,6 +432,22 @@ def names(cards):
     return ', '.join(g.label for g in cards)
 
 
+def chip_of(bdf):
+    """The chip in lspci's name of the card (GB203, TU116), or ''."""
+    m = re.search(r'\b((?:G[MPVAHB]|TU|AD)\d{3})', pci_name(bdf))
+    return m.group(1) if m else ''
+
+
+def chip_impl(chip):
+    return CHIP_IMPL.get(chip, int(chip[-1]))
+
+
+def other_chips(p):
+    """Two different chips of a generation where CUDA is known to refuse them without the chip shim."""
+    a, b = p.a, p.b
+    return a.arch == b.arch and a.arch in SHIM_ARCH and a.chip and b.chip and a.chip != b.chip
+
+
 def ver(v):
     return f'{v[0]}.{v[1]}'
 
@@ -449,6 +471,8 @@ def nccl_tip_lines(gpus, intel):
     if all(g.place == 'cpu' for g in gpus):
         caveat = '' if rtx30 and not intel else ('; measured on RTX 3090s on an AMD board only, so compare with and '
                                                  'without on this machine')
+        if any(getattr(g, 'arch', '') == 'Blackwell' for g in gpus):
+            caveat += ' (an RTX 5070 Ti + RTX 5060 Ti on an AMD board: prompts 15 % slower with it)'
         lines.append(('  with stock NCCL and every card on CPU lanes' if rtx30 else '  with every card on CPU lanes')
                      + ', also export NCCL_P2P_READ_ENABLE=1: each card reads from the other instead of writing into it '
                      '(two RTX 3090s on an AMD X570: prompts and training about 6 % faster, large all-reduces +19 %)'
@@ -504,6 +528,8 @@ def main():
         g.arch = arch_of(g.cc)
     for g in unlisted:
         g.cudev = None
+    for g in listed + unlisted:
+        g.chip = chip_of(g.bdf)
 
     # ------------------------------------------------------------------------------------------------ the cards
     print('which-setup: the NVIDIA cards in this machine, the setup that fits them, and what is left to install\n')
@@ -727,6 +753,9 @@ def main():
                 if p.link == 'same-chipset' else ': mining-board ASMedia switches carried no peer traffic'),
         }[p.route]
         print(f'    -> {route}')
+        if p.route == 'p2p' and other_chips(p):
+            print(f'       (two different chips, {a.chip} and {b.chip}: CUDA refuses peer access between them even where '
+                  f'the driver offers it; the chip shim under "Your setup" makes them look alike to CUDA)')
         if p.route == 'drm' and old and a.arch not in OLD and b.arch not in OLD and (
                 a.arch == b.arch or {a.arch, b.arch} == {'Turing', 'Ampere'}) and a.geforce and b.geforce:
             print(f'       (alone in a machine these two could have CUDA P2P with the P2P guide\'s patched driver; '
@@ -786,7 +815,8 @@ def main():
                       (f'; still present on {names(usb)}' if usb else ''))
             pro = not any(g.geforce for g in gpus)
             same = [p for p in pairs if p.a.arch == p.b.arch and p.route == 'p2p']
-            drv = all(p.cuda for p in same) if same and cuda else None
+            drv = all(p.cuda or (other_chips(p) and p.topo == 'read OK, write OK') for p in same) \
+                if same and cuda else None
             if pro:
                 print(f'  {mark(drv)} NVIDIA\'s own driver often offers P2P on these cards already; if not, the P2P '
                       f'guide\'s patched driver ({P2P_GUIDE})')
@@ -803,6 +833,21 @@ def main():
                                  '(docs/procedure.md step 3; then its steps 4-16)',
                                  ['sudo apt install -y nvidia-driver-615-open   # not the 595-open Ubuntu recommends',
                                   'sudo reboot']))
+            shim = [p for p in pairs if p.route == 'p2p' and other_chips(p)]
+            if box == 'p2p-one' and shim:
+                chips = sorted({g.chip for p in shim for g in (p.a, p.b)})
+                if len(chips) == 2:  # the shim maps one chip: the one fewer cards carry, onto the other
+                    have = [g.chip for g in gpus]
+                    to = sorted(chips, key=lambda c: (-have.count(c), c))[0]  # a tie: onto the larger chip, as tested
+                    fr = chips[0] if to == chips[1] else chips[1]
+                    how = (f'P2P_CHIP_IMPL_MAP=0x{SHIM_ARCH[arch]:x}:0x{chip_impl(fr):x}:0x{chip_impl(to):x} '
+                           f'LD_PRELOAD=/path/to/libchipid-shim.so in front of each CUDA program ({fr} seen as {to})')
+                else:
+                    how = ('it maps one chip onto another, and this set has three; P2P_CHIP_IMPL_VERBOSE=1 shows the '
+                           'numbers')
+                print(f'  {mark(all(p.cuda for p in shim) if cuda else None)} the chip shim for two different '
+                      f'{arch} chips ({" + ".join(chips)}): CUDA pairs a chip only with itself; {how} '
+                      f'({P2P_GUIDE}/blob/main/docs/turing.md); then check the data with the integrity test')
             if box == 'p2p-mix':
                 mixp = [p for p in pairs if p.a.arch != p.b.arch and p.route == 'p2p']
                 print(f'  {mark(all(p.cuda for p in mixp) if mixp and cuda else None)} the shim: a patched copy of '

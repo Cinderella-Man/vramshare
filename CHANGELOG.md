@@ -7,6 +7,9 @@
 
 ## 2026-12-10
 
+- `tools/which-setup.py` names the CUDA P2P guide's chip shim, with its values, for two different chips of one
+  generation (Turing, RTX 50): CUDA refuses them even where the driver offers P2P (an outside report with an RTX 5070
+  Ti + RTX 5060 Ti).
 - **Two AMD cards in one job**: a Radeon RX 6800 XT and a Radeon RX 470 with every mix of a Tesla V100 and an RTX 3080
   (nine mixes, two to four cards): the bridge's test suite, PyTorch's distributed operations, DDP, FSDP2 and vLLM
   pipeline parallel, every check right; the RX 6800 XT from a slot behind the chipset
