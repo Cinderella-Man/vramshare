@@ -459,7 +459,7 @@ What it gets you: a model split across both cards, most of it on the NVIDIA card
 NVIDIA side to split a model this way (pipeline parallel); the AMD image has it already.
 
 ```bash
-git clone -b gfx803 https://github.com/Cinderella-Man/patches.git ~/patches
+git clone https://github.com/Cinderella-Man/patches.git ~/patches
 patch -p1 -d "$(~/venv-cuda/bin/python -c 'import site; print(site.getsitepackages()[0])')" \
   < ~/patches/vllm-project/vllm/next/patches/0002-V1-Pipeline-parallelism-with-the-external_launcher-backend.patch
 XMEM_NVIDIA=0.95 XMEM_AMD=0.92 VLLM_PP_LAYER_PARTITION=28,4 CUDA_PY=~/venv-cuda/bin/python \

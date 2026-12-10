@@ -830,7 +830,7 @@ bridge ([the steps](amd.md#pytorch-and-vllm-across-both-cards)):
   it on both sides; a vLLM without the change ignores it and stops as above. The change as a patch for vLLM 0.35.0,
   also for an installed one (`patch -p1 -d <site-packages> < 0001-...patch`):
   `vllm-project/vllm/next/other-chips/0001-...` of
-  [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/gfx803/vllm-project/vllm) (branch `gfx803`).
+  [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/vllm-project/vllm).
   Our RX 400/500 image has the same change for its chip already.
 
 **How it was found:** an RTX 3080 and a Radeon RX 470 on the test machine, 2026-12-09
