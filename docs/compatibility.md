@@ -309,6 +309,9 @@ splitter (2026-12-10).
 - **A GTX 1070 Ti (Pascal) in place of the RTX 3080: works.** Four chip generations in one job (Maxwell, Pascal,
   Polaris, RDNA 2), the six mixes with the GTX 1070 Ti passed the same checks (no vLLM on Pascal or Maxwell)
   ([results](results/amd.md#gtx-1070-ti-gtx-750-ti-rx-6800-xt-rx-470)).
+- **A GTX 1650 SUPER (Turing, GTX 16) in place of the GTX 750 Ti: works.** Its six mixes passed the same checks, and
+  vLLM ran across it and the AMD cards in each, on 4 GB with the small-card values
+  ([results](results/amd.md#gtx-1650-super-gtx-1070-ti-rx-6800-xt-rx-470)).
 
 ## Not tested yet
 

@@ -14,7 +14,9 @@
   in place of the V100: its six mixes with the RTX 3080 and both AMD cards passed too
   ([results](docs/results/amd.md#gtx-750-ti-rx-6800-xt-rx-470-rtx-3080)). Then a GTX 1070 Ti (Pascal) in place of the
   RTX 3080: four chip generations in one job (Maxwell, Pascal, Polaris, RDNA 2), its six mixes passed
-  ([results](docs/results/amd.md#gtx-1070-ti-gtx-750-ti-rx-6800-xt-rx-470)).
+  ([results](docs/results/amd.md#gtx-1070-ti-gtx-750-ti-rx-6800-xt-rx-470)). Then a GTX 1650 SUPER (Turing) in place
+  of the GTX 750 Ti: its six mixes passed, vLLM across it and the AMD cards in each
+  ([results](docs/results/amd.md#gtx-1650-super-gtx-1070-ti-rx-6800-xt-rx-470)).
 - `examples/run-group.sh` and `run-pair.sh` give each AMD card's container only that card, and `run-group.sh` gives
   each AMD card the bridge built in its image (`build-hip-gfx803` for a card in the gfx803 image; `AMD_BUILD_<i>`):
   with every card visible, the gfx803 image found no card beside a newer AMD card, and a bridge built in one image did
