@@ -204,6 +204,8 @@ struct Multi {
   gpuStream_t sv = nullptr, sp = nullptr;
   std::vector<GPU(Event_t)> ev;
   uint64_t pipeB = 8192 << 10, chunkB = 4096 << 10;  // rank 0's XCCL_MULTI_PIPE_KB / _CHUNK_KB: every rank must cut alike
+  std::atomic<bool> aborted{false};  // ncclCommAbort ran: its parts are stopped, the struct stays (another thread may be in a call)
+  std::atomic<bool> ran{false};      // a call was made (an abort before any, as a failed start, frees everything)
   int leader(int k) const { return mem[k].empty() ? -1 : mem[k][0]; }
   int other() const { return 1 - myCls; }
   bool hasOther() const { return !mem[1 - myCls].empty(); }
@@ -241,14 +243,17 @@ static void multi_release(ncclComm* c, bool abort) {
   Multi* m = c->multi;
   if (!m) return;
   if (dbg()) logf("N-rank communicator %s (rank %d of %d)", abort ? "aborted" : "destroyed", m->me, m->n);
-  for (auto* p : m->pair)
-    if (p) comm_free(p, abort);
-  m->pair.clear();
-  if (m->vcomm) {
-    if (abort && m->lib->CommAbort) m->lib->CommAbort(m->vcomm);
-    else m->lib->CommDestroy(m->vcomm);
-    m->vcomm = nullptr;
+  if (!m->aborted.exchange(true)) {  // stop the parts once: the pairs (they keep their own memory if they ran), the group
+    for (auto* p : m->pair)
+      if (p) comm_free(p, abort);
+    if (m->vcomm) {
+      if (abort && m->lib->CommAbort) m->lib->CommAbort(m->vcomm);
+      else m->lib->CommDestroy(m->vcomm);
+    }
   }
+  if (abort && m->ran) return;  // the rest stays: another thread may still be in a call (every call fails from now on)
+  m->pair.clear();
+  m->vcomm = nullptr;
   if (m->scratch) (void)GPU(Free)(m->scratch);
   for (auto e : m->ev) (void)GPU(EventDestroy)(e);
   if (m->sv) (void)GPU(StreamDestroy)(m->sv);
@@ -663,6 +668,8 @@ static ncclResult_t m_allreduce_slices(Multi* m, int gc, const void* in, void* o
 
 static ncclResult_t m_allreduce(Multi* m, const void* in, void* out, size_t count, ncclDataType_t t, ncclRedOp_t op,
                                 gpuStream_t st) {
+  if (m->aborted) return fail(ncclInvalidUsage, "the communicator was aborted");
+  m->ran = true;
   double post;
   MCHK(m_op(m, in, out, count, t, op, post, st));
   const bool big = m->pipeB && count * type_size(t) >= m->pipeB && m->hasOther();
@@ -676,6 +683,8 @@ static ncclResult_t m_allreduce(Multi* m, const void* in, void* out, size_t coun
 
 static ncclResult_t m_broadcast(Multi* m, const void* send, void* recv, size_t count, ncclDataType_t t, int root,
                                 gpuStream_t st) {
+  if (m->aborted) return fail(ncclInvalidUsage, "the communicator was aborted");
+  m->ran = true;
   if (root < 0 || root >= m->n) return fail(ncclInvalidArgument, "broadcast root %d of %d", root, m->n);
   const int rc = m->cls[root];
   if (rc == m->myCls) {
@@ -712,6 +721,8 @@ static ncclResult_t m_reduce(Multi* m, const void* send, void* recv, size_t coun
 static ncclResult_t m_allgather_slices(Multi* m, int gc, const void* send, void* recv, size_t count, ncclDataType_t t,
                                        gpuStream_t st);
 static ncclResult_t m_allgather(Multi* m, const void* send, void* recv, size_t count, ncclDataType_t t, gpuStream_t st) {
+  if (m->aborted) return fail(ncclInvalidUsage, "the communicator was aborted");
+  m->ran = true;
   const int gc = slice_class(m);
   if (gc >= 0 && m->pipeB && count * type_size(t) * m->n >= m->pipeB) return m_allgather_slices(m, gc, send, recv, count, t, st);
   const size_t bytes = count * type_size(t);
@@ -842,6 +853,8 @@ static ncclResult_t m_allgather_slices(Multi* m, int gc, const void* send, void*
 
 static ncclResult_t m_reducescatter(Multi* m, const void* send, void* recv, size_t count, ncclDataType_t t,
                                     ncclRedOp_t op, gpuStream_t st) {
+  if (m->aborted) return fail(ncclInvalidUsage, "the communicator was aborted");
+  m->ran = true;
   const int gc = slice_class(m);
   if (gc >= 0 && m->pipeB && count * type_size(t) * m->n >= m->pipeB)
     return m_reducescatter_slices(m, gc, send, recv, count, t, op, st);
@@ -866,6 +879,10 @@ static thread_local std::vector<MOp> g_mpending;
 static ncclResult_t flush_ops(std::vector<Pending>& ops);
 
 static ncclResult_t m_flush(std::vector<MOp>& all) {
+  for (auto& o : all) {
+    if (o.c->multi->aborted) return fail(ncclInvalidUsage, "the communicator was aborted");
+    o.c->multi->ran = true;
+  }
   // per communicator, by its nonce (the same order on every rank)
   std::vector<ncclComm*> comms;
   for (auto& o : all)
@@ -951,6 +968,7 @@ static ncclResult_t m_gather(ncclComm* c, const void* send, void* recv, size_t c
 static ncclResult_t m_async_error(ncclComm* c, ncclResult_t* e) {
   Multi* m = c->multi;
   *e = ncclSuccess;
+  if (m->aborted) { *e = ncclRemoteError; return ncclSuccess; }
   if (m->vcomm && m->lib->CommGetAsyncError) {
     ncclResult_t v = ncclSuccess;
     if (m->lib->CommGetAsyncError(m->vcomm, &v) == ncclSuccess && v != ncclSuccess && v != ncclInProgress) { *e = v; return ncclSuccess; }
@@ -970,6 +988,7 @@ static ncclResult_t m_async_error(ncclComm* c, ncclResult_t* e) {
 static ncclResult_t m_split(ncclComm* c, int color, int key, ncclComm_t* nc) {
   Multi* m = c->multi;
   *nc = nullptr;
+  if (m->aborted) return fail(ncclInvalidUsage, "ncclCommSplit of an aborted communicator");
   int newRank = -1, newSize = 0;
   unsigned long long nonce = 0;
   if (m->me == 0) {

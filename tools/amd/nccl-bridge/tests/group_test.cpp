@@ -34,6 +34,7 @@ extern "C" {
 ncclResult_t ncclGetUniqueId(ncclUniqueId*);
 ncclResult_t ncclCommInitRank(ncclComm_t*, int, ncclUniqueId, int);
 ncclResult_t ncclCommDestroy(ncclComm_t);
+ncclResult_t ncclCommAbort(ncclComm_t);
 ncclResult_t ncclCommSplit(ncclComm_t, int, int, ncclComm_t*, ncclConfig_t*);
 ncclResult_t ncclCommCount(const ncclComm_t, int*);
 ncclResult_t ncclCommUserRank(const ncclComm_t, int*);
@@ -481,7 +482,15 @@ int main(int argc, char** argv) {
     double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - a).count() / it;
     printf("[rank %d] %12zu %14.1f %10.2f\n", g_rank, bytes, us, bytes / us / 1e3);
   }
-  NC(ncclCommDestroy(g_comm));
+  if (getenv("GT_ABORT")) {  // PyTorch's watchdog path: abort after calls, then a late call must fail, not crash
+    NC(ncclCommAbort(g_comm));
+    Buf z(4096);
+    ncclResult_t r = ncclAllReduce(z.d, z.d, 1024, ncclFloat32, ncclSum, g_comm, g_st);
+    report("a call after ncclCommAbort fails cleanly", r == ncclSuccess, 1);
+    printf("[rank %d] after abort: %s\n", g_rank, ncclGetErrorString(r));
+  } else {
+    NC(ncclCommDestroy(g_comm));
+  }
   printf("[rank %d] %s\n", g_rank, g_failed ? "FAILED" : "ALL OK");
   return g_failed ? 1 : 0;
 }

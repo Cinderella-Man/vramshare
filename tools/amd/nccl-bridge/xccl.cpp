@@ -1751,9 +1751,10 @@ static void release_resources(ncclComm* c);
 // current), in relaxed capture mode (another thread may be capturing a graph).
 static void comm_free(ncclComm* c, bool abort) {
   if (!c) return;
-  if (c->multi) {  // its pairs and its group free themselves
+  if (c->multi) {  // its pairs and its group free themselves; an aborted one that ran calls stays (multi_release)
+    const bool keep = abort && c->multi->ran;
     multi_release(c, abort);
-    delete c;
+    if (!keep) delete c;
     return;
   }
   RelaxedCapture relaxed;
