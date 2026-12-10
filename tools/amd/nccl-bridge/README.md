@@ -134,6 +134,16 @@ that came with the rank's PyTorch. PyTorch loads that one itself at `import torc
 library's; so the library loads a private copy of it, made once in `~/.cache/vramshare` (about 240 MB for NCCL) and
 shared by every rank.
 
+Cards of one vendor that can't all use one library talk among themselves through system RAM instead: each call
+copies every card's data into memory the ranks share, combines it there and copies the result back. That happens on
+its own when one of them is an RX 400/500 card (RCCL has no build for it), when one can't load the library, or when
+their libraries are different versions (an older card with its own PyTorch); rank 0 prints which and why.
+`XCCL_GROUP_LIB=host` (`AMD_GROUP_LIB=host` in `run-group.sh` for the AMD cards) asks for it. It is slower than a
+vendor library (three RTX 3090s, two of them through system RAM: an all-reduce of 64 MiB 48 ms instead of 22, a DDP
+step of train_check.py 122 ms instead of 60; every check right), and a job that uses it can't be captured in a CUDA
+graph. It needs less system RAM: about 190 MB less a card than NCCL's own buffers. Giving every card the same library
+(`XCCL_GROUP_LIB`, `AMD_GROUP_LIB`: one file for all of them) gets the faster path back.
+
 `examples/frameworks_check.py` (DTensor, PyTorch's pipelining, DeepSpeed ZeRO-1/2/3, Accelerate) passed on three ranks:
 each framework's result equal to the same training on one device (ZeRO and Accelerate within 1.2e-7).
 
@@ -165,7 +175,7 @@ way, `XCCL_MULTI_CHUNK_KB` (4096) the chunk; rank 0's values count.
 | `XCCL_DEBUG` | 0 | 1: one line per call |
 | `XCCL_VERSION` | 22903 / 23007 | the NCCL / RCCL version reported |
 | `XCCL_ROLE` | - | `peer`: test mode, a second NVIDIA card plays the AMD side |
-| `XCCL_GROUP_LIB` | PyTorch's | more than two cards: the vendor's own library for the cards of that vendor (NCCL's `libnccl.so.2`, RCCL's `librccl.so.1`) |
+| `XCCL_GROUP_LIB` | PyTorch's | more than two cards: the vendor's own library for the cards of that vendor (NCCL's `libnccl.so.2`, RCCL's `librccl.so.1`); `host`: through system RAM |
 | `XCCL_CACHE_DIR` | `~/.cache/vramshare` | where the private copy of that library is kept |
 | `XCCL_MULTI_PIPE_KB` | 8192 | more than two cards: all-reduces from this size on go in overlapped chunks (in slices when one vendor has a single card); 0: never |
 | `XCCL_MULTI_CHUNK_KB` | 4096 | the chunk size for those (in slices: per slice, so each card's pair call moves this much) |
@@ -174,9 +184,9 @@ way, `XCCL_MULTI_CHUNK_KB` (4096) the chunk; rank 0's values count.
 
 Every collective (all-reduce with sum / prod / max / min / avg / premul-sum, broadcast, reduce, all-gather,
 reduce-scatter, all-to-all and all-to-allv, gather), send / receive in groups (on one or two streams), `ncclCommSplit`,
-one-rank communicators, CUDA and HIP graph capture, `ncclCommAbort` from another thread, every data type NCCL has except
-fp8 reductions. Results are bit-identical on both sides: each combines its own operand with the other's in the same
-order, built without FMA contraction.
+one-rank communicators, CUDA and HIP graph capture (not where the cards of one vendor talk through system RAM),
+`ncclCommAbort` from another thread, every data type NCCL has except fp8 reductions. Results are bit-identical on both
+sides: each combines its own operand with the other's in the same order, built without FMA contraction.
 
 A process that exits on the other card (a crash, a kill) is noticed at once: the waiting call stops and the next one
 fails, so PyTorch ends the job instead of hanging. A call that waits longer than `XCCL_TIMEOUT` is reported on the
@@ -191,7 +201,7 @@ what it read ("block 0, channel 0, receiving: the peer's data: waited for 4, rea
 | `graph_test` | calls captured in CUDA / HIP graphs and replayed with new inputs, the way vLLM decodes |
 | `split_test` | `ncclCommSplit`, one-rank communicators, groups on two streams, destroyed streams |
 | `abort_test` | `timeout`, `abort`, `exit`, `destroy`, `queued`, `abort2`, `splitabort`, `reinit`: what happens when the other side stops taking part |
-| `group_test` | any number of ranks (`RANK`, `WORLD_SIZE`): every collective, seven data types, every root, send and receive rings, all-to-all, split, all-reduces captured in a CUDA / HIP graph and replayed, against values on the CPU; then the time of an all-reduce |
+| `group_test` | any number of ranks (`RANK`, `WORLD_SIZE`): every collective, seven data types, every root, send and receive rings, all-to-all, split, all-reduces captured in a CUDA / HIP graph and replayed (skipped where a vendor's cards talk through system RAM), against values on the CPU; then the time of an all-reduce |
 
 Run each as two processes with the same id file: `RANK=0 build-cuda/xccl_test /tmp/id quick` on the NVIDIA side and
 `RANK=1 build-hip/xccl_test /tmp/id quick` on the AMD side (in its container, with `/tmp` shared). Expected:

@@ -68,6 +68,7 @@ ncclResult_t ncclRedOpDestroy(ncclRedOp_t, ncclComm_t);
 
 static int g_rank = 0, g_n = 1;
 static ncclComm_t g_comm;
+extern "C" int xccl_host_group(ncclComm_t) __attribute__((weak));  // the bridge's (absent in a vendor's library)
 static gpuStream_t g_st;
 static long g_checks = 0, g_failed = 0;
 
@@ -129,7 +130,7 @@ struct Buf {
   void* d = nullptr;
   size_t bytes = 0;
   explicit Buf(size_t b) : bytes(b) { GC(GPU(Malloc)(&d, b ? b : 1)); }
-  ~Buf() { GPU(Free)(d); }
+  ~Buf() { (void)GPU(Free)(d); }
   void up(const std::vector<char>& h) { GC(GPU(Memcpy)(d, h.data(), bytes, GPU(MemcpyHostToDevice))); }
   std::vector<char> down() { std::vector<char> h(bytes); GC(GPU(Memcpy)(h.data(), d, bytes, GPU(MemcpyDeviceToHost))); return h; }
 };
@@ -480,7 +481,10 @@ int main(int argc, char** argv) {
   t_alltoall(1000);
   t_alltoall(1 << 18);
   t_alltoallv();
-  t_graph();
+  // no graph capture where a class talks through system RAM (the bridge says so), or with GT_NOGRAPH
+  const bool hostg = xccl_host_group && xccl_host_group(g_comm);
+  if (hostg || getenv("GT_NOGRAPH")) printf("[rank %d] graph capture: skipped (%s)\n", g_rank, hostg ? "a class talks through system RAM" : "GT_NOGRAPH");
+  else t_graph();
   t_split();
 
   printf("[rank %d] correctness: %ld checks, %ld failed\n", g_rank, g_checks, g_failed);

@@ -38,7 +38,36 @@ struct VLib {  // the vendor's own library, for the ranks of one class
   ncclResult_t (*GroupStart)() = nullptr;
   ncclResult_t (*GroupEnd)() = nullptr;
   const char* (*GetErrorString)(ncclResult_t) = nullptr;
+  int ver = 0;  // ncclGetVersion's (NCCL and RCCL alike: major * 10000 + minor * 100 + patch); 0: unknown
 };
+
+#include "hostgroup.h"
+
+// The same calls through system RAM (hostgroup.h), for a class whose cards share no vendor library.
+static VLib* host_lib() {
+  static VLib v = [] {
+    VLib h;
+    h.h = (void*)1;
+    h.path = "system RAM (no shared vendor library)";
+    h.GetUniqueId = hostgroup::GetUniqueId;
+    h.CommInitRank = hostgroup::CommInitRank;
+    h.CommDestroy = hostgroup::CommDestroy;
+    h.CommAbort = hostgroup::CommAbort;
+    h.CommGetAsyncError = hostgroup::CommGetAsyncError;
+    h.AllReduce = hostgroup::AllReduce;
+    h.Broadcast = hostgroup::Broadcast;
+    h.ReduceScatter = hostgroup::ReduceScatter;
+    h.AllGather = hostgroup::AllGather;
+    h.Reduce = hostgroup::Reduce;
+    h.Send = hostgroup::Send;
+    h.Recv = hostgroup::Recv;
+    h.GroupStart = hostgroup::GroupStart;
+    h.GroupEnd = hostgroup::GroupEnd;
+    h.GetErrorString = hostgroup::GetErrorString;
+    return h;
+  }();
+  return &v;
+}
 
 // The bridge marks itself, so XCCL_GROUP_LIB pointing at the bridge is caught.
 XAPI int xccl_is_bridge() { return 1; }
@@ -184,8 +213,9 @@ static VLib* group_lib(std::string& err) {
     dlclose(h);
     return nullptr;
   }
+  if (auto gv = (ncclResult_t(*)(int*))dlsym(h, "ncclGetVersion")) (void)gv(&v.ver);
   lib = v;
-  logf("cards of one vendor through %s", p.c_str());
+  if (dbg()) logf("cards of one vendor can go through %s (version %d)", p.c_str(), v.ver);
   return &lib;
 }
 
@@ -195,6 +225,7 @@ struct Multi {
   std::vector<int> mem[2];       // each class's global ranks, ascending
   std::vector<int> grank;        // per global rank: its index in its class
   VLib* lib = nullptr;
+  char gmode[2] = {'v', 'v'};     // each class: 'v' its vendor's library, 'h' system RAM (hostgroup.h)
   void* vcomm = nullptr;         // this rank's class group (null when the class has one rank)
   std::vector<ncclComm*> pair;   // per global rank: the two-rank communicator with it (the other class), else null
   std::vector<int> socks;        // rank 0: one per rank (-1 for itself); the others: [0], to rank 0
@@ -211,6 +242,10 @@ struct Multi {
   std::thread watcher;
   int wakeFd = -1;
   std::atomic<bool> rankGone{false};
+  // The watcher runs from the start-up on (before the groups and pairs connect): a rank that dies then cancels this
+  // rank's start-up waits through initWake (xccl.cpp's t_initWake) instead of leaving them to XCCL_INIT_TIMEOUT.
+  int initWake = -1;
+  std::atomic<bool> started{false};
   int leader(int k) const { return mem[k].empty() ? -1 : mem[k][0]; }
   int other() const { return 1 - myCls; }
   bool hasOther() const { return !mem[1 - myCls].empty(); }
@@ -275,6 +310,7 @@ static void multi_release(ncclComm* c, bool abort) {
   for (int s : m->socks)
     if (s >= 0) close(s);
   if (m->wakeFd >= 0) close(m->wakeFd);
+  if (m->initWake >= 0) close(m->initWake);
   delete m;
   c->multi = nullptr;
 }
@@ -319,11 +355,122 @@ static ncclResult_t multi_connect(ncclComm* c, Multi* m, uint64_t nonce) {
   for (int k = 0; k < 2; k++)
     for (size_t i = 0; i < m->mem[k].size(); i++) m->grank[m->mem[k][i]] = (int)i;
   m->myCls = m->cls[m->me];
+  // Which library each class of two or more cards uses: its vendor's when every one of its cards can load it, the same
+  // version on every card (different versions don't talk to each other), else system RAM (hostgroup.h). Each card of
+  // such a class tells rank 0 what it has; rank 0 decides for all and says why.
+  const bool needLib = m->mem[m->myCls].size() >= 2;
+  std::string err, why;
+  int avail = 0, ver = 0;
+  char arch[32] = "?";
+  if (needLib) {
+#if XCCL_HIP
+    hipDeviceProp_t prop;
+    if (GPU(GetDeviceProperties)(&prop, c->dev) == GPU(Success)) snprintf(arch, sizeof arch, "%.*s", (int)strcspn(prop.gcnArchName, ":"), prop.gcnArchName);
+#else
+    int ma = 0, mi = 0;
+    if (GPU(DeviceGetAttribute)(&ma, cudaDevAttrComputeCapabilityMajor, c->dev) == GPU(Success) &&
+        GPU(DeviceGetAttribute)(&mi, cudaDevAttrComputeCapabilityMinor, c->dev) == GPU(Success))
+      snprintf(arch, sizeof arch, "sm_%d%d", ma, mi);
+#endif
+    const char* e = getenv("XCCL_GROUP_LIB");
+    if (e && strcmp(e, "host") == 0) why = "XCCL_GROUP_LIB=host";
+#if XCCL_HIP
+    else if (!(e && *e) && strncmp(arch, "gfx8", 4) == 0)  // RCCL has no RX 400/500 build (a gfx803 image's carries no GPU code)
+      why = "RCCL has no build for RX 400/500 cards (gfx8)";
+#endif
+    else if (VLib* l = group_lib(err)) { avail = 1; ver = l->ver; }
+    else why = err;
+    if (!avail && !(e && strcmp(e, "host") == 0))  // (asked for: rank 0's line says it)
+      logf("this card (%s) can't use its vendor's library for the cards of its vendor: %s", arch, why.c_str());
+  }
+  auto vtxt = [](int v) { char b[24]; snprintf(b, sizeof b, "%d.%d.%d", v / 10000, v / 100 % 100, v % 100); return std::string(b); };
+  char mode[3] = "vv";
+  if (m->me == 0) {
+    for (int k = 0; k < 2; k++) {
+      if (m->mem[k].size() < 2) continue;
+      bool ok = true, same = true;
+      int v0 = -1;
+      std::string list;
+      for (int r : m->mem[k]) {
+        int a = avail, v = ver;
+        std::string ar = arch;
+        if (r != 0) {
+          std::string h;
+          int kk = -1, off = 0;
+          if (!msg_recv(m->socks[r], h) || sscanf(h.c_str(), "MGL %d %d %d %n", &kk, &a, &v, &off) != 3 || kk != k)
+            return fail(ncclSystemError, "start-up: rank %d gone or a bad message ('%s')", r, h.c_str());
+          ar = h.substr(off);
+        }
+        ok &= a != 0;
+        if (a) { if (v0 < 0) v0 = v; else same &= v == v0; }
+        list += (list.empty() ? "" : ", ") + std::string("rank ") + std::to_string(r) + " " + ar + " " + (a ? vtxt(v) : "none");
+      }
+      mode[k] = ok && same ? 'v' : 'h';
+      if (mode[k] == 'h')
+        logf("the %zu %s cards talk among themselves through system RAM (slower than a vendor library, no graph "
+             "capture): %s (%s). For the faster path every one of them needs the same library: XCCL_GROUP_LIB%s",
+             m->mem[k].size(), k ? "AMD" : "NVIDIA", !ok ? "not every card can use its vendor's library" : "their libraries' versions differ",
+             list.c_str(), k ? " (run-group.sh: AMD_GROUP_LIB)" : "");
+    }
+    for (int r = 1; r < m->n; r++)
+      if (!msg_send(m->socks[r], -1, "MGMODE %c%c", mode[0], mode[1])) return fail(ncclSystemError, "start-up: rank %d gone", r);
+  } else {
+    if (needLib && !msg_send(m->socks[0], -1, "MGL %d %d %d %s", m->myCls, avail, ver, arch)) return fail(ncclSystemError, "start-up: rank 0 gone");
+    std::string h;
+    if (!msg_recv(m->socks[0], h) || sscanf(h.c_str(), "MGMODE %2s", mode) != 1) return fail(ncclSystemError, "start-up: no group mode from rank 0");
+  }
+  m->gmode[0] = mode[0];
+  m->gmode[1] = mode[1];
+  m->wakeFd = eventfd(0, EFD_CLOEXEC);
+  m->initWake = eventfd(0, EFD_CLOEXEC);
+  m->watcher = std::thread([m, c] {
+    // Only a closed socket wakes it (the sockets also carry ncclCommSplit's messages, which it must not read); then a
+    // peek: the goodbye still unread means a clean end, nothing means the process is gone.
+    std::vector<pollfd> f;
+    for (int s : m->socks)
+      if (s >= 0) f.push_back({s, POLLRDHUP, 0});
+    f.push_back({m->wakeFd, POLLIN, 0});
+    for (;;) {
+      if (poll(f.data(), f.size(), -1) < 0) { if (errno == EINTR) continue; return; }
+      if (f.back().revents) return;  // our own destroy
+      for (size_t i = 0; i + 1 < f.size(); i++) {
+        if (!f[i].revents) continue;
+        char buf[256] = {};
+        ssize_t n = recv(f[i].fd, buf, sizeof buf - 1, MSG_PEEK | MSG_DONTWAIT);
+        f[i].fd = -1;  // done with this one either way
+        if (n > 0 && strncmp(buf, "MBYE", 4) == 0) continue;  // a clean end
+        // the other side is gone without its goodbye
+        m->rankGone = true;
+        m->aborted = true;
+        if (!m->started) {  // still starting: cancel this rank's start-up waits (the start fails); the parts aren't there yet
+          logf("a rank of this %d-rank communicator exited during its start: the start stops", m->n);
+          uint64_t one = 1;
+          if (write(m->initWake, &one, sizeof one) != sizeof one) {}
+        } else {
+          logf("a rank of this %d-rank communicator exited without destroying it: its calls stop, every later call fails", m->n);
+          if (m->vcomm && m->lib->CommAbort) m->lib->CommAbort(m->vcomm);
+          for (auto* p : m->pair)
+            if (p && p->abortHost) __atomic_store_n(p->abortHost, 1, __ATOMIC_RELEASE);
+        }
+        if (m->me == 0)
+          for (int s : m->socks)
+            if (s >= 0) shutdown(s, SHUT_RDWR);  // every rank hears it
+        return;
+      }
+    }
+  });
+  // from here until the pairs are up, a rank's death cancels this thread's waits (xccl.cpp's t_initWake)
+  struct InitWakeScope {
+    explicit InitWakeScope(int fd) { t_initWake = fd; }
+    ~InitWakeScope() { t_initWake = -1; }
+  } initWakeScope(m->initWake);
+  if (needLib) {
+    m->lib = mode[m->myCls] == 'h' ? host_lib() : group_lib(err);
+    if (!m->lib) return fail(ncclSystemError, "%s", err.c_str());
+    if (mode[m->myCls] == 'v' && m->isLeader()) logf("the cards of this vendor talk among themselves through %s (%s)", m->lib->path.c_str(), vtxt(m->lib->ver).c_str());
+  }
   // the groups' unique ids: each leader makes its group's; rank 0 (always its own class's leader) passes on the other's
   ncclUniqueId vid[2];
-  bool needLib = m->mem[m->myCls].size() >= 2;
-  std::string err;
-  if (needLib && !(m->lib = group_lib(err))) return fail(ncclSystemError, "%s", err.c_str());
   if (m->me == 0) {
     for (int k = 0; k < 2; k++) {
       if (m->mem[k].size() < 2) continue;
@@ -365,37 +512,10 @@ static ncclResult_t multi_connect(ncclComm* c, Multi* m, uint64_t nonce) {
       MCHK(comm_init(&pc, 2, id, m->me == a ? 0 : 1));
       m->pair[peer] = pc;
     }
-  m->wakeFd = eventfd(0, EFD_CLOEXEC);
-  m->watcher = std::thread([m, c] {
-    // Only a closed socket wakes it (the sockets also carry ncclCommSplit's messages, which it must not read); then a
-    // peek: the goodbye still unread means a clean end, nothing means the process is gone.
-    std::vector<pollfd> f;
-    for (int s : m->socks)
-      if (s >= 0) f.push_back({s, POLLRDHUP, 0});
-    f.push_back({m->wakeFd, POLLIN, 0});
-    for (;;) {
-      if (poll(f.data(), f.size(), -1) < 0) { if (errno == EINTR) continue; return; }
-      if (f.back().revents) return;  // our own destroy
-      for (size_t i = 0; i + 1 < f.size(); i++) {
-        if (!f[i].revents) continue;
-        char buf[256] = {};
-        ssize_t n = recv(f[i].fd, buf, sizeof buf - 1, MSG_PEEK | MSG_DONTWAIT);
-        f[i].fd = -1;  // done with this one either way
-        if (n > 0 && strncmp(buf, "MBYE", 4) == 0) continue;  // a clean end
-        // the other side is gone without its goodbye
-        m->rankGone = true;
-        m->aborted = true;
-        logf("a rank of this %d-rank communicator exited without destroying it: its calls stop, every later call fails", m->n);
-        if (m->vcomm && m->lib->CommAbort) m->lib->CommAbort(m->vcomm);
-        for (auto* p : m->pair)
-          if (p && p->abortHost) __atomic_store_n(p->abortHost, 1, __ATOMIC_RELEASE);
-        if (m->me == 0)
-          for (int s : m->socks)
-            if (s >= 0) shutdown(s, SHUT_RDWR);  // every rank hears it
-        return;
-      }
-    }
-  });
+  m->started = true;
+  if (m->rankGone)  // a death the watcher saw just before `started`: stop what is now up
+    for (auto* p : m->pair)
+      if (p && p->abortHost) __atomic_store_n(p->abortHost, 1, __ATOMIC_RELEASE);
   (void)c;
   if (dbg() || m->me == 0) {
     std::string s;
@@ -405,6 +525,13 @@ static ncclResult_t multi_connect(ncclComm* c, Multi* m, uint64_t nonce) {
          m->mem[0].empty() || m->mem[1].empty() ? "one vendor" : "the leaders' pair links the two vendors");
   }
   return ncclSuccess;
+}
+
+// 1: a class of this communicator talks through system RAM (hostgroup.h), so its calls can't be captured in a graph on
+// any rank (the tests skip their graph checks then)
+XAPI int xccl_host_group(ncclComm_t c) {
+  return c && c->multi && ((c->multi->mem[0].size() >= 2 && c->multi->gmode[0] == 'h') ||
+                           (c->multi->mem[1].size() >= 2 && c->multi->gmode[1] == 'h')) ? 1 : 0;
 }
 
 // Three or more ranks: the start-up through rank 0.

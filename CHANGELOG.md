@@ -20,6 +20,16 @@
   the same as one card's), `--compress bf16`, `--accum`. `examples/torch_check.py`: any number of ranks.
 - `build.sh` builds for several card generations at once (`cuda sm_50,sm_61,sm_70,sm_75,sm_86`, `hip gfx803,gfx1030`);
   the CUDA side now also builds for Maxwell and Pascal cards (sm_50-62; not yet run on one).
+- The NCCL bridge, more than two cards: cards of one vendor that can't share that vendor's library (an RX 400/500 card
+  beside another AMD card, or NVIDIA cards whose PyTorch builds bring different NCCL versions) talk among themselves
+  through system RAM, chosen at the start, with the reason printed; `XCCL_GROUP_LIB=host` asks for it
+  ([more than two cards](tools/amd/nccl-bridge/README.md#more-than-two-cards)). Slower than a vendor library (on
+  three RTX 3090s an all-reduce of 64 MiB 48 ms instead of 22), no graph capture, about 190 MB less system RAM a card.
+  Every check right on three RTX 3090s, and with five and six ranks (two ranks sharing a card, which only this path
+  allows), one to three of them playing AMD cards.
+- The NCCL bridge, more than two cards: a rank whose start fails (a card that can't map the other's memory, a process
+  killed) now stops the other ranks' starts within seconds, instead of leaving them waiting for `XCCL_INIT_TIMEOUT`
+  (30 minutes).
 
 ## 2026-12-09
 

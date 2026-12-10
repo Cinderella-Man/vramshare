@@ -506,10 +506,19 @@ static int sock_listen(const std::string& name) {
 // A deadline for socket waits: 0 = none. Init sets one for its thread (XCCL_INIT_TIMEOUT); later waits have none.
 typedef std::chrono::steady_clock::time_point Deadline;
 static thread_local Deadline t_deadline{};
+// During an N-rank start (multi.h): an eventfd that becomes readable when another rank dies; every start-up wait of this
+// thread then stops (ECANCELED) instead of running to its deadline. -1: none.
+static thread_local int t_initWake = -1;
 static bool past(const Deadline& d) { return d != Deadline{} && std::chrono::steady_clock::now() >= d; }
+static bool init_cancelled() {
+  if (t_initWake < 0) return false;
+  pollfd f{t_initWake, POLLIN, 0};
+  return poll(&f, 1, 0) > 0 && (f.revents & POLLIN);
+}
 // Waits until `fd` is readable: true; false at the deadline (errno ETIMEDOUT) or when `wakeFd` (our own teardown) is
 // readable (errno ECANCELED). A signal restarts the wait, not the deadline.
 static bool wait_readable(int fd, const Deadline& d, int wakeFd = -1) {
+  if (wakeFd < 0) wakeFd = t_initWake;  // an N-rank start: a rank's death stops the wait
   for (;;) {
     int ms = -1;
     if (d != Deadline{}) {
@@ -535,6 +544,7 @@ static int sock_connect(const std::string& name, const Deadline& d) {
     if (connect(s, (sockaddr*)&a, len) == 0) return s;
     close(s);
     if (past(d)) { errno = ETIMEDOUT; return -1; }
+    if (init_cancelled()) { errno = ECANCELED; return -1; }
     usleep(50000);
   }
 }
@@ -713,6 +723,10 @@ static std::vector<std::string> pci_chain(const std::string& bus) {
 // one way, all-reduce 1.61 against 1.72). With the NVIDIA card on a CPU root port, or both cards under one switch,
 // VRAMShare's lane stays first; so it does when the layout can't be read.
 static bool auto_prefers_vram(const std::string& nvBus, const std::string& amdBus, std::string& why) {
+  if (!nvBus.empty() && nvBus == amdBus) {  // two ranks on one card (tests): VRAMShare can't import a card's own memory
+    why = "both ranks are on the same card (" + nvBus + ")";
+    return false;
+  }
   const std::vector<std::string> nv = pci_chain(nvBus), amd = pci_chain(amdBus);
   if (nv.size() < 2) { why = "the NVIDIA card's place in the PCI tree is unknown"; return true; }
   if (nv.size() == 2) { why = "the NVIDIA card sits on a CPU root port"; return true; }

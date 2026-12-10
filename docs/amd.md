@@ -444,7 +444,10 @@ CUDA_PY=~/venv-cuda/bin/python examples/run-group.sh examples/train_pipe.py --mo
 Expected: `... checks, 0 failed` from every card, then the layers each card took and a line per step with the loss.
 On a machine with little RAM, `MEM_TOTAL=6000M` (RAM minus a gigabyte or so) keeps the whole job under that cap, so it is
 stopped rather than the machine; with two different AMD cards, `AMD_IMAGE_0` and `AMD_IMAGE_1` give each card its own
-image (an RX 470 the RX 400/500 image, an RX 6800 XT AMD's).
+image (an RX 470 the RX 400/500 image, an RX 6800 XT AMD's). Such a pair can't share AMD's RCCL (it has no RX 400/500
+build), so the two talk to each other through system RAM, slower; the library chooses that by itself and prints
+why. The same holds for NVIDIA cards whose Pythons bring different NCCL versions; `XCCL_GROUP_LIB` pointing every
+NVIDIA card at one NCCL file keeps them on NCCL.
 Tested so far on three RTX 3090s, one of them playing the AMD card: Qwen3-1.7B (2 billion parameters with its own
 output layer, about 32 GB of training state) trained across the three at 4,960 tokens per second, and ran out of memory
 on one alone. With a real AMD card among three or more cards: not tested yet.
@@ -570,8 +573,10 @@ each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it
   slower and a single read took 5 instead of 3 microseconds. Step 4 holds the card at full speed, at the cost of its
   idle power.
 - **Several AMD cards add room, not speed** for one NVIDIA card: its own slot stays the limit.
-- **NCCL programs in pairs only.** PyTorch and vLLM run across one NVIDIA and one AMD card with the library of
-  [PyTorch and vLLM across both cards](#pytorch-and-vllm-across-both-cards); three or more cards are not supported.
+- **NCCL programs: tested with real cards as pairs.** PyTorch and vLLM run across one NVIDIA and one AMD card with the
+  library of [PyTorch and vLLM across both cards](#pytorch-and-vllm-across-both-cards). Three or more cards in one job
+  work in the library ([more than two cards](#more-than-two-cards)), so far tested with NVIDIA cards only, one of them
+  playing the AMD card.
 - **Not needed to run one model across both cards.** Stock llama.cpp already splits a model across an NVIDIA and an
   AMD card. VRAMShare adds a tensor-parallel mode that is about 15 % faster at generating after very long prompts,
   and slower at reading them ([the comparison](#one-model-across-both-cards)).

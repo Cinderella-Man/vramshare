@@ -123,7 +123,7 @@ struct Buf {
   std::vector<unsigned char> h;
   size_t bytes = 0;
   explicit Buf(size_t b) : h(b), bytes(b) { GC(GPU(Malloc)(&d, b ? b : 1)); }
-  ~Buf() { GPU(Free)(d); }
+  ~Buf() { (void)GPU(Free)(d); }
   void up() {  // a pageable copy may return before its DMA lands; our stream doesn't wait for it
     GC(GPU(Memcpy)(d, h.data(), bytes, GPU(MemcpyHostToDevice)));
     GC(GPU(DeviceSynchronize)());
@@ -142,8 +142,8 @@ static bool same_on_both(const Buf& b) {
   NC(ncclAllGather(dsend, drecv, 8, ncclUint8, g_comm, g_st));
   GC(GPU(StreamSynchronize)(g_st));
   GC(GPU(Memcpy)(both, drecv, 16, GPU(MemcpyDeviceToHost)));
-  GPU(Free)(dsend);
-  GPU(Free)(drecv);
+  (void)GPU(Free)(dsend);
+  (void)GPU(Free)(drecv);
   return both[0] == both[1];
 }
 

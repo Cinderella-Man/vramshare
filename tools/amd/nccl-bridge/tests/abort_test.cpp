@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
   if (ncclCommInitRank(&comm, 2, id, rank) != ncclSuccess) { printf("rank %d: init failed\n", rank); return 2; }
   if (mode == "reinit") {
     float* buf;
-    GPU(Malloc)((void**)&buf, 1 << 20);
+    (void)GPU(Malloc)((void**)&buf, 1 << 20);
     size_t freeMem[7] = {}, total = 0;
     for (int round = 0; round < 7; round++) {
       if (round > 0) {
@@ -98,10 +98,10 @@ int main(int argc, char** argv) {
         }
       }
       ncclAllReduce(buf, buf, 1 << 16, ncclFloat32, ncclSum, comm, nullptr);
-      GPU(DeviceSynchronize)();
+      (void)GPU(DeviceSynchronize)();
       ncclCommAbort(comm);
-      GPU(DeviceSynchronize)();
-      GPU(MemGetInfo)(&freeMem[round], &total);
+      (void)GPU(DeviceSynchronize)();
+      (void)GPU(MemGetInfo)(&freeMem[round], &total);
     }
     // rounds 1-6 each hold one kept communicator (the one just aborted): the same free memory every round
     long long drift = (long long)freeMem[1] - (long long)freeMem[6];
@@ -113,7 +113,7 @@ int main(int argc, char** argv) {
     return ok ? 0 : 1;
   }
   float* d;
-  GPU(Malloc)((void**)&d, 1 << 20);
+  (void)GPU(Malloc)((void**)&d, 1 << 20);
   if (mode == "abort2") {
     ncclUniqueId id2;
     ncclComm_t comm2;

@@ -20,7 +20,9 @@
 #   MODELS           the folder models are read from (Hugging Face cache)       default: ~/.cache/huggingface
 #   XCCL_TRANSPORT   auto: VRAMShare when it is loaded and the slots suit it, else system RAM; vram; host  default: auto
 #   XCCL_GROUP_LIB   the NCCL the NVIDIA cards use among themselves             default: the one CUDA_PY's PyTorch came with
+#                    (host: through system RAM instead, as for cards whose libraries differ)
 #   AMD_GROUP_LIB    the RCCL two or more AMD cards use among themselves        default: the one in the AMD ranks' PyTorch
+#                    (host: through system RAM; automatic for RX 400/500 cards and for cards whose RCCLs differ)
 #   MEM_TOTAL        a cap on the whole job's system memory, e.g. 6500M: every rank in one systemd slice (the AMD
 #                    containers through --cgroup-parent), so the ranks share what they need and a job that outgrows the
 #                    machine is stopped instead of freezing it (a machine with little RAM; needs root and systemd)
@@ -33,7 +35,7 @@
 # Output: each rank's lines, prefixed [r<rank> nvidia:<i>] / [r<rank> amd:<i>]; the exit code is non-zero when any
 # rank failed.
 set -u
-[ $# -ge 1 ] || { sed -n 2,38p "$0"; exit 1; }
+[ $# -ge 1 ] || { sed -n 2,40p "$0"; exit 1; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)                 # tools/amd/nccl-bridge
 SCRIPT=$(realpath "$1"); shift
 SDIR=$(dirname "$SCRIPT")
@@ -110,7 +112,7 @@ for c in $CARDS; do
       [ -n "$SLICE" ] && DM=(--cgroup-parent=$SLICE)
       MOUNTS=(-v "$HERE:$HERE:ro" -v "$SDIR:$SDIR:ro" -v "$MODELS:$MODELS" -v /tmp/vllm-ipc:/tmp/vllm-ipc -v "$CACHE:$CACHE"
               -v "$VCACHE:$VCACHE")
-      [ -n "${AMD_GROUP_LIB:-}" ] && MOUNTS+=(-v "$(dirname "$AMD_GROUP_LIB"):$(dirname "$AMD_GROUP_LIB"):ro")
+      [[ "${AMD_GROUP_LIB:-}" == /* ]] && MOUNTS+=(-v "$(dirname "$AMD_GROUP_LIB"):$(dirname "$AMD_GROUP_LIB"):ro")
       ( docker run --rm --network host --ipc host --device=/dev/kfd --device=/dev/dri --group-add video \
           --security-opt seccomp=unconfined "${DM[@]}" "${EV[@]}" "${MOUNTS[@]}" "$img" \
           python3 -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$x" ) | sed -u "s/^/$tag/" &
