@@ -7,6 +7,19 @@
 
 ## 2026-12-10
 
+- **Two AMD cards in one job**: a Radeon RX 6800 XT and a Radeon RX 470 with every mix of a Tesla V100 and an RTX 3080
+  (nine mixes, two to four cards): the bridge's test suite, PyTorch's distributed operations, DDP, FSDP2 and vLLM
+  pipeline parallel, every check right; the RX 6800 XT from a slot behind the chipset
+  ([results](docs/results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
+- `examples/run-group.sh` and `run-pair.sh` give each AMD card's container only that card, and `run-group.sh` gives
+  each AMD card the bridge built in its image (`build-hip-gfx803` for a card in the gfx803 image; `AMD_BUILD_<i>`):
+  with every card visible, the gfx803 image found no card beside a newer AMD card, and a bridge built in one image did
+  not load in the other. New: `XMEM_NVIDIA_<i>`, `XMEM_AMD_<i>` (one card's memory share for vLLM)
+  ([troubleshooting](docs/troubleshooting.md#two-amd-cards-of-two-families-a-rank-finds-no-card-or-the-bridge-does-not-load)).
+- An RX 400/500 card behind the chipset gets no ROCm ("PCI rejects atomics"): PyTorch and vLLM need it in a CPU slot
+  ([troubleshooting](docs/troubleshooting.md#an-rx-400500-card-is-missing-from-pytorch-and-rocm-pci-rejects-atomics)).
+  The split-slot entry no longer says every boot with Re-Size BAR on worked: with three other cards on the splitter,
+  an RX 470 got no link on two of its ports.
 - [docs/amd.md](docs/amd.md) opens with what an NVIDIA card and an AMD card do together (training, llama.cpp, vLLM,
   every mix of four cards), each result with whose gain it is: VRAMShare's or stock llama.cpp's. The AMD card as
   storage follows; nothing removed. The README's AMD sentence says the same.

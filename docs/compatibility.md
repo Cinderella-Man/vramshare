@@ -289,6 +289,21 @@ The RX 6800 XT pair's board and splitter with all four ports used, each card on 
   the machine's 8 GB of RAM
   ([results](results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
 
+### Radeon RX 6800 XT + Radeon RX 470 + Tesla V100 + RTX 3080
+
+The same board with two AMD cards: the RX 6800 XT in the chipset's x4 slot, the RX 470, V100 and RTX 3080 on the
+splitter (2026-12-10).
+
+- **Two AMD cards in one job: works.** Every mix of the four with an AMD card in it (nine) passed the same checks:
+  the bridge's test suite, PyTorch's distributed operations, DDP and FSDP2 (the RX 470's DDP weights one float32
+  rounding step from the others'), vLLM pipeline parallel across all of a mix's cards. Each AMD card wrote straight
+  into the NVIDIA cards' memory, the RX 6800 XT from behind the chipset too; the two AMD cards talk through system RAM.
+- **Slots:** the RX 470 needs a CPU slot for PyTorch and vLLM (behind the chipset ROCm skips it); on the splitter it got
+  no link on two of the four ports. The RX 6800 XT works behind the chipset.
+- **Limits:** a DDP step with both AMD cards took three to four and a half times as long as with the RX 6800 XT alone;
+  vLLM on the 4 GB RX 470 needs the small-card values
+  ([results](results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
+
 ## Not tested yet
 
 Driver 580 (Tesla V100, Pascal, Maxwell):

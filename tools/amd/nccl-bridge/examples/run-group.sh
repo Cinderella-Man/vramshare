@@ -32,6 +32,12 @@
 #   MEM_SWAP         how much swap the job may use beside MEM_TOTAL, e.g. 3G (default 0: none). Three vLLM ranks needed
 #                    about 7 GB on a machine with 8 GB of RAM: with MEM_SWAP=3G they ran (2.5 GB of swap at the peak)
 #   GFX8             1: the three settings an RX 400/500 card needs, for every AMD card; 0: for none  default: for each card whose image is a gfx803 image
+#   XMEM_NVIDIA_<i>, XMEM_AMD_<i>   card i's share of its own memory for vllm_pair.py (XMEM in that rank), e.g.
+#                    XMEM_AMD_1=0.92 for a 4 GB AMD card: at vLLM's 0.6 an RX 470 had no room left for the cache
+#   AMD_BUILD_<i>    the folder of the bridge's AMD build for AMD card i     default: build-hip-gfx803 for a card in a
+#                    gfx803 image when that folder exists, else build-hip. Each image needs a build made in it (their
+#                    ROCm libraries differ): an RX 400/500 beside a newer AMD card needs both folders
+#                    (`build.sh hip gfx803` in the gfx803 image, output moved to build-hip-gfx803)
 #   AMD_TUNABLEOP    1: PyTorch's TunableOp on the AMD cards (the fastest matrix-multiply kernel per shape; the first
 #                    run with a new model tunes, the results stay in the cache folder; run-pair.sh)
 #   MASTER_PORT      default: 29513
@@ -58,6 +64,22 @@ amd_chip() {  # gfx_target_version of AMD card $1 (gfx803 = 80003, gfx1030 = 100
     [ $k = "$1" ] && { awk '$1 == "gfx_target_version" {print $2}' "$n/properties" 2>/dev/null; return; }
     k=$((k + 1))
   done
+}
+amd_render() {  # the render node (/dev/dri/renderD<n>) of AMD card $1 in ROCm's order, from the KFD topology; empty if unknown
+  local k=0 n
+  for n in $(ls -d "${KFD_TOPOLOGY:-/sys/class/kfd/kfd/topology}"/nodes/* 2>/dev/null | sort -V); do
+    [ -f "$n/gpu_id" ] && [ "$(cat "$n/gpu_id")" != 0 ] || continue
+    [ $k = "$1" ] && { awk '$1 == "drm_render_minor" {print $2}' "$n/properties" 2>/dev/null; return; }
+    k=$((k + 1))
+  done
+}
+# Each AMD container sees only its own card's render node, so the card is device 0 inside whatever the image's ROCm
+# supports. With all of /dev/dri, an image counts only the cards it knows: AMD's skips an RX 400/500, so an RX 6800 XT
+# moves to index 0, and our gfx803 image found no card at all beside a newer one ("no ROCm-capable device";
+# 2026-12-10, an RX 470 beside an RX 6800 XT).
+amd_dri() {  # docker --device arguments for AMD card $1
+  local m; m=$(amd_render "$1")
+  if [ -n "$m" ] && [ -e "/dev/dri/renderD$m" ]; then echo "--device=/dev/dri/renderD$m"; else echo "--device=/dev/dri"; fi
 }
 image_for() {
   local v; v=$(amd_chip "$1")
@@ -123,6 +145,7 @@ for c in $CARDS; do
   if [ $v != amd ]; then
     py=CUDA_PY_$i; py=${!py:-$CUDA_PY}
     role=(); [ $v = nvidia-peer ] && role=(XCCL_ROLE=peer)
+    xm=XMEM_NVIDIA_$i; [ -n "${!xm:-}" ] && role+=("XMEM=${!xm}")
     ( env "${COMMON[@]}" "${role[@]}" RANK=$r CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$i \
         ${XCCL_GROUP_LIB:+XCCL_GROUP_LIB=$XCCL_GROUP_LIB} "VLLM_CACHE_ROOT=$CACHE/nvidia$i/vllm" \
         "LD_PRELOAD=$HERE/build-cuda/libnccl.so.2" "VLLM_NCCL_SO_PATH=$HERE/build-cuda/libnccl.so.2" \
@@ -133,8 +156,15 @@ for c in $CARDS; do
       img=$(image_for $i); echo "run-group.sh: amd:$i in $img (by its chip, gfx_target_version $(amd_chip $i))"
     fi
     G8=(); if [ -n "${GFX8:-}" ] && [ "$GFX8" = 1 ]; then G8=("${G8SET[@]}"); elif [ -z "$AMD_PY" ] && [[ $img == *gfx803* ]] && [ "${GFX8_SET_BY_USER:-0}" = 0 ]; then G8=("${G8SET[@]}"); fi
-    AE=("${COMMON[@]}" "${G8[@]}" RANK=$r HIP_VISIBLE_DEVICES=$i ${AMD_GROUP_LIB:+XCCL_GROUP_LIB=$AMD_GROUP_LIB}
-        "LD_PRELOAD=$HERE/build-hip/librccl.so.1" "VLLM_NCCL_SO_PATH=$HERE/build-hip/librccl.so.1"
+    DRI=$(amd_dri $i); hv=$i; [ -z "$AMD_PY" ] && [ "$DRI" != --device=/dev/dri ] && hv=0  # its own node: device 0
+    hb=AMD_BUILD_$i; hb=${!hb:-}  # the bridge build made in this card's image (each image's ROCm libraries differ)
+    if [ -z "$hb" ]; then
+      hb=$HERE/build-hip
+      [ -z "$AMD_PY" ] && [[ $img == *gfx803* ]] && [ -f "$HERE/build-hip-gfx803/librccl.so.1" ] && hb=$HERE/build-hip-gfx803
+    fi
+    xm=XMEM_AMD_$i; xm=${!xm:-}
+    AE=("${COMMON[@]}" "${G8[@]}" RANK=$r HIP_VISIBLE_DEVICES=$hv ${AMD_GROUP_LIB:+XCCL_GROUP_LIB=$AMD_GROUP_LIB} ${xm:+XMEM=$xm}
+        "LD_PRELOAD=$hb/librccl.so.1" "VLLM_NCCL_SO_PATH=$hb/librccl.so.1"
         "TRITON_CACHE_DIR=$CACHE/amd$i/triton" "VLLM_CACHE_ROOT=$CACHE/amd$i/vllm")
     if [ "${AMD_TUNABLEOP:-0}" = 1 ]; then
       mkdir -p "$CACHE/amd$i/tunableop"
@@ -149,7 +179,8 @@ for c in $CARDS; do
       MOUNTS=(-v "$HERE:$HERE:ro" -v "$SDIR:$SDIR:ro" -v "$MODELS:$MODELS" -v /tmp/vllm-ipc:/tmp/vllm-ipc -v "$CACHE:$CACHE"
               -v "$VCACHE:$VCACHE")
       [[ "${AMD_GROUP_LIB:-}" == /* ]] && MOUNTS+=(-v "$(dirname "$AMD_GROUP_LIB"):$(dirname "$AMD_GROUP_LIB"):ro")
-      ( docker run --rm --name rg$$-r$r --network host --ipc host --device=/dev/kfd --device=/dev/dri --group-add video \
+      [[ "$hb" == "$HERE"/* ]] || MOUNTS+=(-v "$hb:$hb:ro")
+      ( docker run --rm --name rg$$-r$r --network host --ipc host --device=/dev/kfd $DRI --group-add video \
           --security-opt seccomp=unconfined "${DM[@]}" "${EV[@]}" "${MOUNTS[@]}" "$img" \
           python3 -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$x" ) | sed -u "s/^/$tag/" &
     fi

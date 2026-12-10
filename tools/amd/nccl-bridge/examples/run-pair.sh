@@ -45,6 +45,22 @@ amd_chip() {  # gfx_target_version of AMD card $1 (gfx803 = 80003, gfx1030 = 100
     k=$((k + 1))
   done
 }
+amd_render() {  # the render node (/dev/dri/renderD<n>) of AMD card $1 in ROCm's order, from the KFD topology; empty if unknown
+  local k=0 n
+  for n in $(ls -d "${KFD_TOPOLOGY:-/sys/class/kfd/kfd/topology}"/nodes/* 2>/dev/null | sort -V); do
+    [ -f "$n/gpu_id" ] && [ "$(cat "$n/gpu_id")" != 0 ] || continue
+    [ $k = "$1" ] && { awk '$1 == "drm_render_minor" {print $2}' "$n/properties" 2>/dev/null; return; }
+    k=$((k + 1))
+  done
+}
+# Each AMD container sees only its own card's render node, so the card is device 0 inside whatever the image's ROCm
+# supports. With all of /dev/dri, an image counts only the cards it knows: AMD's skips an RX 400/500, so an RX 6800 XT
+# moves to index 0, and our gfx803 image found no card at all beside a newer one ("no ROCm-capable device";
+# 2026-12-10, an RX 470 beside an RX 6800 XT).
+amd_dri() {  # docker --device arguments for AMD card $1
+  local m; m=$(amd_render "$1")
+  if [ -n "$m" ] && [ -e "/dev/dri/renderD$m" ]; then echo "--device=/dev/dri/renderD$m"; else echo "--device=/dev/dri"; fi
+}
 image_for() {
   local v; v=$(amd_chip "$1")
   if [ -n "$v" ] && [ "$v" -ge 90000 ] 2>/dev/null; then echo rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0
@@ -97,7 +113,7 @@ if [ -n "$AMD_PY" ]; then
 else
   EV=(); for v in "${AMD_ENV[@]}"; do EV+=(-e "$v"); done
   MOUNTS=(-v "$HERE:$HERE:ro" -v "$SDIR:$SDIR:ro" -v "$MODELS:$MODELS" -v /tmp/vllm-ipc:/tmp/vllm-ipc -v "$CACHE/amd:$CACHE/amd")
-  ( docker run --rm --name rp$$-amd --network host --ipc host --device=/dev/kfd --device=/dev/dri --group-add video \
+  ( docker run --rm --name rp$$-amd --network host --ipc host --device=/dev/kfd $(amd_dri 0) --group-add video \
       --security-opt seccomp=unconfined "${EV[@]}" "${MOUNTS[@]}" "$AMD_IMAGE" \
       python3 -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$X1" ) | sed -u 's/^/[amd] /' &
 fi

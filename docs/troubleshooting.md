@@ -24,6 +24,8 @@
 | Free memory shrinks after each start of an NCCL program; `/dev/shm` holds many `nccl-` files of about 70 MB | [NCCL: RAM shrinks after many restarts](#nccl-ram-shrinks-after-many-restarts-devshm-holds-nccl--files) |
 | Three cards: llama.cpp's prompts slower with VRAMShare than with CUDA P2P (about 8 %), generation as fast | [Three cards: prompts behind CUDA P2P](#three-cards-prompts-behind-cuda-p2p-the-lanes-cut) |
 | An AMD card is missing from `lspci` in a split CPU slot, or the kernel log shows `broken device, retraining non-functional downstream link` or `ring gfx test failed (-110)` | [An AMD card does not come up in a split CPU slot](#an-amd-card-does-not-come-up-in-a-split-cpu-slot) |
+| An RX 400/500 card beside a newer AMD card in one job: `no ROCm-capable device is detected`, `No CUDA GPUs are available`, `device kernel image is invalid`, or `libamdhip64.so.7: cannot open shared object file` | [Two AMD cards of two families](#two-amd-cards-of-two-families-a-rank-finds-no-card-or-the-bridge-does-not-load) |
+| An RX 470, 480, 570 or 580 works in Vulkan, but PyTorch, vLLM and `rocminfo` do not see it; the kernel log says `kfd kfd: skipped device 1002:67df, PCI rejects atomics` | [An RX 400/500 card is missing from PyTorch and ROCm](#an-rx-400500-card-is-missing-from-pytorch-and-rocm-pci-rejects-atomics) |
 | An NVIDIA card reads or writes an AMD card's memory at system-RAM speed, and the AMD card got slow on that buffer; `amdgpu_gem_info` says `GTT` | [The NVIDIA card's copies into an AMD card's memory run at system-RAM speed](#the-nvidia-cards-copies-into-an-amd-cards-memory-run-at-system-ram-speed) |
 | An AMD card imports an NVIDIA card's memory, then its first copy fails: `Not enough memory for command submission`, `VK_ERROR_DEVICE_LOST` | [An AMD card cannot use an NVIDIA card's memory](#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission) |
 | An NVIDIA card reads an AMD card's memory at about 0.5 GB/s, whatever the size | [Reading an AMD card behind the chipset](#reading-an-amd-card-behind-the-chipset-about-05-gbs) |
@@ -609,21 +611,74 @@ it. The card itself is fine.
    does not have to move it while it starts the card. Expected: `lspci` lists the card and `sudo dmesg | grep amdgpu`
    ends with `Initialized amdgpu`.
 2. If it still does not come up: another full power-off and start.
-3. Otherwise put the AMD card in a slot that is not split, with the BIOS lane setting at "Auto" or x16. A chipset slot
-   works too, but its memory is then read slowly ([below](#reading-an-amd-card-behind-the-chipset-about-05-gbs)).
+3. Try another port of the splitter: an RX 470 that got no link on two ports came up at once on a third.
+4. Otherwise put the AMD card in a slot that is not split, with the BIOS lane setting at "Auto" or x16. A chipset slot
+   works for storage and llama.cpp, but its memory is then read slowly
+   ([below](#reading-an-amd-card-behind-the-chipset-about-05-gbs)), and an RX 400/500 card gets no ROCm there: PyTorch
+   and vLLM do not see it ([below](#an-rx-400500-card-is-missing-from-pytorch-and-rocm-pci-rejects-atomics)).
 
 Once a card has dropped off, only a full power-off brings it back; a reset from Linux did not.
 
 **Cause:** the BIOS's Re-Size BAR setting. Every boot with it off failed: the link did not come up (at Gen3 and at
 Gen2, on two ports of the splitter and in the slot itself), or, the one time it did, the card stopped answering within
-about 50 ms of `amdgpu` enlarging its memory window itself. Every boot with it on worked, starting with the first boot
-after it was turned on. NVIDIA cards linked on the same ports either way. Why the setting also decides whether the
-link comes up at power-on is not known.
+about 50 ms of `amdgpu` enlarging its memory window itself. With it on, every boot worked while one other card shared
+the splitter. With three other cards on the splitter, the RX 470 got no link on two of its ports in four boots
+(also after setting the slot to Gen2 and back to Gen3), and came up at once on the third. NVIDIA cards linked on the
+same ports either way. Why the setting also decides whether the link comes up at power-on, and why those two ports
+failed, is not known.
 
 **How it was found:** a Radeon RX 470 on the test rig's B550 board, slot split x4x4x4x4: five boots in four places at
-Gen3 and two at Gen2, all with Re-Size BAR off; then two with it on, both of which worked (2026-12-07 and 2026-12-09). It came up at
+Gen3 and two at Gen2, all with Re-Size BAR off; then two with it on, both of which worked (2026-12-07 and 2026-12-09).
+On 2026-12-10, beside a Tesla V100, an RTX 3080 and a Radeon RX 6800 XT on the same splitter: no link on ports 1 and
+2 in four boots, the card itself fine (its fan ran, and it came up in the chipset slot and then on port 4). It came up at
 x16 in the same slot with the lane setting at "Auto" ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb), and
 [on the split slot](results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+
+<a id="two-amd-cards-of-two-families-a-rank-finds-no-card-or-the-bridge-does-not-load"></a>
+## Two AMD cards of two families: a rank finds no card, or the bridge does not load
+
+**You see:** a job with an RX 400/500 card beside a newer AMD card (an RX 6800 XT, say), each in its own image,
+stops at the start. The RX 400/500 rank prints `no ROCm-capable device is detected` or PyTorch's
+`No CUDA GPUs are available`; or a rank prints `device kernel image is invalid`; or `group_test: error while loading
+shared libraries: libamdhip64.so.7: cannot open shared object file`.
+
+**What it means:** each image's ROCm sees only the cards it supports, and each image needs the bridge built in it.
+
+**What to do:** use `examples/run-group.sh` from this repository as it is now. It gives each card's container only
+that card, and each card the bridge built in its image. Build the AMD side once in each image
+([the bridge's build](../tools/amd/nccl-bridge/README.md#build)): `build-hip-gfx803` in the gfx803 image, `build-hip`
+in AMD's. Expected: `... checks, 0 failed` from every rank, and rank 0 says the AMD cards talk among themselves through
+system RAM.
+
+**Cause:** with every card visible, AMD's ROCm image skips the RX 400/500 card, so the newer card becomes its device 0
+whatever ROCm's order outside; our gfx803 image finds no card at all beside the newer one. A bridge built in one image
+links that image's ROCm library, which the other image keeps elsewhere, and has code only for the chips it was built
+for.
+
+**How it was found:** the test rig, 2026-12-10, a Radeon RX 470 and an RX 6800 XT beside an RTX 3080: each message
+in turn, then every check right on all three cards
+([results](results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
+
+<a id="an-rx-400500-card-is-missing-from-pytorch-and-rocm-pci-rejects-atomics"></a>
+## An RX 400/500 card is missing from PyTorch and ROCm: PCI rejects atomics
+
+**You see:** a Radeon RX 470, 480, 570 or 580 works for Vulkan (`vulkaninfo` lists it, llama.cpp runs on it), but
+PyTorch, vLLM and `rocminfo` do not see it. The kernel log (`sudo dmesg | grep -E "kfd|atomic"`) shows
+`PCIE atomic ops is not supported` and `kfd kfd: skipped device 1002:67df, PCI rejects atomics`.
+
+**What it means:** ROCm uses these cards only when the slot passes on PCIe atomic operations, and this slot does not.
+The card is fine.
+
+**What to do:** move the card to a slot wired to the CPU. Expected: `sudo dmesg | grep kfd` shows `added device` for
+it, and `rocminfo` lists a `gfx803` agent. In a chipset slot the card still serves as storage and for llama.cpp.
+
+**Cause:** an RX 400/500 card (`gfx803`) needs PCIe atomics for ROCm's compute side; the chipset slot of an AMD B550
+board does not route them (`lspci -vv` on the chipset's port: `AtomicOpsCap: Routing-`). A Radeon RX 6000 card does
+not need them and works in the same slot.
+
+**How it was found:** the test rig's B550 board, 2026-12-10: an RX 470 in the chipset slot was skipped; on a CPU port
+of the splitter in the next boot it was added. The RX 6800 XT in the same chipset slot was added
+([results](results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
 
 ## The NVIDIA card's copies into an AMD card's memory run at system-RAM speed
 

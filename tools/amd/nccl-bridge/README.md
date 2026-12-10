@@ -40,6 +40,12 @@ Expected: each prints its folder with the library and five test programs. The CU
 [`../vramshare_cuda.h`](../vramshare_cuda.h) and links `libvulkan.so.1`; set `VULKAN_INC=<dir>` when the Vulkan
 headers are not installed.
 
+**Two AMD cards of two families** (an RX 400/500 beside a newer card) run in two images whose ROCm libraries differ, so
+the AMD side is built once in each: in this project's gfx803 image `./build.sh hip gfx803` and then
+`mv build-hip build-hip-gfx803`; in AMD's image `./build.sh hip gfx1030`. `run-group.sh` gives each card the build of
+its image (`AMD_BUILD_<i>` names another folder), and each card's container only that card: an image's ROCm counts only
+the cards it supports, so with every card visible our gfx803 image found none beside the newer card.
+
 ## Use
 
 [`examples/run-pair.sh`](examples/run-pair.sh) starts one Python script on both cards: the NVIDIA rank on the machine,
@@ -287,7 +293,8 @@ system RAM. Other NVIDIA + AMD training we found also joins separate machines ov
 ## Limits
 
 - **One machine.** Two cards, or more ([above](#more-than-two-cards): tested with three NVIDIA cards and a real AMD
-  card, and with up to six ranks with NVIDIA cards playing AMD ones; never two real AMD cards together).
+  card, with two real AMD cards (an RX 6800 XT and an RX 470) beside two NVIDIA cards, and with up to six ranks with
+  NVIDIA cards playing AMD ones).
 - **Two AMD cards tested, each with an RTX 3080:** a Radeon RX 470 (gfx803) and an RX 6800 XT (gfx1030). On an RX 6000
   or newer, `vram` and `vram2` need `amdgpu_nv_peer` built with `pahole` (it maps the NVIDIA card's memory uncached
   there; without it the checks fail from 4 MiB up). With the RX 6800 XT, DDP training ran 20 % faster over `vram` than

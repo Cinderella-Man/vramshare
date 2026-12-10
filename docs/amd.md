@@ -5,7 +5,7 @@
   run across both, unchanged; vLLM too, with our build of it for the AMD card. With VRAMShare the AMD card writes
   straight into the NVIDIA card's memory, instead of going through system RAM.
 - **Who it is for:** you have an NVIDIA card and an AMD Radeon card, RX 400 series or newer, in one Linux machine.
-  Up to three NVIDIA cards beside the AMD card were tested; two AMD cards together were not.
+  Up to three NVIDIA cards beside one AMD card were tested, and two AMD cards together beside two NVIDIA cards.
 - **What you need first:** Linux (tested on Ubuntu 26.04 with kernel 7.0), the AMD card in a slot wired to the CPU,
   NVIDIA's driver as it is, and one small kernel module from this repository for AMD's driver. For PyTorch and vLLM,
   a ROCm PyTorch for the AMD card (your card's page says where it comes from) and a small library from this
@@ -37,8 +37,8 @@ an RX 400/500's values, and the RX 6000 page gives its own.
 
 | Your AMD card | Storage and llama.cpp | PyTorch and vLLM | Tested | Its page |
 |---|---|---|---|---|
-| Radeon RX 470, 480, 570, 580 (also RX 460, 550, 560, 590: AMD's chip code `gfx803`) | yes: Linux's `amdgpu` and Vulkan | our ROCm build: AMD no longer ships one | an RX 470 4 GB beside an RTX 3080, five reports | [RX 400/500](amd/rx-400-500.md) |
-| Radeon RX 6800, 6800 XT, 6900 XT (`gfx1030`) | yes: `amdgpu` and Vulkan | PyTorch: AMD's own ROCm image; vLLM: our build, one command | an RX 6800 XT 16 GB beside an RTX 3080; with every mix of an RTX 2060, a Tesla V100 and an RTX 3080; two reports | [RX 6000](amd/rx-6000.md) |
+| Radeon RX 470, 480, 570, 580 (also RX 460, 550, 560, 590: AMD's chip code `gfx803`) | yes: Linux's `amdgpu` and Vulkan | our ROCm build: AMD no longer ships one | an RX 470 4 GB beside an RTX 3080, five reports; beside an RX 6800 XT, a Tesla V100 and an RTX 3080, one | [RX 400/500](amd/rx-400-500.md) |
+| Radeon RX 6800, 6800 XT, 6900 XT (`gfx1030`) | yes: `amdgpu` and Vulkan | PyTorch: AMD's own ROCm image; vLLM: our build, one command | an RX 6800 XT 16 GB beside an RTX 3080; with every mix of an RTX 2060, a Tesla V100 and an RTX 3080; beside an RX 470; three reports | [RX 6000](amd/rx-6000.md) |
 | Other Radeon cards from the RX 400 series on | should | as far as AMD's ROCm supports the card | not tested | |
 
 Tested another pair? [Open an issue](https://github.com/Cinderella-Man/vramshare/issues) with what you ran: every tested
@@ -79,6 +79,8 @@ needs nothing from this page. Every number, the machine and the second slot layo
 - **The AMD card belongs in a slot wired to the CPU.** Behind the chipset its memory is read five times more slowly
   (0.5 GB/s). [Chipset slot and CPU slot](glossary.md#cpu-slot-cpu-lanes-chipset-slot) explains the two kinds. The
   NVIDIA card can sit in either kind; its own slot then sets the speed.
+  An RX 400/500 card also needs the CPU slot for PyTorch and vLLM: behind the chipset ROCm skips it
+  ([troubleshooting](troubleshooting.md#an-rx-400500-card-is-missing-from-pytorch-and-rocm-pci-rejects-atomics)).
 - **A split slot needs the BIOS's Re-Size BAR on.** On a slot that the BIOS divides into narrower ones (bifurcation,
   for a splitter card), the RX 470 started only with Re-Size BAR Support on; then it ran everything, beside the RTX
   3080 on the same splitter. Without it, it did not start, and on some boots its link did not come up at all
@@ -495,9 +497,10 @@ the rest.
 <a id="pytorch-and-vllm-limits"></a>
 ### Limits of this part
 
-- **Tested with real cards as pairs: one NVIDIA card, one AMD card.** Three or more cards in one job work in the
-  library ([above](#more-than-two-cards)), tested with three NVIDIA cards, one playing the AMD card; not yet with a real
-  AMD card among them.
+- **Tested with real cards in pairs and in larger mixes.** Three or more cards in one job work in the library
+  ([above](#more-than-two-cards)): an RX 6800 XT with every mix of an RTX 2060, a Tesla V100 and an RTX 3080, and two
+  AMD cards (an RX 6800 XT and an RX 470) with every mix of a V100 and an RTX 3080
+  ([results](results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
 - **Tested pairs:** [which AMD card](#which-amd-card). Newer AMD cards would use AMD's own ROCm PyTorch instead of
   our image.
 - **The pair runs at the slower card's pace.** Put most of the model on the NVIDIA card.
