@@ -306,6 +306,9 @@ splitter (2026-12-10).
 - **A GTX 750 Ti (Maxwell) in place of the V100: works.** Its six mixes with the RTX 3080 and the two AMD cards passed
   the same checks (no vLLM: it doesn't run on Maxwell); the AMD cards wrote straight into the GTX 750 Ti's memory too
   ([results](results/amd.md#gtx-750-ti-rx-6800-xt-rx-470-rtx-3080)).
+- **A GTX 1070 Ti (Pascal) in place of the RTX 3080: works.** Four chip generations in one job (Maxwell, Pascal,
+  Polaris, RDNA 2), the six mixes with the GTX 1070 Ti passed the same checks (no vLLM on Pascal or Maxwell)
+  ([results](results/amd.md#gtx-1070-ti-gtx-750-ti-rx-6800-xt-rx-470)).
 
 ## Not tested yet
 

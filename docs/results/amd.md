@@ -30,6 +30,7 @@
 | Radeon RX 6800 XT 16 GB | RTX 3080 12 GB, Tesla V100 32 GB, RTX 2060 6 GB | all four on the splitter, PCIe 3.0 x4 each | one PyTorch job across four cards; a pipeline too big for the V100 alone; a 42 GB model in llama.cpp; every mix of the four (seven), the same checks | 2026-12-10 | works with limits | [seventh](#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060) |
 | Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | Tesla V100 32 GB, RTX 3080 12 GB | the RX 6800 XT behind the chipset, the others on the splitter, PCIe 3.0 x4 each | two AMD cards of two generations in one job: every mix of the four (nine), the same checks | 2026-12-10 | works with limits | [eighth](#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080) |
 | Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | GTX 750 Ti 2 GB, RTX 3080 12 GB | as the eighth, the GTX 750 Ti in place of the V100 and with no power cable | a Maxwell card in every mix with the AMD cards (six) | 2026-12-10 | works | [ninth](#gtx-750-ti-rx-6800-xt-rx-470-rtx-3080) |
+| Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | GTX 1070 Ti 8 GB, GTX 750 Ti 2 GB | as the ninth, the GTX 1070 Ti in place of the RTX 3080 | four chip generations in one job (Maxwell, Pascal, Polaris, RDNA 2): every mix with the GTX 1070 Ti (six) | 2026-12-10 | works | [tenth](#gtx-1070-ti-gtx-750-ti-rx-6800-xt-rx-470) |
 
 <a id="radeon-rx-470--rtx-3080-12-gb"></a>
 ## Radeon RX 470 + RTX 3080 12 GB, AMD B550 board (works with limits)
@@ -1091,3 +1092,40 @@ other card's identical.
   not a speed to expect.
 
 **Not tested:** vLLM (not on Maxwell); llama.cpp across these four; the GTX 750 Ti with its power capped higher.
+
+<a id="gtx-1070-ti-gtx-750-ti-rx-6800-xt-rx-470"></a>
+## GTX 1070 Ti + GTX 750 Ti + Radeon RX 6800 XT + Radeon RX 470: four chip generations in one job (works)
+
+**In short:** a GTX 1070 Ti (Pascal) in place of the RTX 3080 of [the ninth report](#gtx-750-ti-rx-6800-xt-rx-470-rtx-3080):
+four cards of four chip generations and both vendors, Maxwell, Pascal, Polaris and RDNA 2, trained in one PyTorch job,
+every check right in each of the six mixes with the GTX 1070 Ti. Each AMD card wrote straight into the NVIDIA cards'
+memory. vLLM does not run on Pascal or Maxwell, so these mixes have no vLLM step.
+
+| | |
+|---|---|
+| Cards | GTX 1070 Ti 8 GB on the RTX 3080's splitter port and power cable; GTX 750 Ti 2 GB (no power cable) and Radeon RX 470 4 GB on the splitter; Radeon RX 6800 XT 16 GB in the chipset's x4 slot |
+| Board | as the eighth; power caps GTX 750 Ti 31 W, GTX 1070 Ti 149 W, RX 470 76 W, RX 6800 XT 239 W (495 W) |
+| Software | as the eighth; both NVIDIA cards on the same PyTorch 2.14.1 (built for Maxwell and newer) |
+| Who, when | our test machine, 2026-12-10 |
+
+**Result:**
+
+| Cards | Bridge tests | PyTorch operations | DDP | FSDP2 |
+|---|---|---|---|---|
+| GTX 1070 Ti + RX 470 | 106 a card, 0 failed | 472 a card, 0 failed | equal*, 110 ms a step | identical, 141 ms a step |
+| GTX 1070 Ti + RX 6800 XT | 106 a card, 0 failed | 472 a card, 0 failed | identical, 93 ms | identical, 129 ms |
+| GTX 1070 Ti + RX 6800 XT + RX 470 | 111 a card, 0 failed | 516-520 a card, 0 failed | equal*, 339 ms | identical, 551 ms |
+| GTX 750 Ti + GTX 1070 Ti + RX 470 | 110 a card, 0 failed | 516-520 a card, 0 failed | equal*, 210 ms | identical, 337 ms |
+| GTX 750 Ti + GTX 1070 Ti + RX 6800 XT | 110 a card, 0 failed | 516-520 a card, 0 failed | identical, 195 ms | identical, 343 ms |
+| All four | 115 a card, 0 failed | 560-567 a card, 0 failed | equal*, 402 ms | identical, 713 ms |
+
+\* As in the eighth report: the RX 470's DDP parameters one float32 rounding step (2^-27) from the others'; every
+other card's identical.
+
+- Every mix's log names the route `transport vram` between each AMD card and each NVIDIA card; the two AMD cards talk
+  through system RAM, the two NVIDIA cards through NCCL (the fork).
+- No driver error and no GPU fault. The step times are of the small test model on capped cards: they show the runs,
+  not a speed to expect.
+
+**Not tested:** vLLM (not on Pascal or Maxwell); llama.cpp across these four; the GTX 1070 Ti and the GTX 750 Ti with
+the RTX 3080 and the V100 in one job (the machine's supply has cables for four powered cards).
