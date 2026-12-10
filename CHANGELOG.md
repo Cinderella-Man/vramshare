@@ -47,6 +47,10 @@
   with this bug: with the fix, on an RX 6800 XT pair, VRAMShare's gain is prompts (+20 %), generation +2-4 %. The RX 470
   pages now say so beside their numbers. The RX 6800 XT's 27B long chats, measured again with the fix: tensor
   parallel's 21 % over the split by layer is its own; VRAMShare adds 1-3 % to generation, 12-16 % to prompts.
+- PyTorch's own pipelining across an NVIDIA and an AMD card: it needs one PyTorch version on every card (2.15 starts
+  with an all-reduce 2.14 never joins: it waited for ever). `examples/frameworks_check.py pipeline` compares the
+  versions first; with PyTorch 2.14 on all four cards (the RX 6800 XT in the RX 6000 vLLM image) it passed
+  ([troubleshooting](docs/troubleshooting.md#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails)).
 - **Four cards, both vendors, one job**: an RTX 2060, a Tesla V100, an RTX 3080 and a Radeon RX 6800 XT trained
   together in PyTorch through the NCCL bridge, identical weights on all four, and fine-tuned Qwen3-1.7B as a pipeline
   across them, a job the V100 alone ran out of memory for

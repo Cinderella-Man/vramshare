@@ -873,6 +873,13 @@ bridge ([the steps](amd.md#pytorch-and-vllm-across-both-cards)):
   the other side's output first: on a Radeon RX 400/500 the first start compiles its kernels for minutes, and on an
   RX 6000 the first vLLM run of a big model with `AMD_TUNABLEOP=1` tunes without a message (Qwen3-32B-AWQ: 12
   minutes). `XCCL_TIMEOUT=0` waits for ever; `examples/run-pair.sh` and `run-group.sh` pass it to both sides.
+- **PyTorch's own pipelining (`torch.distributed.pipelining`) waits at its first step, and ten minutes later the AMD
+  side says `retrieving ncclUniqueId from [0] via c10d key-value store by key '0' ... wait timeout`.** The two sides
+  run different PyTorch versions. From 2.15 on, pipelining starts with an all-reduce among the ranks that 2.14 never
+  joins (AMD's PyTorch image has 2.15; the NVIDIA side may have 2.14). Run every card on one PyTorch version: on an
+  RX 6000, the image that `tools/vllm-rocm-build` of [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/tools/vllm-rocm-build) makes has 2.14 with this card's kernels (`AMD_IMAGE=` it). On 2.14 the NVIDIA
+  side's Python also needs NumPy (`Numpy is not available` otherwise). `examples/frameworks_check.py pipeline` compares
+  the versions first and says so at once.
 - **vLLM with tensor parallel: the NVIDIA side says `a transfer timed out waiting for the peer`, and ten minutes later
   the AMD side says `retrieving ncclUniqueId from [0] via c10d key-value store ... wait timeout`.** vLLM built for ROCm
   gathers results (first at the first logits) through PyTorch's own process group, which starts a second communicator;

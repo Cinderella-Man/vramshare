@@ -84,6 +84,20 @@ elif mode == "pipeline":
     from torch.distributed.pipelining import PipelineStage, ScheduleGPipe
 
     dist.init_process_group("nccl", rank=rank, world_size=world)
+    # PyTorch 2.15 changed how pipelining starts (an all-reduce among the ranks and a pre-connection before the first
+    # step); 2.14 sends the shapes between stages straight away. Ranks on different versions wait for each other for
+    # ever, so the versions are compared first.
+    # (major, minor) as a tensor: all_gather_object needs NumPy on 2.14
+    mine = torch.tensor([int(x) for x in torch.__version__.split("+")[0].split(".")[:2]], device=dev)
+    got = [torch.zeros_like(mine) for _ in range(world)]
+    dist.all_gather(got, mine)
+    vers = [".".join(str(n) for n in t.tolist()) for t in got]
+    if len(set(vers)) > 1:
+        print(f"[rank {rank}] pipeline: FAIL PyTorch versions differ across the ranks ({', '.join(vers)}): pipelining "
+              "starts differently from 2.15 on, and mixed versions would wait for each other. Run every rank on one "
+              "PyTorch version (for an AMD card in a container: an image with the NVIDIA side's version).", flush=True)
+        dist.destroy_process_group()
+        sys.exit(1)
     torch.manual_seed(0)
     layers = []  # world linear layers with a GELU between: one stage (a Linear and its GELU) per rank
     for i in range(world):

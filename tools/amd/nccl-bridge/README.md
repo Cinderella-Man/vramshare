@@ -166,7 +166,8 @@ sharing a card, so through system RAM; one, two or three of them playing AMD car
 right, DDP parameters equal on every rank, FSDP2's too with five. With a real AMD card: an RTX 2060, a Tesla V100, an
 RTX 3080 and a Radeon RX 6800 XT (each on PCIe 3.0 x4): every check right on all four, DDP and FSDP2 parameters equal
 on every card, a Qwen3-1.7B fine-tune as a pipeline across them
-([results](../../../docs/results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)); PyTorch's own pipelining hung between PyTorch 2.14 and 2.15.
+([results](../../../docs/results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)); PyTorch's own pipelining too, with one PyTorch version on
+every card.
 Large all-reduces with one card of one vendor and several of the other (the usual mix) go in slices: the group
 reduce-scatters, each of its cards all-reduces its own slice with the single card, the group all-gathers, in chunks
 whose steps overlap. Speed on that machine: an all-reduce of 64 MiB took 22.4 ms across the three (3.0 GB/s; 27.8 ms

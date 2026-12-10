@@ -280,7 +280,7 @@ The RX 6800 XT pair's board and splitter with all four ports used, each card on 
   gain is room, not speed.
 - **llama.cpp across all four (stock):** a 42 GB model (Flint Preview Q8_0) at 14 tokens per second; for a model that
   fits two cards, two are faster.
-- **Limits:** PyTorch's own pipelining hung between PyTorch 2.14 and 2.15; vLLM ran out of the machine's 8 GB of RAM
+- **Limits:** PyTorch's own pipelining needs one PyTorch version on every card; vLLM ran out of the machine's 8 GB of RAM
   ([results](results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
 
 ## Not tested yet

@@ -898,7 +898,7 @@ XT ran out of its memory, since the output layer alone is 1.6 GB; a split with f
 VRAMShare's NCCL bridge, with identical weights on all four. A full fine-tune of Qwen3-1.7B ran as a pipeline across
 them, where the V100 alone (32 GB) ran out of memory. Stock llama.cpp ran a 42 GB model that no card or pair here
 holds. The limits: on this small test model four cards trained slower than one card alone, PyTorch's own pipelining
-hung between PyTorch 2.14 and 2.15, and vLLM ran out of this machine's 8 GB of RAM.
+needs the same PyTorch version on every card, and vLLM ran out of this machine's 8 GB of RAM.
 
 | | |
 |---|---|
@@ -926,8 +926,12 @@ hung between PyTorch 2.14 and 2.15, and vLLM ran out of this machine's 8 GB of R
 
 **On the way:**
 
-- PyTorch's own pipelining (`torch.distributed.pipelining`) hung at its start: the AMD side (PyTorch 2.15) waited for
-  a key the PyTorch 2.14 side never wrote. `train_pipe.py`, which starts its communicator up front, ran.
+- PyTorch's own pipelining (`torch.distributed.pipelining`) hung at its start for 10 minutes: the AMD side ran PyTorch
+  2.15 (AMD's image), whose pipelining begins with an all-reduce among the ranks that PyTorch 2.14 (the NVIDIA cards)
+  never joins. With PyTorch 2.14 on every card (the RX 6800 XT in the image `tools/vllm-rocm-build` of [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/tools/vllm-rocm-build) makes) and NumPy in the NVIDIA cards' Python
+  (2.14's pipelining needs it), `frameworks_check.py pipeline` passed on all four. It now compares the versions first
+  and stops at once when they differ
+  ([troubleshooting](../troubleshooting.md#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails)).
 - vLLM pipeline parallel across the RTX 2060, RTX 3080 and RX 6800 XT ran out of the 4.8 GB of RAM the job could have:
   the memory cap stopped one process, and the machine was fine. The V100 needs a CUDA 12 build of vLLM.
 - The RX 6800 XT's power cap goes no lower than 239 W, so the NVIDIA cards took lower caps to stay within the 850 W
