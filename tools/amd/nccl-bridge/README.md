@@ -256,6 +256,16 @@ all-reduce, fp32 in place, time per call:
 vLLM's generation and DDP training ran at the same speed on all three, within 4 %
 ([results](../../../docs/results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 
+**Soak tests, 2026-12-09 and 12-10: 175 minutes, 456 rounds back to back, 0 with a problem.** Each round runs the
+test suite on every rank, DDP training (the parameters compared on every rank) and, every few rounds, PyTorch's
+operations check.
+
+| Machine | Ranks | Minutes | Rounds |
+|---|---|---|---|
+| RTX 3080 + Radeon RX 6800 XT | 2, `auto` (`vram`) | 60 | 96 ([details](../../../docs/results/amd.md)) |
+| three RTX 3090s, one playing the AMD card | 3, the default path | 45, and 30 on later code | 177 and 119 |
+| the same, the system-RAM group | 5 and 6, two ranks to a card | 30 and 10 | 48 and 16 |
+
 ## Related work
 
 [HetCCL](https://github.com/mcrl/hetccl) ([paper](https://arxiv.org/abs/2601.22585), NeurIPS 2026) showed the way in:

@@ -656,7 +656,11 @@ Per direction (PyTorch, 32 MiB): AMD to NVIDIA 3.26 GB/s through RAM, **3.55** i
 **PyTorch** (2.14.1 on the RTX 3080, 2.15.0 on the RX 6800 XT): `torch_check.py` 471 of 471 operations right on both
 sides on every route. DDP (`train_check.py`, 42 M parameters, step time, two runs each): **70.9 and 71.0 ms with
 `vram`**, 88.1 and 88.6 ms through system RAM, 94.2 and 94.3 ms with `vram2`; the parameters identical on both cards
-every time. With the RX 470 all three routes ran at 118-121 ms.
+every time. With the RX 470 all three routes ran at 118-121 ms. FSDP2 (`train_check.py --mode fsdp`, two runs each,
+the median step on the RTX 3080's rank): **113.1 and 113.5 ms with `vram`**, 130.7 and 132.5 ms through system RAM,
+137.5 and 139.2 ms with `vram2`; the gathered parameters identical on both cards. (`vram`: the RX 6800 XT writes
+straight into the RTX 3080's memory, the other direction goes through system RAM; `vram2`: both directions card to
+card, slower here because two card-to-card streams share the processor's I/O die.)
 
 **llama.cpp** (Qwen3.8-27B, Unsloth's GGUFs; `llama-bench -p 512 -n 128 -r 3`; tokens per second, prompt / generating;
 the card kept awake, its clocks at the default):
