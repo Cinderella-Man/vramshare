@@ -11,8 +11,10 @@ programs stay as they are: llama.cpp, PyTorch and vLLM.
 It was tested and works between NVIDIA cards of five generations in one machine: Maxwell, Pascal, Volta, Turing and
 Ampere, from a GTX 750 Ti to an RTX 3090. It also works across vendors: an NVIDIA card and an AMD Radeon card train
 and run one model together, and PyTorch training across an RTX 3080 and a Radeon RX 6800 XT ran 20 % faster card to
-card than through system RAM. What that gives you, card by card: [docs/amd.md](docs/amd.md).
+card than through system RAM.
 
+- **An NVIDIA card beside an AMD Radeon card?** Your page is [docs/amd.md](docs/amd.md): training, llama.cpp and
+  vLLM across both, what each gains, which AMD cards work, and the steps.
 - **Two RTX 3090s, or other cards of one generation?** CUDA P2P is the simpler route for you:
   [the P2P guide](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus). The command
   [below](#ask-your-machine) tells you which of the two fits your cards.
@@ -37,6 +39,10 @@ with stock NCCL through system RAM:
 | **llama.cpp** | The gain depends on how much time it spends moving data. Its newer tensor-parallel code hides most of that, and there the difference is a few percent either way. Its CUDA backend built with NCCL was faster than its Vulkan backend wherever both ran |
 
 The answers stay the same: in the fork's default mode every checked result matched stock NCCL's.
+
+**An NVIDIA card beside an AMD card:** PyTorch training across an RTX 3080 and a Radeon RX 6800 XT ran 20 % faster
+card to card than through system RAM, and an RX 6800 XT worked with every mix of three NVIDIA cards. Everything else,
+with whose gain each number is: [docs/amd.md](docs/amd.md).
 
 The slot sets the ceiling, not the method: every route between two cards is capped by the slower card's link.
 
@@ -67,7 +73,7 @@ The exact numbers, with each machine and driver: [docs/results](docs/results/REA
 | Three RTX 3090s | **works**; CUDA P2P works for these too and is the simpler route, and the NCCL fork is faster than NVIDIA's NCCL over it ([nccl.md](docs/nccl.md#faster-over-cuda-p2p-rtx-30-cards-on-one-machine)) |
 | Five cards of five generations in one machine | **works** |
 | An AMD Radeon card beside an NVIDIA card (tested: Radeon RX 470 and RX 6800 XT, each with an RTX 3080) | **works**: with an RX 6800 XT, a 27B model too big for the RTX 3080 at 31 tokens per second across both (9 with the CPU) and PyTorch training 20 % faster with VRAMShare than through system RAM; with an RX 470: the NVIDIA card reads the AMD card's memory as fast as system RAM on the test machine; 30-55x faster than an NVMe SSD for 64-byte pieces, even with it at 4 KB. One model across both in llama.cpp with tensor parallel: prompts 14-22 % faster and generation 2-4 % faster with VRAMShare than llama.cpp's own tensor parallel (RX 6800 XT, llama.cpp's current code). vLLM across an RTX 3080 and an RX 6800 XT: a model too big for vLLM on the RTX 3080 at 49 tokens per second (our vLLM build for that card). PyTorch and vLLM across both with an RX 470: a model too big for vLLM on the RTX 3080 at 37-40 tokens per second, against 5 with vLLM's own CPU offload (llama.cpp runs that model on the RTX 3080 alone, faster); training a model too big for the RTX 3080 at its full speed, 10 % faster than with part of it in system RAM ([docs/amd.md](docs/amd.md)) |
-| An AMD Radeon card with one, two or three NVIDIA cards in one job (tested: RX 6800 XT with every mix of an RTX 2060, a Tesla V100 and an RTX 3080) | **works**: PyTorch training (DDP, FSDP2) and vLLM across all the cards in each of the seven mixes, every check right; across all four, a fine-tune too big for the V100 alone ([results](docs/results/amd.md#four-cards-every-mix)) |
+| An AMD Radeon card with one, two or three NVIDIA cards in one job (tested: RX 6800 XT with every mix of an RTX 2060, a Tesla V100 and an RTX 3080) | **works**: PyTorch training (DDP, FSDP2) and vLLM across all the cards in each of the seven mixes, every check right; across all four, a fine-tune too big for the V100 alone ([docs/amd.md](docs/amd.md), [results](docs/results/amd.md#four-cards-every-mix)) |
 | RTX 40, RTX 50 and H100 cards | not tested yet; they run on the same driver code as the cards above |
 | Two cards behind the same chipset | **does not work**: nothing arrives, and nothing says so. Keep at most one card there |
 | Cards behind the PCIe switches of a mining board | **does not work**: the board drops the traffic |
