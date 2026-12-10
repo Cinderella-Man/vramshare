@@ -164,22 +164,33 @@ med = statistics.median(times) if times else float("nan")
 print(f"[rank {rank}] median step {med*1e3:.2f} ms over steps 3-{args.steps-1}; {total * A / med:.0f} rows/s "
       f"(both ranks; accum {A}, compress {args.compress})", flush=True)
 
+# The parameters compared a million elements at a time, straight from the card (rank 0's piece broadcast over the
+# gloo group, not the library under test), in their own dtype: exact (a - b is 0 only when a == b), and each rank's CPU
+# holds two pieces at a time (all of them at once in float64 was ~1 GB a rank, and five ranks of an 8 GB machine were
+# killed for it after their training had passed). The sum is accumulated in float64.
+def compare(tensors, piece=1 << 20):
+    diff, psum = 0.0, 0.0
+    for t in tensors:
+        flat = t.detach().reshape(-1)
+        for i in range(0, flat.numel(), piece):
+            mine = flat[i:i + piece].cpu()
+            psum += mine.double().sum().item()
+            if world > 1:
+                other = mine.clone()
+                dist.broadcast(other, src=0, group=cpu_group)
+                diff = max(diff, (mine - other).abs().max().item())
+    return diff, psum
+
+
 if args.mode == "ddp":
-    flat = torch.cat([q.detach().reshape(-1).double().cpu() for q in model.module.parameters()])
-    other = flat.clone()
-    dist.broadcast(other, src=0, group=cpu_group)
-    diff = (flat - other).abs().max().item()
-    print(f"[rank {rank}] parameters: max |rank{rank} - rank0| = {diff:.3e}, sum {flat.sum().item():.9e}", flush=True)
+    diff, psum = compare(model.module.parameters())
+    print(f"[rank {rank}] parameters: max |rank{rank} - rank0| = {diff:.3e}, sum {psum:.9e}", flush=True)
 elif args.mode == "fsdp":
-    full = {k: v.full_tensor().double().cpu() for k, v in model.state_dict().items()}
-    flat = torch.cat([v.reshape(-1) for v in full.values()])
-    other = flat.clone()
-    dist.broadcast(other, src=0, group=cpu_group)
-    print(f"[rank {rank}] gathered parameters: max |rank{rank} - rank0| = {(flat - other).abs().max().item():.3e}",
-          flush=True)
+    diff, _ = compare(v.full_tensor() for v in model.state_dict().values())
+    print(f"[rank {rank}] gathered parameters: max |rank{rank} - rank0| = {diff:.3e}", flush=True)
 else:
-    flat = torch.cat([q.detach().reshape(-1).double().cpu() for q in model.parameters()])
-    print(f"[rank 0] parameters: sum {flat.sum().item():.9e}", flush=True)
+    _, psum = compare(model.parameters())
+    print(f"[rank 0] parameters: sum {psum:.9e}", flush=True)
 
 if world > 1:
     dist.barrier(group=cpu_group)

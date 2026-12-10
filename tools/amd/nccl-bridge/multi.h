@@ -388,11 +388,11 @@ static ncclResult_t multi_connect(ncclComm* c, Multi* m, uint64_t nonce) {
   if (m->me == 0) {
     for (int k = 0; k < 2; k++) {
       if (m->mem[k].size() < 2) continue;
-      bool ok = true, same = true;
+      bool ok = true, same = true, asked = false;
       int v0 = -1;
       std::string list;
       for (int r : m->mem[k]) {
-        int a = avail, v = ver;
+        int a = avail ? 1 : why == "XCCL_GROUP_LIB=host" ? 2 : 0, v = ver;  // 1 the card can use the library, 0 it can't, 2 XCCL_GROUP_LIB=host
         std::string ar = arch;
         if (r != 0) {
           std::string h;
@@ -401,12 +401,17 @@ static ncclResult_t multi_connect(ncclComm* c, Multi* m, uint64_t nonce) {
             return fail(ncclSystemError, "start-up: rank %d gone or a bad message ('%s')", r, h.c_str());
           ar = h.substr(off);
         }
-        ok &= a != 0;
-        if (a) { if (v0 < 0) v0 = v; else same &= v == v0; }
-        list += (list.empty() ? "" : ", ") + std::string("rank ") + std::to_string(r) + " " + ar + " " + (a ? vtxt(v) : "none");
+        ok &= a == 1;
+        asked |= a == 2;
+        if (a == 1) { if (v0 < 0) v0 = v; else same &= v == v0; }
+        list += (list.empty() ? "" : ", ") + std::string("rank ") + std::to_string(r) + " " + ar + " " +
+                (a == 1 ? vtxt(v) : a == 2 ? "asked for system RAM" : "none");
       }
       mode[k] = ok && same ? 'v' : 'h';
-      if (mode[k] == 'h')
+      if (mode[k] == 'h' && asked)
+        logf("the %zu %s cards talk among themselves through system RAM, as XCCL_GROUP_LIB=host asks (slower than a "
+             "vendor library, no graph capture): %s", m->mem[k].size(), k ? "AMD" : "NVIDIA", list.c_str());
+      else if (mode[k] == 'h')
         logf("the %zu %s cards talk among themselves through system RAM (slower than a vendor library, no graph "
              "capture): %s (%s). For the faster path every one of them needs the same library: XCCL_GROUP_LIB%s",
              m->mem[k].size(), k ? "AMD" : "NVIDIA", !ok ? "not every card can use its vendor's library" : "their libraries' versions differ",
@@ -415,7 +420,8 @@ static ncclResult_t multi_connect(ncclComm* c, Multi* m, uint64_t nonce) {
     for (int r = 1; r < m->n; r++)
       if (!msg_send(m->socks[r], -1, "MGMODE %c%c", mode[0], mode[1])) return fail(ncclSystemError, "start-up: rank %d gone", r);
   } else {
-    if (needLib && !msg_send(m->socks[0], -1, "MGL %d %d %d %s", m->myCls, avail, ver, arch)) return fail(ncclSystemError, "start-up: rank 0 gone");
+    const int code = avail ? 1 : why == "XCCL_GROUP_LIB=host" ? 2 : 0;
+    if (needLib && !msg_send(m->socks[0], -1, "MGL %d %d %d %s", m->myCls, code, ver, arch)) return fail(ncclSystemError, "start-up: rank 0 gone");
     std::string h;
     if (!msg_recv(m->socks[0], h) || sscanf(h.c_str(), "MGMODE %2s", mode) != 1) return fail(ncclSystemError, "start-up: no group mode from rank 0");
   }
