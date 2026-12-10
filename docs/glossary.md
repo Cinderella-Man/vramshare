@@ -95,6 +95,14 @@ builds. **HIP** is its programming language, close to CUDA's. An NVIDIA card and
 build of a program: the CUDA build on one, the ROCm build on the other. AMD's own ROCm builds no longer cover the
 Radeon RX 400/500 series.
 
+### TunableOp
+
+A switch in PyTorch that times the available ways (kernels) of multiplying matrices of each size once, keeps the
+fastest, and saves the choice to a file. On a Radeon RX 6800 XT it made vLLM generate about 2.7 times faster, because
+the default choice there is made for big matrices, not for the single row of a generated token. The first run with a
+new model is slow while it times; later runs read the file. Turned on with `PYTORCH_TUNABLEOP_ENABLED=1` (and
+`AMD_TUNABLEOP=1` in VRAMShare's `run-pair.sh` / `run-group.sh`).
+
 ### NCCL
 
 NVIDIA's library for moving data between cards, said "nickel". PyTorch and vLLM use it, and llama.cpp can be built

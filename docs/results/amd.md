@@ -26,7 +26,7 @@
 | Radeon RX 470 4 GB | RTX 3080 12 GB | as the second | the offload patch, faster prompts | 2026-12-07 and 08 | works | [third](#radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts) |
 | Radeon RX 470 4 GB | RTX 3080 12 GB | as the second | PyTorch and vLLM across both | 2026-12-09 | works with limits | [fourth](#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards) |
 | Radeon RX 470 4 GB | RTX 3080 12 GB | both on the CPU's lanes through a splitter, PCIe 3.0 x4 each | every route, RAM against VRAMShare; a model and a training job too big for the RTX 3080, every way | 2026-12-09 | works | [fifth](#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes) |
-| Radeon RX 6800 XT 16 GB ([RX 6000](../amd/rx-6000.md)) | RTX 3080 12 GB | as the fifth | storage, copies, the NCCL bridge, PyTorch (DDP 20 % faster with VRAMShare), llama.cpp every way | 2026-12-09 | works | [sixth](#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes) |
+| Radeon RX 6800 XT 16 GB ([RX 6000](../amd/rx-6000.md)) | RTX 3080 12 GB | as the fifth | storage, copies, the NCCL bridge, PyTorch (DDP 20 % faster with VRAMShare), llama.cpp every way; vLLM across both, llama.cpp tensor parallel against its fixed stock | 2026-12-09 and 10 | works | [sixth](#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes) |
 
 <a id="radeon-rx-470--rtx-3080-12-gb"></a>
 ## Radeon RX 470 + RTX 3080 12 GB, AMD B550 board (works with limits)

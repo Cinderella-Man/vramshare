@@ -31,7 +31,10 @@ Measured with a Radeon RX 6800 XT 16 GB beside the same RTX 3080 ([its page](amd
 - **A 27B model too big for the NVIDIA card, in llama.cpp:** 31 tokens per second across both, against 9 with the rest
   on the CPU; stock llama.cpp. An 8-bit file of it (27.7 GB) runs across both at 18.
 - **PyTorch training across both:** 20 % faster with VRAMShare's memory sharing than through system RAM (a DDP step of
-  71 against 88 ms).
+  71 against 88 ms); FSDP2 14 % faster.
+- **vLLM across both:** Yi-1.5-6B in fp16, too big for vLLM on the RTX 3080, at 49 tokens per second with tensor
+  parallel, the same tokens as the RX 6800 XT alone. It needs our vLLM build for this card and PyTorch's TunableOp
+  ([RX 6000](amd/rx-6000.md#what-you-need-for-pytorch-and-vllm)).
 
 **No lookup program uses it yet.** The storage numbers come from test programs. A program that keeps a table in the
 AMD card's memory needs a few lines of code for it ([how](#for-program-authors)).
@@ -46,7 +49,7 @@ an RX 400/500's values, and the RX 6000 page gives its own.
 | Your AMD card | Storage and llama.cpp | PyTorch and vLLM | Tested | Its page |
 |---|---|---|---|---|
 | Radeon RX 470, 480, 570, 580 (also RX 460, 550, 560, 590: AMD's chip code `gfx803`) | yes: Linux's `amdgpu` and Vulkan | our ROCm build: AMD no longer ships one | an RX 470 4 GB beside an RTX 3080, five reports | [RX 400/500](amd/rx-400-500.md) |
-| Radeon RX 6800, 6800 XT, 6900 XT (`gfx1030`) | yes: `amdgpu` and Vulkan | AMD's own ROCm and PyTorch image | an RX 6800 XT 16 GB beside an RTX 3080, one report | [RX 6000](amd/rx-6000.md) |
+| Radeon RX 6800, 6800 XT, 6900 XT (`gfx1030`) | yes: `amdgpu` and Vulkan | PyTorch: AMD's own ROCm image; vLLM: our build, one command | an RX 6800 XT 16 GB beside an RTX 3080, one report | [RX 6000](amd/rx-6000.md) |
 | Other Radeon cards from the RX 400 series on | should | as far as AMD's ROCm supports the card | not tested | |
 
 Tested another pair? [Open an issue](https://github.com/Cinderella-Man/vramshare/issues) with what you ran: every tested

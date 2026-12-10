@@ -271,7 +271,9 @@ system RAM. Other NVIDIA + AMD training we found also joins separate machines ov
 - **Two AMD cards tested, each with an RTX 3080:** a Radeon RX 470 (gfx803) and an RX 6800 XT (gfx1030). On an RX 6000
   or newer, `vram` and `vram2` need `amdgpu_nv_peer` built with `pahole` (it maps the NVIDIA card's memory uncached
   there; without it the checks fail from 4 MiB up). With the RX 6800 XT, DDP training ran 20 % faster over `vram` than
-  through system RAM ([results](../../../docs/results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+  through system RAM, FSDP2 14 %, and vLLM ran tensor and pipeline parallel across both cards (Yi-1.5-6B fp16 at 49
+  tokens per second with TunableOp on the AMD side)
+  ([results](../../../docs/results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 - **NVIDIA to AMD card to card on an RX 400/500 needs a patched ROCm.** Stock ROCm keeps all of the card's video
   memory cached, and its running kernels then never see another card's writes into it. The patch set's
   `gfx8-coherent-vram-aperture` makes uncached memory uncached there; the RX 400/500 image built from that set has it.
