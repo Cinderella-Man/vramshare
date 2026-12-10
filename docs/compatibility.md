@@ -312,6 +312,9 @@ splitter (2026-12-10).
 - **A GTX 1650 SUPER (Turing, GTX 16) in place of the GTX 750 Ti: works.** Its six mixes passed the same checks, and
   vLLM ran across it and the AMD cards in each, on 4 GB with the small-card values
   ([results](results/amd.md#gtx-1650-super-gtx-1070-ti-rx-6800-xt-rx-470)).
+- **An RTX 2060 in place of the GTX 1070 Ti: works.** Its six mixes passed the same checks, vLLM across all four cards
+  in the last; every NVIDIA card of this machine has now run beside both AMD cards
+  ([results](results/amd.md#rtx-2060-gtx-1650-super-rx-6800-xt-rx-470)).
 
 ## Not tested yet
 
