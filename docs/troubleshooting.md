@@ -873,6 +873,10 @@ bridge ([the steps](amd.md#pytorch-and-vllm-across-both-cards)):
   the other side's output first: on a Radeon RX 400/500 the first start compiles its kernels for minutes, and on an
   RX 6000 the first vLLM run of a big model with `AMD_TUNABLEOP=1` tunes without a message (Qwen3-32B-AWQ: 12
   minutes). `XCCL_TIMEOUT=0` waits for ever; `examples/run-pair.sh` and `run-group.sh` pass it to both sides.
+- **`run-group.sh: the job's memory peak ... of MEM_TOTAL ..., out-of-memory kills: 1`, and the job's processes
+  stopped.** The ranks together needed more system RAM than `MEM_TOTAL`. vLLM processes take most: three of them
+  needed about 7 GB on a machine with 8 GB of RAM. Let the job use some swap beside its cap with `MEM_SWAP`, e.g.
+  `MEM_SWAP=3G` (the machine needs that much free swap: `free -m`); the cap still stops a job that outgrows both.
 - **PyTorch's own pipelining (`torch.distributed.pipelining`) waits at its first step, and ten minutes later the AMD
   side says `retrieving ncclUniqueId from [0] via c10d key-value store by key '0' ... wait timeout`.** The two sides
   run different PyTorch versions. From 2.15 on, pipelining starts with an all-reduce among the ranks that 2.14 never

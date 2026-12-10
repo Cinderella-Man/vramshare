@@ -29,6 +29,8 @@
 #                    machine is stopped instead of freezing it (a machine with little RAM; needs root and systemd)
 #   MEM_CAP          a cap on each rank's system memory instead, e.g. 2500M: NVIDIA ranks in a systemd scope each, AMD
 #                    containers with --memory
+#   MEM_SWAP         how much swap the job may use beside MEM_TOTAL, e.g. 3G (default 0: none). Three vLLM ranks needed
+#                    about 7 GB on a machine with 8 GB of RAM: with MEM_SWAP=3G they ran (2.5 GB of swap at the peak)
 #   GFX8             1: the three settings an RX 400/500 card needs, for every AMD card; 0: for none  default: for each card whose image is a gfx803 image
 #   AMD_TUNABLEOP    1: PyTorch's TunableOp on the AMD cards (the fastest matrix-multiply kernel per shape; the first
 #                    run with a new model tunes, the results stay in the cache folder; run-pair.sh)
@@ -105,10 +107,11 @@ if [ -n "${MEM_TOTAL:-}" ]; then  # one slice for every rank, its cap set as soo
   SLICE=rungroup$$.slice
   CAP=(systemd-run --scope --quiet --slice=$SLICE)
   ( for i in $(seq 1 100); do
-      systemctl set-property --runtime $SLICE MemoryMax=$MEM_TOTAL MemorySwapMax=0 2>/dev/null && exit 0; sleep 0.1
+      systemctl set-property --runtime $SLICE MemoryMax=$MEM_TOTAL MemorySwapMax=${MEM_SWAP:-0} 2>/dev/null && exit 0; sleep 0.1
     done; echo "run-group.sh: could not cap $SLICE" ) &
-  PEAK=$(mktemp); OOMS=$(mktemp)
+  PEAK=$(mktemp); OOMS=$(mktemp); SWPEAK=$(mktemp)
   ( while :; do p=$(cat /sys/fs/cgroup/$SLICE/memory.peak 2>/dev/null) && echo $p > $PEAK
+      q=$(cat /sys/fs/cgroup/$SLICE/memory.swap.peak 2>/dev/null) && echo $q > $SWPEAK
       k=$(awk '/^oom_kill / {print $2}' /sys/fs/cgroup/$SLICE/memory.events 2>/dev/null) && [ -n "$k" ] && echo $k > $OOMS
       sleep 1; done ) &
   SAMPLER=$!
@@ -175,8 +178,8 @@ done
 for p in "${pids[@]}"; do wait $p; done
 if [ -n "$SLICE" ]; then
   sleep 1; kill $SAMPLER 2>/dev/null
-  echo "run-group.sh: the job's memory peak $(( $(cat $PEAK 2>/dev/null || echo 0) >> 20 )) MiB of MEM_TOTAL $MEM_TOTAL, out-of-memory kills: $(cat $OOMS 2>/dev/null || echo 0)"
-  rm -f $PEAK $OOMS
+  echo "run-group.sh: the job's memory peak $(( $(cat $PEAK 2>/dev/null || echo 0) >> 20 )) MiB of MEM_TOTAL $MEM_TOTAL, swap peak $(( $(cat $SWPEAK 2>/dev/null || echo 0) >> 20 )) MiB of MEM_SWAP ${MEM_SWAP:-0}, out-of-memory kills: $(cat $OOMS 2>/dev/null || echo 0)"
+  rm -f $PEAK $OOMS $SWPEAK
 fi
 codes=""; bad=0
 for x in "${xs[@]}"; do e=$(cat "$x" 2>/dev/null); e=${e:-1}; codes+="$e "; [ "$e" = 0 ] || bad=1; rm -f "$x"; done

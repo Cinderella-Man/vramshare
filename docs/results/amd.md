@@ -898,7 +898,8 @@ XT ran out of its memory, since the output layer alone is 1.6 GB; a split with f
 VRAMShare's NCCL bridge, with identical weights on all four. A full fine-tune of Qwen3-1.7B ran as a pipeline across
 them, where the V100 alone (32 GB) ran out of memory. Stock llama.cpp ran a 42 GB model that no card or pair here
 holds. The limits: on this small test model four cards trained slower than one card alone, PyTorch's own pipelining
-needs the same PyTorch version on every card, and vLLM ran out of this machine's 8 GB of RAM.
+needs the same PyTorch version on every card, and vLLM across three of the cards needs swap beside this machine's 8 GB
+of RAM.
 
 | | |
 |---|---|
@@ -932,11 +933,15 @@ needs the same PyTorch version on every card, and vLLM ran out of this machine's
   (2.14's pipelining needs it), `frameworks_check.py pipeline` passed on all four. It now compares the versions first
   and stops at once when they differ
   ([troubleshooting](../troubleshooting.md#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails)).
-- vLLM pipeline parallel across the RTX 2060, RTX 3080 and RX 6800 XT ran out of the 4.8 GB of RAM the job could have:
-  the memory cap stopped one process, and the machine was fine. The V100 needs a CUDA 12 build of vLLM.
+- vLLM pipeline parallel across the RTX 2060, RTX 3080 and RX 6800 XT first ran out of the 4.8 GB of RAM the job could
+  have: the memory cap stopped one process, and the machine was fine. Three vLLM processes need about 6.6-7.2 GB here.
+  With `run-group.sh`'s `MEM_SWAP=3G` (the job may use up to 3 GB of the swap file beside its RAM cap) it ran, twice:
+  Qwen3-0.6B at 44-45 tokens a second, 1.9-2.5 GB of swap at the peak, no process stopped. Three of the four prompts
+  gave the same tokens as the RTX 2060 alone; the fourth took another word at some point, the same way in both runs
+  (the cards' fp16 arithmetic differs). The V100 needs a CUDA 12 build of vLLM.
 - The RX 6800 XT's power cap goes no lower than 239 W, so the NVIDIA cards took lower caps to stay within the 850 W
   supply.
 
-**Not tested:** two AMD cards together; a card behind the chipset in this set; vLLM across all four (it needs more RAM,
-and a vLLM build for the V100); speed with the cards uncapped.
+**Not tested:** two AMD cards together; a card behind the chipset in this set; vLLM on the V100 (it needs a CUDA 12
+build of vLLM); speed with the cards uncapped.
 

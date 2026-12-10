@@ -47,6 +47,10 @@
   with this bug: with the fix, on an RX 6800 XT pair, VRAMShare's gain is prompts (+20 %), generation +2-4 %. The RX 470
   pages now say so beside their numbers. The RX 6800 XT's 27B long chats, measured again with the fix: tensor
   parallel's 21 % over the split by layer is its own; VRAMShare adds 1-3 % to generation, 12-16 % to prompts.
+- `examples/run-group.sh`: `MEM_SWAP` lets a job use that much swap beside `MEM_TOTAL` (default none, as before), and
+  the job's swap peak is printed beside its memory peak. vLLM pipeline parallel across an RTX 2060, an RTX 3080 and a
+  Radeon RX 6800 XT, which ran out of an 8 GB machine's RAM, ran with `MEM_SWAP=3G` (2.5 GB used at the peak)
+  ([troubleshooting](docs/troubleshooting.md#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails)).
 - PyTorch's own pipelining across an NVIDIA and an AMD card: it needs one PyTorch version on every card (2.15 starts
   with an all-reduce 2.14 never joins: it waited for ever). `examples/frameworks_check.py pipeline` compares the
   versions first; with PyTorch 2.14 on all four cards (the RX 6800 XT in the RX 6000 vLLM image) it passed
