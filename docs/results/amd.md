@@ -33,6 +33,7 @@
 | Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | GTX 1070 Ti 8 GB, GTX 750 Ti 2 GB | as the ninth, the GTX 1070 Ti in place of the RTX 3080 | four chip generations in one job (Maxwell, Pascal, Polaris, RDNA 2): every mix with the GTX 1070 Ti (six) | 2026-12-10 | works | [tenth](#gtx-1070-ti-gtx-750-ti-rx-6800-xt-rx-470) |
 | Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | GTX 1650 SUPER 4 GB, GTX 1070 Ti 8 GB | as the tenth, the GTX 1650 SUPER in place of the GTX 750 Ti | a GTX 16 card in every mix with the AMD cards (six), vLLM on two 4 GB cards | 2026-12-10 | works | [eleventh](#gtx-1650-super-gtx-1070-ti-rx-6800-xt-rx-470) |
 | Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | RTX 2060 6 GB, GTX 1650 SUPER 4 GB | as the eleventh, the RTX 2060 in place of the GTX 1070 Ti | every mix with the RTX 2060 (six), vLLM across all four | 2026-12-10 | works | [twelfth](#rtx-2060-gtx-1650-super-rx-6800-xt-rx-470) |
+| Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | Tesla V100 32 GB, RTX 2060 6 GB | as the twelfth, the V100 in place of the GTX 1650 SUPER, GSP on | the V100 and the RTX 2060 together beside the AMD cards (three mixes) | 2026-12-10 | works | [thirteenth](#tesla-v100-rtx-2060-rx-6800-xt-rx-470) |
 
 <a id="radeon-rx-470--rtx-3080-12-gb"></a>
 ## Radeon RX 470 + RTX 3080 12 GB, AMD B550 board (works with limits)
@@ -1207,3 +1208,31 @@ other card's identical.
 - No driver error and no GPU fault. vLLM across four cards used up to 2.2 GB of swap beside the 8 GB of RAM.
 
 **Not tested:** llama.cpp across these four; GSP on.
+
+<a id="tesla-v100-rtx-2060-rx-6800-xt-rx-470"></a>
+## Tesla V100 + RTX 2060 + Radeon RX 6800 XT + Radeon RX 470: GSP on (works)
+
+**In short:** the Tesla V100 in place of the GTX 1650 SUPER of [the twelfth report](#rtx-2060-gtx-1650-super-rx-6800-xt-rx-470),
+with NVIDIA's driver as it ships (GSP firmware on for the RTX 2060). The three mixes not run before, the V100 and the
+RTX 2060 together with each AMD card and with both, passed every check, and vLLM ran across every card of each.
+
+| | |
+|---|---|
+| Cards | Tesla V100 32 GB, RTX 2060 6 GB and Radeon RX 470 4 GB on the splitter; Radeon RX 6800 XT 16 GB in the chipset's x4 slot |
+| Board | as the eighth; power caps V100 153 W, RTX 2060 125 W, RX 470 56 W, RX 6800 XT 239 W (573 W) |
+| Software | as the eighth, GSP on; vLLM on the V100 under volta-forever |
+| Who, when | our test machine, 2026-12-10 |
+
+**Result:**
+
+| Cards | Bridge tests | PyTorch operations | DDP | FSDP2 | vLLM pipeline parallel |
+|---|---|---|---|---|---|
+| Tesla V100 + RTX 2060 + RX 470 | 110 a card, 0 failed | 516-520 a card, 0 failed | equal*, 227 ms a step | identical, 362 ms a step | 44 tokens/s; all 4 prompts as one card's |
+| Tesla V100 + RTX 2060 + RX 6800 XT | 110 a card, 0 failed | 516-520 a card, 0 failed | identical, 178 ms | identical, 347 ms | 42 tokens/s; 3 of 4** |
+| All four | 115 a card, 0 failed | 560-567 a card, 0 failed | equal*, 416 ms | identical, 734 ms | 39 tokens/s across all four; 3 of 4** |
+
+\* As in the eighth report: the RX 470's DDP parameters one float32 rounding step (2^-27) from the others'.
+\** The prompt that is not stable on one card; here the V100 alone gave the other variant.
+
+Every mix's log names the route `transport vram` between each AMD card and each NVIDIA card. No driver error and no
+GPU fault.
