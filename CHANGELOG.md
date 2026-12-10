@@ -173,7 +173,7 @@
   table in system RAM (the best code we wrote) and 3,220 with plain code; PyTorch's own gloo backend instead of the
   library: 4,970 ([every way, measured](docs/results/amd.md#training-a-model-too-big-for-the-rtx-3080-every-way-measured)).
 - **The Radeon RX 400/500 software** for it, ROCm, PyTorch and vLLM built from upstream sources with reviewed patches:
-  [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/gfx803/tools/gfx803-build), branch `gfx803`.
+  [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/tools/gfx803-build).
 - **The bridge, faster when the NVIDIA card sits behind the chipset**: `auto` reads the slot layout and takes system RAM
   where that is the faster path (it was on the test machine), and from 1 MiB up the library sends and receives at
   once. On the test machine all-reduces of 4-16 MiB ran 8-12 % faster (vLLM's) and DDP steps 5 % shorter
@@ -333,8 +333,7 @@
 - **These pages reorganised by reader**: a short README, one [setup guide](docs/guide.md) from the BIOS to the program
   running, the detail pages, reference pages, and every measurement in [docs/results](docs/results/README.md). Every old link still lands: moved sections
   are listed at the end of the page they left, with their old anchors.
-- **NCCL fork on NVIDIA's NCCL 2.32.7**: branch `2.32.7-drmshare`, the same commits replayed onto NVIDIA's `v2.32.7-1`
-  tag. Release [v2.32.7-drmshare.1](https://github.com/Cinderella-Man/nccl-vramshare/releases/tag/v2.32.7-drmshare.1)
+- **NCCL fork on NVIDIA's NCCL 2.32.7**: the same commits replayed onto NVIDIA's `v2.32.7-1` tag. Release [v2.32.7-drmshare.1](https://github.com/Cinderella-Man/nccl-vramshare/releases/tag/v2.32.7-drmshare.1)
   (`d7ad28e`). The older 2.32.6 branch and its releases stay as they were.
 - **NCCL fork v2.32.7-drmshare.2** (`44bb010`): the first pair without VRAMShare is also said on standard error when
   `NCCL_DEBUG` is off. Before, only a WARN line said so, which NCCL prints only when `NCCL_DEBUG` asks for it. Seen on

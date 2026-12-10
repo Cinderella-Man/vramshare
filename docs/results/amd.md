@@ -335,7 +335,7 @@ graphs) against 5 on the RTX 3080 with vLLM's CPU offload, with the RTX 3080's o
 |---|---|
 | Cards | NVIDIA GeForce RTX 3080 12 GB, chipset slot (PCI_E3, PCIe 3.0 x4); Sapphire Radeon RX 470 4 GB, CPU slot (PCI_E1, PCIe 3.0 x16) |
 | Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB RAM |
-| Software | Ubuntu 26.04.1, kernel 7.0.0-44; NVIDIA 580.178.04 closed, CUDA 13.0, the stock `nvidia-drm` and VRAMShare's in turn; NVIDIA side: PyTorch 2.14.0+cu130, vLLM 0.35.0 with `vllm-project/vllm/next/patches/0002` of [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/gfx803); AMD side: the gfx803 image built from that repository (ROCm 10.2, PyTorch 2.14, vLLM 0.35 with its patches up to `0005`), in Docker, with the three gfx803 settings |
+| Software | Ubuntu 26.04.1, kernel 7.0.0-44; NVIDIA 580.178.04 closed, CUDA 13.0, the stock `nvidia-drm` and VRAMShare's in turn; NVIDIA side: PyTorch 2.14.0+cu130, vLLM 0.35.0 with `vllm-project/vllm/next/patches/0002` of [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main); AMD side: the gfx803 image built from that repository (ROCm 10.2, PyTorch 2.14, vLLM 0.35 with its patches up to `0005`), in Docker, with the three gfx803 settings |
 | Who, when | our test rig, 2026-12-09 |
 
 **Result:**
