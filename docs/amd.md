@@ -252,7 +252,9 @@ RX 470 too much. A build with Vulkan alone also works (`-DGGML_VULKAN=ON` only, 
 The AMD card speeds up generation as above, and prompts stop slowing down: the NVIDIA card does the prompt work for the
 AMD card's layers too. On an RX 470 beside an RTX 3080, with the same file: prompts 860 tokens per second instead of
 200 (1,090 with bigger batches), generation 25. The patch is `sched-offload-peer` from [our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp),
-applied to the newest llama.cpp. It is experimental and was measured on this machine only.
+applied to the newest llama.cpp. It is experimental and was measured on this machine only. It is for a slow second
+card: beside a fast one (a Radeon RX 6800 XT) it made prompts slower (827 tokens per second against 1,096 without it),
+so leave it off there.
 
 1. **Get llama.cpp and the patches, and apply the patch.**
    ```bash

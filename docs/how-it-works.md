@@ -205,7 +205,8 @@ The code lives in three forks, pinned here as submodules:
 [Cinderella-Man/open-gpu-kernel-modules](https://github.com/Cinderella-Man/open-gpu-kernel-modules), branches
 `580-peer-vidmem-dmabuf` and `615-peer-vidmem-dmabuf` (the `nvidia-drm` option `peer_vidmem_dmabuf`), and
 [Cinderella-Man/llama.cpp-vramshare](https://github.com/Cinderella-Man/llama.cpp-vramshare), branch `vk-allreduce-shared-vram` (llama.cpp
-with `GGML_VK_ALLREDUCE_P2P=1`), and [Cinderella-Man/nccl-vramshare](https://github.com/Cinderella-Man/nccl-vramshare),
+with `GGML_VK_ALLREDUCE_P2P=1`; no longer updated: the same change for llama.cpp's newest code is the patch
+`vulkan-allreduce-shared-vram` of [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp)), and [Cinderella-Man/nccl-vramshare](https://github.com/Cinderella-Man/nccl-vramshare),
 branch `2.32.7-vramshare` (NCCL 2.32.7 with the transport of [nccl.md](nccl.md)). Code, option and log names still say P2P
 after the hardware path; the text says memory sharing.
 

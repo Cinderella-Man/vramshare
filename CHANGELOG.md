@@ -40,13 +40,17 @@
   `VLLM_ROCM_ALL_GATHER_PYNCCL=1`, which a vLLM with a one-line change reads
   ([troubleshooting](docs/troubleshooting.md#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails)).
 - llama.cpp tensor parallel with an AMD card fell to a third of its generation speed after a long prompt: a llama.cpp
-  bug (its system-RAM buffer never shrank, and AMD's driver re-checks it at every submission), fixed by the patch
-  `vulkan-allreduce-host-shrink` of Cinderella-Man/patches
+  bug (its system-RAM buffer never shrank, and AMD's driver re-checks it at every submission), fixed in llama.cpp
+  itself the same day (PR #34027; for older builds the patch `vulkan-allreduce-host-shrink` of Cinderella-Man/patches)
   ([troubleshooting](docs/troubleshooting.md#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt)).
   Earlier pages credited VRAMShare with generation gains after long prompts on the RX 470 pair, measured against stock
   with this bug: with the fix, on an RX 6800 XT pair, VRAMShare's gain is prompts (+20 %), generation +2-4 %. The RX 470
   pages now say so beside their numbers. The RX 6800 XT's 27B long chats, measured again with the fix: tensor
   parallel's 21 % over the split by layer is its own; VRAMShare adds 1-3 % to generation, 12-16 % to prompts.
+- `examples/run-pair.sh` and `run-group.sh` pass `XCCL_TIMEOUT` to every rank (the AMD side's container did not get
+  it). The first vLLM run of a big model with `AMD_TUNABLEOP=1` tunes for minutes without a message (Qwen3-32B-AWQ:
+  12); start it with `XCCL_TIMEOUT=0`
+  ([troubleshooting](docs/troubleshooting.md#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails)).
 - `examples/run-pair.sh` and `run-group.sh`: `AMD_TUNABLEOP=1` turns on PyTorch's TunableOp on the AMD side, its
   choices kept in the cache folder. vLLM on an RX 6800 XT generated 2.7 times faster with it (Yi-1.5-6B: 11 → 30 tokens
   per second alone, 29 → 49 across an RTX 3080 and the RX 6800 XT)

@@ -22,12 +22,14 @@
 #                    (minutes); the results are kept in PAIR_CACHE/amd/tunableop for later runs.
 #   MASTER_PORT      default: 29513
 #   FAIL_GRACE       seconds the other rank gets to stop by itself after one failed, then it is stopped   default: 30
+#   XCCL_TIMEOUT     seconds a rank waits for the other inside a transfer (the bridge's setting, passed to both ranks;
+#                    0: no limit, for a first run that compiles or tunes for longer than that)   default: 300
 #   TORCH_DIST_USE_NCCL2  PyTorch 2.15+: 0 (default here) keeps the classic process group, so a 2.15 side and a 2.14
 #                    side can meet
 #
 # Output: each rank's lines, prefixed [nvidia] / [amd]; the exit code is non-zero when either rank failed.
 set -u
-[ $# -ge 1 ] || { sed -n 2,24p "$0"; exit 1; }
+[ $# -ge 1 ] || { sed -n '2,/^set -u/p' "$0" | sed '$d'; exit 1; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)                 # tools/amd/nccl-bridge
 SCRIPT=$(realpath "$1"); shift
 SDIR=$(dirname "$SCRIPT")
@@ -64,7 +66,7 @@ done
 mkdir -p /tmp/vllm-ipc "$CACHE/nvidia" "$CACHE/amd"
 
 COMMON=(MASTER_ADDR=127.0.0.1 "MASTER_PORT=${MASTER_PORT:-29513}" WORLD_SIZE=2 LOCAL_RANK=0 GLOO_SOCKET_IFNAME=lo
-        PYTHONUNBUFFERED=1 "HF_HOME=$MODELS" "XCCL_TRANSPORT=${XCCL_TRANSPORT:-auto}"
+        PYTHONUNBUFFERED=1 "HF_HOME=$MODELS" "XCCL_TRANSPORT=${XCCL_TRANSPORT:-auto}" ${XCCL_TIMEOUT:+XCCL_TIMEOUT=$XCCL_TIMEOUT}
         VLLM_ENABLE_V1_MULTIPROCESSING=0 VLLM_RPC_BASE_PATH=/tmp/vllm-ipc
         VLLM_PP_TRANSPORT=nccl    # the stages' hand-over through NCCL on both sides (vLLM picks per vendor otherwise)
         VLLM_ROCM_ALL_GATHER_PYNCCL=1  # a ROCm vLLM build gathers through vLLM's NCCL wrapper like the CUDA side

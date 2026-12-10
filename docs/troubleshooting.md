@@ -661,9 +661,16 @@ reads and writes the NVIDIA card's memory. A reboot brings NVIDIA's own module b
 In llama.cpp's tensor parallel with VRAMShare the same shows as `radv/amdgpu: Not enough memory for command
 submission.` and `device lost on Vulkan0` (the AMD card) at the first token.
 
+**With VRAMShare's `nvidia-drm` loaded, one case still does it:** `llama-perplexity` with `GGML_VK_ALLREDUCE_P2P=1` at
+its default 2,048-token batches, on an RTX 3080 + Radeon RX 6800 XT. The kernel log then also shows `[nvidia-drm] ...
+Failed to map NvKmsKapiMemory` many times. The cause is not found yet. Run it with `-b 512`: it then finishes, with the
+same perplexity as llama.cpp's own path. `llama-server`, `llama-bench` and `llama-batched-bench` did not hit it.
+
 **How it was found:** a Radeon RX 470 importing an RTX 3080's memory on NVIDIA's closed driver 580, 2026-12-07
 ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)); in llama.cpp the same day, after a reboot that brought
-NVIDIA's module back ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
+NVIDIA's module back ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)). The
+`llama-perplexity` case: an RTX 3080 + Radeon RX 6800 XT, Qwen3.8-27B, 2026-12-10, on both the current patch and the
+older llama.cpp copy.
 
 ## Reading an AMD card behind the chipset: about 0.5 GB/s
 
@@ -713,14 +720,16 @@ adds the cards' sums in a buffer in system RAM that grows to the largest exchang
 the kernel driver re-checks every page of that buffer each time llama.cpp sends the card work, a few hundred times per
 generated token.
 
-**What to do:** build llama.cpp with the patch `vulkan-allreduce-host-shrink` of
-[Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp/patches/vulkan-allreduce-host-shrink),
-which shrinks the buffer back after the prompt. Or split by layer (llama.cpp's default), which does not use the buffer.
-llama.cpp knows the bug ([issue #33332](https://github.com/ggml-org/llama.cpp/issues/33332)); a fix of its own is in
-review ([PR #34027](https://github.com/ggml-org/llama.cpp/pull/34027)).
+**What to do:** update llama.cpp. Its own fix is in since 2026-12-10
+([PR #34027](https://github.com/ggml-org/llama.cpp/pull/34027): with an AMD card among the cards, the sums go through
+memory each card allocates itself instead of system RAM imported into the cards). For a llama.cpp from before that
+date: the patch `vulkan-allreduce-host-shrink` of
+[Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp/patches/vulkan-allreduce-host-shrink)
+shrinks the buffer back after the prompt, or split by layer (llama.cpp's default), which does not use the buffer. The
+bug was [issue #33332](https://github.com/ggml-org/llama.cpp/issues/33332).
 
 **How it was found:** an RTX 3080 and a Radeon RX 6800 XT, Yi-1.5-6B f16, 2026-12-10: after a 3,000-token prompt in
-`llama-server`, 16 tokens per second without the patch, 47 with it; `bpftrace` showed the driver's page checks taking
+`llama-server`, 16 tokens per second without the patch, 47 with it, 47-48 with llama.cpp's fix; `bpftrace` showed the driver's page checks taking
 over half of each second ([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 Earlier comparisons with the Radeon RX 470 measured stock tensor parallel with this bug.
 
@@ -861,8 +870,9 @@ bridge ([the steps](amd.md#pytorch-and-vllm-across-both-cards)):
   kernel found no room for its work space. Pass `--max-batched 1024 --blocks 128` to `vllm_pair.py`; in your own
   program, `max_num_batched_tokens=1024` and `num_gpu_blocks_override=128`.
 - **`a transfer timed out waiting for the peer (XCCL_TIMEOUT)`.** One side waited 300 seconds for the other. Look at
-  the other side's output first: on a Radeon RX 400/500 the first start compiles its kernels for minutes.
-  `XCCL_TIMEOUT=0` waits for ever.
+  the other side's output first: on a Radeon RX 400/500 the first start compiles its kernels for minutes, and on an
+  RX 6000 the first vLLM run of a big model with `AMD_TUNABLEOP=1` tunes without a message (Qwen3-32B-AWQ: 12
+  minutes). `XCCL_TIMEOUT=0` waits for ever; `examples/run-pair.sh` and `run-group.sh` pass it to both sides.
 - **vLLM with tensor parallel: the NVIDIA side says `a transfer timed out waiting for the peer`, and ten minutes later
   the AMD side says `retrieving ncclUniqueId from [0] via c10d key-value store ... wait timeout`.** vLLM built for ROCm
   gathers results (first at the first logits) through PyTorch's own process group, which starts a second communicator;

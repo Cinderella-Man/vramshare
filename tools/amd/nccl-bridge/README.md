@@ -71,7 +71,8 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
   side gathers through a second communicator the NVIDIA side never joins, and both wait at the first logits. That
   repository's `tools/vllm-rocm-build` builds such a vLLM image for an RX 6000;
 - on an RX 6000, PyTorch's TunableOp on the AMD side (`AMD_TUNABLEOP=1` in `run-pair.sh` / `run-group.sh`): without
-  it vLLM generates at about a third of the speed.
+  it vLLM generates at about a third of the speed. The first run with a new model tunes for minutes without a message
+  (Qwen3-32B-AWQ: 12): run it with `XCCL_TIMEOUT=0`, or the other side gives up after 300 seconds.
 
 ## Examples
 
@@ -181,7 +182,7 @@ from which calls go this way, `XCCL_MULTI_CHUNK_KB` (4096) the chunk; rank 0's v
 | `XCCL_CHANNELS` | from the cards | parallel channels (one GPU block each); default: the smaller card's compute units / 4 (4-32): RX 470 8, RTX 3090 20 |
 | `XCCL_SLOT_KB` | 1024 | slot size per channel (two slots a channel) |
 | `XCCL_MIN_CHUNK_KB` | 64 / 4 | a call goes over as many channels as give each at least this much (64 above 8 channels, else 4) |
-| `XCCL_TIMEOUT` | 300 | seconds a transfer waits for the other card's process before it fails (a process that exits is noticed at once); 0: no limit |
+| `XCCL_TIMEOUT` | 300 | seconds a transfer waits for the other card's process before it fails (a process that exits is noticed at once); 0: no limit. `run-pair.sh` and `run-group.sh` pass it to every rank |
 | `XCCL_INIT_TIMEOUT` | 1800 | seconds the start waits for the other side to connect (PyTorch creates its groups lazily, so one side can be minutes later); 0: no limit |
 | `XCCL_SPLIT` | 1 | 1: from `XCCL_SPLIT_MIN_KB` up, separate GPU blocks send and receive, so both directions of the link run at once (a call whose result overwrites its input, as PyTorch's all-reduce: from two chunks per channel, 16 MiB on the test machine); 0: each block alternates |
 | `XCCL_SPLIT_MIN_KB` | 1024 | the call size from which the split is used (below it the alternating schedule was faster) |
