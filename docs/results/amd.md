@@ -787,6 +787,26 @@ VRAMShare's memory sharing made tensor parallel's prompts about 20 % faster and 
 the stock split by layer, tensor parallel generated about 11 % faster and read prompts about 35 % slower: for a long
 prompt with a short answer, the split by layer finished first.
 
+**On llama.cpp's current code (2026-12-10, master `64aa64d1d`, with llama.cpp's own fix for AMD cards).** The same
+two cards, the same tensor parallel, one session; stock against the patch `vulkan-allreduce-shared-vram` of
+[Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp/patches/vulkan-allreduce-shared-vram)
+(card to card through VRAMShare), tokens per second:
+
+| Yi-1.5-6B f16, `-ts 1,1` | `llama-bench` prompt (512) / generating | `llama-server`, 3,013-token prompt: reading / generating |
+|---|---|---|
+| Stock tensor parallel (through system RAM) | 1,402 / 49.0 | 1,361 / 47.5 |
+| The patch, switch off | 1,386 / 48.9 | |
+| **The patch, card to card (`GGML_VK_ALLREDUCE_P2P=1`)** | **1,701 / 50.1** (+21 % / +2 %) | **1,606-1,639 / 48.0-49.0** |
+
+| Qwen3.8-27B UD-IQ4_XS, `-ts 3,4`, 32K context | Reading / generating after 4,096 tokens | after 16,384 | after 32,512 |
+|---|---|---|---|
+| Stock tensor parallel | 492 / 30.2 | 454 / 29.6 | 364 / 28.4 |
+| **Card to card** | **577 / 31.8** | **524 / 31.0** | **463 / 29.6** |
+
+So VRAMShare's part is faster prompt reading in tensor parallel (+15-27 %) with a little faster generation (2-5 %).
+The rest is llama.cpp's own: tensor parallel itself, and the stock split by layer still reads prompts fastest.
+`llama-server` gave the same answers either way; perplexity was identical (5.7450 both, 4 x 512 tokens at `-b 512`).
+
 **vLLM 0.35 (2026-12-10).** AMD's PyTorch image has no vLLM, and AMD's vLLM image is built for other AMD chips: its
 own kernels skip `gfx1030`. On this card: vLLM 0.35.0 built for `gfx1030` on that image, with AMD's three `gfx1030`
 PyTorch packages added ([how](../amd/rx-6000.md#what-you-need-for-pytorch-and-vllm)). The RTX 3080 ran vLLM 0.35.0 (CUDA).
