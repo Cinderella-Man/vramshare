@@ -222,11 +222,14 @@ def split_by_memory():
 
 
 is_first, is_last = rank == 0, rank == world - 1
-if a.compute == "auto":
-    try:
-        bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
-    except TypeError:
-        bf16 = torch.cuda.is_bf16_supported()
+if a.compute == "auto":  # bf16 where the chip computes it natively; elsewhere fp32 (emulated bf16 was slower than fp32
+    # on an RX 6800 XT, RDNA 2; V100 and the GTX 16xx / RTX 20xx Turing cards have no bf16)
+    props = torch.cuda.get_device_properties(0)
+    if torch.version.hip:
+        arch = getattr(props, "gcnArchName", "")
+        bf16 = arch.startswith(("gfx90a", "gfx94", "gfx95", "gfx11", "gfx12"))
+    else:
+        bf16 = props.major >= 8
 else:
     bf16 = a.compute == "bf16"
 adt = torch.bfloat16 if bf16 else None
