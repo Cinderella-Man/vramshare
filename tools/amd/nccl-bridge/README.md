@@ -69,7 +69,9 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
 - tensor parallel with a ROCm vLLM for another chip (an RX 6000): `VLLM_ROCM_ALL_GATHER_PYNCCL=1` on both sides and
   the patch `vllm-project/vllm/next/other-chips/0001-...` of the same repository on the AMD side. Otherwise the AMD
   side gathers through a second communicator the NVIDIA side never joins, and both wait at the first logits. That
-  repository's `tools/vllm-rocm-build` builds such a vLLM image for an RX 6000.
+  repository's `tools/vllm-rocm-build` builds such a vLLM image for an RX 6000;
+- on an RX 6000, PyTorch's TunableOp on the AMD side (`AMD_TUNABLEOP=1` in `run-pair.sh` / `run-group.sh`): without
+  it vLLM generates at about a third of the speed.
 
 ## Examples
 

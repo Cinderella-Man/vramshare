@@ -30,6 +30,8 @@
 #   MEM_CAP          a cap on each rank's system memory instead, e.g. 2500M: NVIDIA ranks in a systemd scope each, AMD
 #                    containers with --memory
 #   GFX8             1: the three settings an RX 400/500 card needs, for every AMD card; 0: for none  default: for each card whose image is a gfx803 image
+#   AMD_TUNABLEOP    1: PyTorch's TunableOp on the AMD cards (the fastest matrix-multiply kernel per shape; the first
+#                    run with a new model tunes, the results stay in the cache folder; run-pair.sh)
 #   MASTER_PORT      default: 29513
 #   FAIL_GRACE       seconds the other ranks get to stop by themselves after one failed, then they are stopped   default: 30
 #   TORCH_DIST_USE_NCCL2  PyTorch 2.15+: 0 (default here) keeps the classic process group, so 2.15 and 2.14 can meet
@@ -128,6 +130,10 @@ for c in $CARDS; do
     AE=("${COMMON[@]}" "${G8[@]}" RANK=$r HIP_VISIBLE_DEVICES=$i ${AMD_GROUP_LIB:+XCCL_GROUP_LIB=$AMD_GROUP_LIB}
         "LD_PRELOAD=$HERE/build-hip/librccl.so.1" "VLLM_NCCL_SO_PATH=$HERE/build-hip/librccl.so.1"
         "TRITON_CACHE_DIR=$CACHE/amd$i/triton" "VLLM_CACHE_ROOT=$CACHE/amd$i/vllm")
+    if [ "${AMD_TUNABLEOP:-0}" = 1 ]; then
+      mkdir -p "$CACHE/amd$i/tunableop"
+      AE+=(PYTORCH_TUNABLEOP_ENABLED=1 PYTORCH_TUNABLEOP_TUNING=1 "PYTORCH_TUNABLEOP_FILENAME=$CACHE/amd$i/tunableop/tunableop.csv")
+    fi
     if [ -n "$AMD_PY" ]; then
       ( env "${AE[@]}" "${CAP[@]}" "$AMD_PY" -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$x" ) | sed -u "s/^/$tag/" &
     else

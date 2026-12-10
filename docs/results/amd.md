@@ -687,7 +687,10 @@ Long chats (`llama-batched-bench`, a 32,768-token context allocated, UD-IQ4_XS; 
 
 After 32,500 tokens VRAMShare's tensor parallel generates 21 % faster than the stock split and four times as fast as
 stock tensor parallel; it reads prompts about 30 % more slowly than the stock split. With the RX 470 the same mode gave
-22.4 after 32,500 tokens against 7.3 for stock tensor parallel.
+22.4 after 32,500 tokens against 7.3 for stock tensor parallel. **Correction (2026-12-10):** stock tensor parallel's 7.3
+was a llama.cpp bug ([troubleshooting](../troubleshooting.md#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt)); with the fix, stock tensor parallel generated as fast as
+VRAMShare's on Yi-1.5-6B (below). This 27B model was not measured again, so the 21 % is most likely tensor parallel's
+own gain over the split by layer.
 
 **Training a model too big for the RTX 3080 with layers on the RX 6800 XT** (`train_big.py --mode pair --amd-layers K`,
 Qwen3-0.6B with its own output layer, 0.75 B parameters, 12 GB of AdamW state; random token ids, 16,384 tokens a step,
@@ -794,10 +797,16 @@ PyTorch packages added ([how](../amd/rx-6000.md#what-you-need-for-pytorch-and-vl
 | Pipeline parallel across both (12 layers on the RTX 3080, 20 on the RX 6800 XT), VRAMShare's memory sharing | 16.1 | 2,018 |
 | Tensor parallel across both, through system RAM | 28.9 | 1,052 |
 | Tensor parallel across both, VRAMShare's memory sharing | 28.9 | 1,113 |
+| RX 6800 XT alone, with TunableOp on the AMD side | **30.4** | 1,853 |
+| Pipeline parallel across both, VRAMShare's memory sharing, with TunableOp | **39.6** | 2,396 |
+| Tensor parallel across both, VRAMShare's memory sharing, with TunableOp | **49.0** | 2,203 |
 
-vLLM works across the two vendors here, but it is slow on this card: Yi-1.5-6B generated 11 tokens per second on the
-RX 6800 XT alone, where llama.cpp's Vulkan backend gives 35, and 29 across both cards, where llama.cpp's stock split
-gives 46. A model this small gains nothing from two cards. VRAMShare's memory sharing changed prompt reading by up to
+vLLM works across the two vendors here. Without help it is slow on this card: Yi-1.5-6B generated 11 tokens per
+second on the RX 6800 XT alone, where llama.cpp's Vulkan backend gives 35. A profile put 95 % of a generation step in
+matrix multiplies, run with rocBLAS kernels made for big matrices (about 120 GB/s for one token's weights). PyTorch's
+TunableOp, which times the kernels per shape and keeps the fastest, made it 30 alone and 49 across both
+([troubleshooting](../troubleshooting.md#vllm-on-a-radeon-rx-6000-generates-at-a-third-of-llamacpps-speed)); llama.cpp gives 46-50 across both. The run that tunes is slow (its 768-token
+prompt took 32-62 s); later runs read the saved choices. The rows without TunableOp are the first runs above. A model this small gains nothing from two cards. VRAMShare's memory sharing changed prompt reading by up to
 10 % and generation by up to 2 %. Two runs of the RTX 3080 alone differed in one of the four prompts' tokens, so fp16
 greedy output is not stable from run to run even on one card.
 

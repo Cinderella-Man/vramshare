@@ -29,6 +29,7 @@
 | An NVIDIA card reads an AMD card's memory at about 0.5 GB/s, whatever the size | [Reading an AMD card behind the chipset](#reading-an-amd-card-behind-the-chipset-about-05-gbs) |
 | llama.cpp across an NVIDIA and an AMD card generates at a few tokens per second; the AMD card's `mem_info_gtt_used` grew | [llama.cpp with an AMD card: generation crawls](#llamacpp-with-an-amd-card-generation-crawls-at-about-5-tokens-a-second) |
 | llama.cpp `-sm tensor` with an AMD card generates at a third of its speed after a long prompt, and stays there | [llama.cpp tensor parallel with an AMD card: generation falls](#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt) |
+| vLLM on a Radeon RX 6000 generates at about a third of llama.cpp's speed | [vLLM on a Radeon RX 6000 generates slowly](#vllm-on-a-radeon-rx-6000-generates-at-a-third-of-llamacpps-speed) |
 | The machine slows down and stops answering while a model sits idle on an AMD card; the kernel log says `Out of memory: Killed process`; the AMD card's `mem_info_gtt_used` grows as `mem_info_vram_used` falls | [Out of memory with a model idle on an AMD card](#the-machine-runs-out-of-memory-when-a-model-sits-idle-on-an-amd-card) |
 | PyTorch or the NCCL bridge across an NVIDIA card and an RX 6000 (or newer) card: wrong values from about 4 MB up with `XCCL_TRANSPORT=vram` or `vram2`, right through system RAM | [Wrong results card to card with an RX 6000](#wrong-results-card-to-card-with-an-rx-6000-or-newer) |
 | PyTorch 2.15 on the AMD card and an older PyTorch on the NVIDIA card: both wait at the start, then `bootstrap socket ... Connection timed out` or `Failed to recv, got 0 bytes` from `ProcessGroupNCCL2` | [PyTorch 2.15 beside an older PyTorch](#pytorch-215-beside-an-older-pytorch-both-sides-wait-at-the-start) |
@@ -720,6 +721,25 @@ which shrinks the buffer back after the prompt. Or split by layer (llama.cpp's d
 `llama-server`, 16 tokens per second without the patch, 47 with it; `bpftrace` showed the driver's page checks taking
 over half of each second ([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 Earlier comparisons with the Radeon RX 470 measured stock tensor parallel with this bug.
+
+## vLLM on a Radeon RX 6000 generates at a third of llama.cpp's speed
+
+**You see:** vLLM runs on a Radeon RX 6800, 6800 XT or 6900 XT (our build for `gfx1030`), the answers are right, but
+it generates far slower than llama.cpp on the same card (Yi-1.5-6B f16: 11 tokens per second against 35).
+
+**What it means:** almost all of each step goes to matrix multiplies, and the kernels rocBLAS picks for this chip are
+made for big matrices, not for the single row of a generated token: about 120 GB/s of the card's 512.
+
+**What to do:** turn on PyTorch's TunableOp, which times the available kernels for each matrix shape once and keeps
+the fastest. With `run-pair.sh` or `run-group.sh`: `AMD_TUNABLEOP=1`. Elsewhere, in the AMD side's environment:
+`PYTORCH_TUNABLEOP_ENABLED=1 PYTORCH_TUNABLEOP_TUNING=1 PYTORCH_TUNABLEOP_FILENAME=<a folder you keep>/tunableop.csv`.
+The first run with a new model tunes (its first prompt took a minute here); later runs read the file. Lines like
+`rocblaslt error: Cannot read ... TensileLibrary_lazy_gfx1030.dat` during tuning are harmless: hipBLASLt has no kernels
+for this chip, and rocBLAS's are used.
+
+**How it was found:** an RX 6800 XT, 2026-12-10: a profile put 95 % of the time in `aten::mm`; with TunableOp,
+Yi-1.5-6B generated 30 tokens per second alone (11 before) and 49 across an RTX 3080 and this card (29 before), with
+the same tokens ([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 
 ## The machine runs out of memory when a model sits idle on an AMD card
 

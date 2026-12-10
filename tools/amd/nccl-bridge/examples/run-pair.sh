@@ -17,6 +17,9 @@
 #   XMEM_NVIDIA, XMEM_AMD   each card's GPU memory share for vllm_pair.py (the cards differ in size)
 #   VLLM_PP_LAYER_PARTITION layers per stage for vLLM's pipeline parallel, NVIDIA card first (e.g. 28,4)
 #   GFX8             1: the three settings an RX 400/500 card needs    default: 1 when AMD_IMAGE is a gfx803 image
+#   AMD_TUNABLEOP    1: PyTorch's TunableOp on the AMD side: it times the matrix-multiply kernels per shape and keeps
+#                    the fastest (vLLM on an RX 6800 XT: 2.7x faster generation). The first run with a new model tunes
+#                    (minutes); the results are kept in PAIR_CACHE/amd/tunableop for later runs.
 #   MASTER_PORT      default: 29513
 #   FAIL_GRACE       seconds the other rank gets to stop by itself after one failed, then it is stopped   default: 30
 #   TORCH_DIST_USE_NCCL2  PyTorch 2.15+: 0 (default here) keeps the classic process group, so a 2.15 side and a 2.14
@@ -83,6 +86,10 @@ P0=$!
 AMD_ENV=("${COMMON[@]}" "${G8[@]}" RUNPAIR_ID=rp$$ RANK=1 ${XMEM_AMD:+XMEM=$XMEM_AMD}
          "LD_PRELOAD=$HERE/build-hip/librccl.so.1" "VLLM_NCCL_SO_PATH=$HERE/build-hip/librccl.so.1"
          "TRITON_CACHE_DIR=$CACHE/amd/triton" "VLLM_CACHE_ROOT=$CACHE/amd/vllm")
+if [ "${AMD_TUNABLEOP:-0}" = 1 ]; then
+  mkdir -p "$CACHE/amd/tunableop"
+  AMD_ENV+=(PYTORCH_TUNABLEOP_ENABLED=1 PYTORCH_TUNABLEOP_TUNING=1 "PYTORCH_TUNABLEOP_FILENAME=$CACHE/amd/tunableop/tunableop.csv")
+fi
 if [ -n "$AMD_PY" ]; then
   ( env "${AMD_ENV[@]}" "$AMD_PY" -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$X1" ) | sed -u 's/^/[amd] /' &
 else

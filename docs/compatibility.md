@@ -262,7 +262,8 @@ card family: [amd/rx-6000.md](amd/rx-6000.md).
   - Limits: keep the card awake with a model on it (an idle card moves its video memory into system RAM; on this 8 GB
     machine that ran it out of memory); a single read of its memory from the RTX 3080 takes 10-18 µs. vLLM 0.35 runs
     across both (tensor and pipeline parallel, the same tokens as the RX 6800 XT alone) only in a build of your own for
-    this chip, and slowly: Yi-1.5-6B at 29 tokens per second against llama.cpp's 46
+    this chip: Yi-1.5-6B at 49 tokens per second across both with PyTorch's TunableOp on (29 without it; llama.cpp:
+    46-50)
     ([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 - **CUDA P2P: not possible.** CUDA does not run on AMD cards.
 
