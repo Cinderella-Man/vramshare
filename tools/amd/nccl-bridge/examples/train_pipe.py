@@ -4,8 +4,8 @@
 #
 # The model: a Qwen3 model folder (config.json, model.safetensors or its shards) read with plain PyTorch, so the same
 # code runs on every card. Stage 0 holds the embedding table, the last stage the final norm and the output layer (a
-# copy of the table, trained apart, when the model ties them); the decoder layers in between are split by each card's
-# free memory (or --layers). Standard recipe: fp32 weights, gradients and AdamW's two moments (16 bytes per parameter),
+# copy of the table, trained apart, when the model ties them); the decoder layers in between are shared out by each
+# card's measured speed within its free memory (--split speed, the default; --split memory; or --layers). Standard recipe: fp32 weights, gradients and AdamW's two moments (16 bytes per parameter),
 # autocast to bf16 on cards that have it (fp32 on the others: V100 and older), gradient checkpointing per layer,
 # cross-entropy in chunks. The pipeline: GPipe (every micro-batch forward, then every one backward), activations and
 # their gradients handed on with send / receive in fp32.
@@ -25,7 +25,11 @@ from torch.utils.checkpoint import checkpoint
 
 p = argparse.ArgumentParser()
 p.add_argument("--model", required=True, help="a Qwen3 model folder (config.json, model.safetensors or shards)")
-p.add_argument("--layers", default="", help="decoder layers per stage, comma-separated (default: by free memory)")
+p.add_argument("--layers", default="", help="decoder layers per stage, comma-separated (default: --split)")
+p.add_argument("--split", default="speed", choices=["speed", "memory"],
+               help="without --layers: speed = each card times one layer (and the last card the output layer), the "
+                    "layers go so that the slowest stage is as fast as it can be, within each card's memory; memory = "
+                    "in proportion to free memory")
 p.add_argument("--text", help="a text file to train on (default: random token ids)")
 p.add_argument("--seq", type=int, default=1024)
 p.add_argument("--accum", type=int, default=8, help="micro-batches per optimizer step (the pipeline's depth)")
@@ -130,6 +134,45 @@ per_table = V * H
 
 
 # ---- the split: which layers each stage holds
+def measure():  # this card's time for one decoder layer (and, on the last card, the output layer), forward + backward
+    l = Layer().to(dev)
+    x = torch.randn(1, a.seq, H, device=dev, requires_grad=True)
+    cos, sin = rope(a.seq, dev)
+
+    def layer():
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=adt is not None):
+            y = checkpoint(l, x, cos, sin, use_reentrant=False)
+        y.float().sum().backward()
+
+    def timed(f, n=3):
+        f()
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        for _ in range(n):
+            f()
+        torch.cuda.synchronize()
+        return (time.perf_counter() - t0) / n
+    tl, th = timed(layer), 0.0
+    del l
+    if is_last:
+        norm, head = RMSNorm(H).to(dev), nn.Linear(H, V, bias=False).to(dev)
+        y = torch.randint(0, V, (1, a.seq), device=dev)
+
+        def out():
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=adt is not None):
+                tot = 0
+                for i in range(0, a.seq, a.chunk):
+                    tot = tot + F.cross_entropy(head(norm(x[:, i:i + a.chunk])).float().view(-1, V),
+                                                y[:, i:i + a.chunk].reshape(-1), reduction="sum")
+            tot.backward()
+        th = timed(out)
+        del norm, head
+    x.grad = None
+    del x
+    torch.cuda.empty_cache()
+    return tl, th
+
+
 def split_by_memory():
     free = torch.cuda.mem_get_info()[0] / 2**30 - a.reserve
     t = torch.tensor([free], dtype=torch.float64, device=dev)
@@ -145,12 +188,55 @@ def split_by_memory():
     if sum(room) < L * lay:
         sys.exit(f"the model needs about {L * lay + sum(fixed):.1f} GiB across the cards; they have {sum(free):.1f} GiB "
                  f"free (each keeps {a.reserve} GiB): use more cards, a smaller --seq or --accum, or a smaller model")
+    cap = [int(r // lay) for r in room]
+    if a.split == "speed":
+        tl, th = measure()
+        t = torch.tensor([tl, th], dtype=torch.float64, device=dev)
+        allt = [torch.zeros_like(t) for _ in range(world)]
+        dist.all_gather(allt, t)
+        tls, thead = [x[0].item() for x in allt], allt[-1][1].item()
+        fixed_t = [0.0] * world
+        fixed_t[-1] = thead
+
+        def fits(T):  # layers each stage can take within time T and its memory
+            return [max(0, min(c, int((T - f) / tl))) for c, f, tl in zip(cap, fixed_t, tls)]
+        lo, hi = 0.0, max(fixed_t) + L * max(tls)
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            lo, hi = (lo, mid) if sum(fits(mid)) >= L else (mid, hi)
+        n = fits(hi)
+        while sum(n) > L:  # the extra layers off the stages that take longest
+            i = max((j for j in range(world) if n[j] > 0), key=lambda j: n[j] * tls[j] + fixed_t[j])
+            n[i] -= 1
+        if rank == 0:
+            log("one layer forward + backward, ms per card: " + ", ".join(f"{x * 1e3:.1f}" for x in tls) +
+                f"; the output layer on the last card {thead * 1e3:.1f} ms; stage times "
+                + ", ".join(f"{(k * x + f) * 1e3:.0f}" for k, x, f in zip(n, tls, fixed_t)) + " ms")
+        return n, free
     want = [L * r / sum(room) for r in room]
-    n = [min(int(w), int(r // lay)) for w, r in zip(want, room)]
+    n = [min(int(w), c) for w, c in zip(want, cap)]
     while sum(n) < L:  # the rest to the cards with the most room left
         i = max(range(world), key=lambda j: room[j] - n[j] * lay)
         n[i] += 1
     return n, free
+
+
+is_first, is_last = rank == 0, rank == world - 1
+if a.compute == "auto":
+    try:
+        bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
+    except TypeError:
+        bf16 = torch.cuda.is_bf16_supported()
+else:
+    bf16 = a.compute == "bf16"
+adt = torch.bfloat16 if bf16 else None
+
+
+def rope(t, device):
+    inv = 1.0 / (THETA ** (torch.arange(0, HD, 2, device=device, dtype=torch.float32) / HD))
+    fr = torch.arange(t, device=device, dtype=torch.float32)[:, None] * inv[None]
+    emb = torch.cat((fr, fr), -1)
+    return emb.cos()[None, None], emb.sin()[None, None]
 
 
 if world > 1:
@@ -166,15 +252,6 @@ else:
     counts, frees = [L], None
 first = sum(counts[:rank])
 mine = range(first, first + counts[rank])
-is_first, is_last = rank == 0, rank == world - 1
-if a.compute == "auto":
-    try:
-        bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
-    except TypeError:
-        bf16 = torch.cuda.is_bf16_supported()
-else:
-    bf16 = a.compute == "bf16"
-adt = torch.bfloat16 if bf16 else None
 if rank == 0:
     log(f"model {os.path.basename(a.model.rstrip('/'))}: {L} layers, hidden {H}, vocab {V}; layers per stage {counts}"
         + (f" (free GiB per card {[round(f + a.reserve, 1) for f in frees]})" if frees else ""))
@@ -228,11 +305,6 @@ class Stage(nn.Module):
             return tot
 
 
-def rope(t, device):
-    inv = 1.0 / (THETA ** (torch.arange(0, HD, 2, device=device, dtype=torch.float32) / HD))
-    fr = torch.arange(t, device=device, dtype=torch.float32)[:, None] * inv[None]
-    emb = torch.cat((fr, fr), -1)
-    return emb.cos()[None, None], emb.sin()[None, None]
 
 
 model = Stage()

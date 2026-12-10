@@ -431,7 +431,8 @@ measured). All numbers, and what was not measured: [RX 400/500: training](amd/rx
 card ([how](../tools/amd/nccl-bridge/README.md#more-than-two-cards)). `examples/run-group.sh` starts a script on every
 card (NVIDIA cards first, then AMD cards, or the order in `CARDS`), and
 [`examples/train_pipe.py`](../tools/amd/nccl-bridge/examples/train_pipe.py) trains a model too big for any one of them
-as a pipeline across all of them, each card holding as many layers as its free memory allows:
+as a pipeline across all of them. Each card times one layer first, and the layers are shared so the slowest card
+holds the others up as little as possible, each within its free memory:
 
 ```bash
 CUDA_PY=~/venv-cuda/bin/python examples/run-group.sh examples/torch_check.py

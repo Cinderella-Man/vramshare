@@ -15,7 +15,7 @@
 - Large calls across vendors in slices, overlapped: with several cards of one vendor and one of the other, an
   all-reduce of 64 MiB 22.4 ms instead of 27.8 on three cards, DDP steps 15 % shorter, FSDP2 steps 30 % shorter.
 - `examples/train_pipe.py`: full fine-tuning of a model too big for any one card, as a pipeline across all of them
-  (stages split by each card's free memory).
+  (the layers shared by each card's measured speed, within its free memory).
 - `examples/train_check.py`: any number of ranks, `--rows` (each card its own share of the batch, the training still
   the same as one card's), `--compress bf16`, `--accum`. `examples/torch_check.py`: any number of ranks.
 - `build.sh` builds for several card generations at once (`cuda sm_50,sm_61,sm_70,sm_75,sm_86`, `hip gfx803,gfx1030`);
