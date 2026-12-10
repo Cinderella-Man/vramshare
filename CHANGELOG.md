@@ -35,6 +35,10 @@
   job's out-of-memory kills are printed beside its memory peak.
 - `examples/run-pair.sh` and `run-group.sh` pick the AMD side's image by the card's chip when `AMD_IMAGE` isn't set: an
   RX 400/500 this project's gfx803 image, a newer card AMD's own PyTorch image.
+- `examples/train_pipe.py` starts its communicator at once (`device_id`), so the stages' sends go over it instead of a
+  new two-rank communicator for every pair (PyTorch's lazy default): 5 communicators instead of 8 on three cards, 9
+  instead of 14 on five ranks, a little less memory, the same losses (within their run-to-run variation). `--lazy` for
+  the old way.
 
 ## 2026-12-09
 

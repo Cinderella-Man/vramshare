@@ -46,6 +46,8 @@ p.add_argument("--backend", default="nccl", choices=["nccl", "gloo"],
                help="nccl = this repository's library (card to card, or through system RAM when the slots need it); "
                     "gloo = PyTorch's own CPU backend: every hand-over copied through system RAM, slower, and works "
                     "for any mix of cards without the library")
+p.add_argument("--lazy", action="store_true",
+               help="nccl: PyTorch's lazy start (a new two-rank communicator for each pair that sends) instead of device_id")
 p.add_argument("--compute", default="auto", choices=["auto", "bf16", "fp32"],
                help="each card's compute: auto = bf16 autocast where the card has bf16, fp32 elsewhere")
 a = p.parse_args()
@@ -57,7 +59,11 @@ dev = torch.device("cuda", 0)
 torch.cuda.set_device(dev)
 name = torch.cuda.get_device_name(0)
 if world > 1:
-    dist.init_process_group(a.backend, rank=rank, world_size=world)
+    # device_id: the communicator starts at once and the stages' sends and receives go over it. Without it (lazy, as
+    # PyTorch defaults) PyTorch makes a new two-rank communicator for every pair that sends: through the library each
+    # is its own start-up and, between an NVIDIA and an AMD card, its own memory-sharing lanes (VRAM and system RAM).
+    kw = {"device_id": dev} if a.backend == "nccl" and not a.lazy else {}
+    dist.init_process_group(a.backend, rank=rank, world_size=world, **kw)
 cdev = dev if a.backend == "nccl" else torch.device("cpu")  # where the tensors of collective calls live
 
 
