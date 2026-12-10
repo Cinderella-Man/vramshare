@@ -464,6 +464,9 @@ output layer, about 32 GB of training state) trained across the three at 4,960 t
 on one alone. With a real AMD card: an RTX 2060, a Tesla V100, an RTX 3080 and a Radeon RX 6800 XT trained one job with
 identical weights on all four, and the same Qwen3-1.7B fine-tune ran as a pipeline across them at 1,843 tokens per
 second where the V100 alone ran out of memory ([results](results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
+Every mix of those cards works the same way: the RX 6800 XT with each combination of the three NVIDIA cards (seven
+mixes) passed the same checks, PyTorch training and vLLM across all of a mix's cards
+([every mix](results/amd.md#four-cards-every-mix)).
 
 <a id="pytorch-and-vllm-step-4"></a>
 ### Step 4: one model in vLLM
@@ -588,9 +591,9 @@ each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it
 - **Several AMD cards add room, not speed** for one NVIDIA card: its own slot stays the limit.
 - **NCCL programs: tested with real cards as pairs.** PyTorch and vLLM run across one NVIDIA and one AMD card with the
   library of [PyTorch and vLLM across both cards](#pytorch-and-vllm-across-both-cards). Three or more cards in one job
-  work in the library ([more than two cards](#more-than-two-cards)): tested with three NVIDIA cards and an RX 6800 XT
-  (PyTorch training right; vLLM across all four, the V100 through volta-forever, with swap beside this machine's 8 GB
-  of RAM).
+  work in the library ([more than two cards](#more-than-two-cards)): tested with three NVIDIA cards and an RX 6800 XT,
+  in every mix of them (PyTorch training right; vLLM across all of a mix's cards, the V100 through volta-forever, with
+  swap beside this machine's 8 GB of RAM).
 - **Not needed to run one model across both cards.** Stock llama.cpp already splits a model across an NVIDIA and an
   AMD card. VRAMShare lets llama.cpp's tensor parallel exchange its sums through the cards' memory: on an RX 6800 XT
   pair that read prompts 14-22 % faster and generated 2-4 % faster than stock tensor parallel on llama.cpp's current

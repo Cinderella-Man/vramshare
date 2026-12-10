@@ -27,7 +27,7 @@
 | Radeon RX 470 4 GB | RTX 3080 12 GB | as the second | PyTorch and vLLM across both | 2026-12-09 | works with limits | [fourth](#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards) |
 | Radeon RX 470 4 GB | RTX 3080 12 GB | both on the CPU's lanes through a splitter, PCIe 3.0 x4 each | every route, RAM against VRAMShare; a model and a training job too big for the RTX 3080, every way | 2026-12-09 | works | [fifth](#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes) |
 | Radeon RX 6800 XT 16 GB ([RX 6000](../amd/rx-6000.md)) | RTX 3080 12 GB | as the fifth | storage, copies, the NCCL bridge, PyTorch (DDP 20 % faster with VRAMShare), llama.cpp every way; vLLM across both, llama.cpp tensor parallel against its fixed stock | 2026-12-09 and 10 | works | [sixth](#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes) |
-| Radeon RX 6800 XT 16 GB | RTX 3080 12 GB, Tesla V100 32 GB, RTX 2060 6 GB | all four on the splitter, PCIe 3.0 x4 each | one PyTorch job across four cards; a pipeline too big for the V100 alone; a 42 GB model in llama.cpp | 2026-12-10 | works with limits | [seventh](#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060) |
+| Radeon RX 6800 XT 16 GB | RTX 3080 12 GB, Tesla V100 32 GB, RTX 2060 6 GB | all four on the splitter, PCIe 3.0 x4 each | one PyTorch job across four cards; a pipeline too big for the V100 alone; a 42 GB model in llama.cpp; every mix of the four (seven), the same checks | 2026-12-10 | works with limits | [seventh](#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060) |
 
 <a id="radeon-rx-470--rtx-3080-12-gb"></a>
 ## Radeon RX 470 + RTX 3080 12 GB, AMD B550 board (works with limits)
@@ -897,7 +897,9 @@ XT ran out of its memory, since the output layer alone is 1.6 GB; a split with f
 **In short:** three NVIDIA cards of three generations and an AMD card trained together in one PyTorch job through
 VRAMShare's NCCL bridge, with identical weights on all four. A full fine-tune of Qwen3-1.7B ran as a pipeline across
 them, where the V100 alone (32 GB) ran out of memory. Stock llama.cpp ran a 42 GB model that no card or pair here
-holds. The limits: on this small test model four cards trained slower than one card alone, PyTorch's own pipelining
+holds. Every mix of the RX 6800 XT with one, two or all three NVIDIA cards (seven in all) passed the same checks, the
+AMD card writing straight into the NVIDIA cards' video memory in each ([every mix](#four-cards-every-mix)). The
+limits: on this small test model four cards trained slower than one card alone, PyTorch's own pipelining
 needs the same PyTorch version on every card, and vLLM across all four (the V100 through volta-forever) needs swap
 beside this machine's 8 GB of RAM.
 
@@ -924,6 +926,31 @@ beside this machine's 8 GB of RAM.
   correctly at 11-14. A model that fits two cards runs slower on four: Qwen3.8-27B UD-IQ4_XS generated at 8 against
   32 on the RTX 3080 + RX 6800 XT alone.
 - No driver error and no GPU fault in any of it.
+
+<a id="four-cards-every-mix"></a>
+**Every mix:** the RX 6800 XT with each combination of the three NVIDIA cards, one job per mix, the same checks in
+each, one run each (2026-12-10, 16:04-16:20): the bridge's test suite (`tests/group_test`), PyTorch's distributed
+operations (`examples/torch_check.py`), DDP and FSDP2 (`examples/train_check.py`, the parameters compared across the
+cards after training), and vLLM pipeline parallel with Qwen3-0.6B (`examples/vllm_pair.py`, four prompts of 128
+tokens, the tokens compared with one card's; the V100 through `examples/vf-rank.sh`). Every mix's log names the route
+`transport vram`: the AMD card writes straight into the NVIDIA cards' video memory; the other way goes through system
+RAM.
+
+| NVIDIA cards beside the RX 6800 XT | Bridge tests | PyTorch operations | DDP | FSDP2 | vLLM pipeline parallel |
+|---|---|---|---|---|---|
+| RTX 2060 | 106 a card, 0 failed | 472 a card, 0 failed | identical, 85 ms a step | identical, 117 ms a step | 46 tokens/s; 3 prompts of 4 as one card's* |
+| Tesla V100 | 106 a card, 0 failed | 472 a card, 0 failed | identical, 86 ms | identical, 120 ms | 46 tokens/s; all 4 as one card's |
+| RTX 3080 | 106 a card, 0 failed | 472 a card, 0 failed | identical, 72 ms | identical, 115 ms | 49 tokens/s; 3 of 4* |
+| RTX 2060 + Tesla V100 | 110 a card, 0 failed | 516-520 a card, 0 failed | identical, 176 ms | identical, 339 ms | 43 tokens/s; all 4 |
+| RTX 2060 + RTX 3080 | 110 a card, 0 failed | 516-520 a card, 0 failed | identical, 177 ms | identical, 335 ms | 45 tokens/s; 3 of 4* |
+| Tesla V100 + RTX 3080 | 110 a card, 0 failed | 516-520 a card, 0 failed | identical, 171 ms | identical, 326 ms | 46 tokens/s; all 4 |
+| RTX 2060 + Tesla V100 + RTX 3080 | 114 a card, 0 failed | 560-567 a card, 0 failed | identical, 191 ms | identical, 277 ms | 41 tokens/s; all 4 |
+
+\* The fourth prompt is not stable on one card: it takes either of two words at one point (fp16; the V100 alone gave
+both in different runs); in these mixes it took the other word than the one-card run did. The step times are of the small
+test model (42 million parameters) across PCIe 3.0 x4 links: they show the runs, not a speed to expect. vLLM ran
+with `MEM_SWAP=3500M` in every mix (this machine has 8 GB of RAM): 0.4-0.9 GB of swap used at the peak with two
+cards, 2.1-2.2 GB with three, 3.3 GB with four. No driver error and no GPU fault in any mix.
 
 **On the way:**
 

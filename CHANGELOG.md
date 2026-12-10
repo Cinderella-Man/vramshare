@@ -7,6 +7,11 @@
 
 ## 2026-12-10
 
+- **Every mix of NVIDIA and AMD cards on one machine**: a Radeon RX 6800 XT with each combination of an RTX 2060, a
+  Tesla V100 and an RTX 3080 (seven mixes, two to four cards), the same checks in each: the bridge's test suite,
+  PyTorch's distributed operations, DDP and FSDP2 with identical weights on every card, vLLM pipeline parallel across
+  all the mix's cards. All seven passed, the AMD card writing straight into the NVIDIA cards' memory in each
+  ([results](docs/results/amd.md#four-cards-every-mix)).
 - **The NCCL bridge takes more than two cards** ([tools/amd/nccl-bridge](tools/amd/nccl-bridge/README.md#more-than-two-cards)):
   any number of NVIDIA and AMD cards in one job, one process per card; the cards of one vendor talk through that
   vendor's own NCCL or RCCL, the two vendors through the bridge. `examples/run-group.sh` starts a script on every card;

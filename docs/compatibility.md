@@ -281,6 +281,10 @@ The RX 6800 XT pair's board and splitter with all four ports used, each card on 
 - **llama.cpp across all four (stock):** a 42 GB model (Flint Preview Q8_0) at 14 tokens per second; for a model that
   fits two cards, two are faster.
 - **vLLM across all four:** pipeline parallel, the same tokens as one card; the V100's process under volta-forever.
+- **Every mix: works.** The RX 6800 XT with each combination of the three NVIDIA cards (seven mixes, two to four
+  cards) passed the same checks: the bridge's test suite, PyTorch's distributed operations, DDP and FSDP2 with
+  identical weights on every card, vLLM pipeline parallel across all the mix's cards; in each the AMD card wrote
+  straight into the NVIDIA cards' memory ([every mix](results/amd.md#four-cards-every-mix)).
 - **Limits:** PyTorch's own pipelining needs one PyTorch version on every card; vLLM across the cards needs swap beside
   the machine's 8 GB of RAM
   ([results](results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
