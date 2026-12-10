@@ -11,7 +11,7 @@
   any number of NVIDIA and AMD cards in one job, one process per card; the cards of one vendor talk through that
   vendor's own NCCL or RCCL, the two vendors through the bridge. `examples/run-group.sh` starts a script on every card;
   `tests/group_test.cpp` checks every collective on any number of ranks. Tested on three RTX 3090s, one playing the AMD
-  card; not yet with a real AMD card among three or more.
+  card (a real AMD card among three or more: see "Four cards, both vendors, one job" below).
 - Large calls across vendors in slices, overlapped: with several cards of one vendor and one of the other, an
   all-reduce of 64 MiB 22.4 ms instead of 27.8 on three cards, DDP steps 15 % shorter, FSDP2 steps 30 % shorter.
 - `examples/train_pipe.py`: full fine-tuning of a model too big for any one card, as a pipeline across all of them
@@ -47,6 +47,11 @@
   with this bug: with the fix, on an RX 6800 XT pair, VRAMShare's gain is prompts (+20 %), generation +2-4 %. The RX 470
   pages now say so beside their numbers. The RX 6800 XT's 27B long chats, measured again with the fix: tensor
   parallel's 21 % over the split by layer is its own; VRAMShare adds 1-3 % to generation, 12-16 % to prompts.
+- **Four cards, both vendors, one job**: an RTX 2060, a Tesla V100, an RTX 3080 and a Radeon RX 6800 XT trained
+  together in PyTorch through the NCCL bridge, identical weights on all four, and fine-tuned Qwen3-1.7B as a pipeline
+  across them, a job the V100 alone ran out of memory for
+  ([results](docs/results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)). The first run with a real AMD
+  card among three or more.
 - llama.cpp on the RTX 3080 + Radeon RX 6800 XT measured again on llama.cpp's current code, which has its own fix
   for AMD cards: VRAMShare's tensor parallel reads prompts 14-22 % faster than stock tensor parallel and generates
   2-4 % faster; the Q8_0 file now fits across both with CUDA + Vulkan

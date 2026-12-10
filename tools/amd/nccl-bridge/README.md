@@ -163,8 +163,10 @@ orders: every check of `group_test` and `torch_check.py` right on every rank (on
 premul factor wrongly, and stock NCCL gives the same wrong result), DDP and FSDP2 losses the same as one card's at
 every printed digit, with even and uneven batches. Also with five and six ranks on those three cards (two ranks
 sharing a card, so through system RAM; one, two or three of them playing AMD cards, once as rank 0): every check
-right, DDP parameters equal on every rank, FSDP2's too with five. With a real AMD card among three or more cards:
-not tested yet.
+right, DDP parameters equal on every rank, FSDP2's too with five. With a real AMD card: an RTX 2060, a Tesla V100, an
+RTX 3080 and a Radeon RX 6800 XT (each on PCIe 3.0 x4): every check right on all four, DDP and FSDP2 parameters equal
+on every card, a Qwen3-1.7B fine-tune as a pipeline across them
+([results](../../../docs/results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)); PyTorch's own pipelining hung between PyTorch 2.14 and 2.15.
 Large all-reduces with one card of one vendor and several of the other (the usual mix) go in slices: the group
 reduce-scatters, each of its cards all-reduces its own slice with the single card, the group all-gathers, in chunks
 whose steps overlap. Speed on that machine: an all-reduce of 64 MiB took 22.4 ms across the three (3.0 GB/s; 27.8 ms
@@ -277,8 +279,8 @@ system RAM. Other NVIDIA + AMD training we found also joins separate machines ov
 
 ## Limits
 
-- **One machine.** Two cards, or more ([above](#more-than-two-cards): tested with three NVIDIA cards, one playing the
-  AMD card; not yet with a real AMD card among three or more).
+- **One machine.** Two cards, or more ([above](#more-than-two-cards): tested with three NVIDIA cards and a real AMD
+  card, and with up to six ranks with NVIDIA cards playing AMD ones; never two real AMD cards together).
 - **Two AMD cards tested, each with an RTX 3080:** a Radeon RX 470 (gfx803) and an RX 6800 XT (gfx1030). On an RX 6000
   or newer, `vram` and `vram2` need `amdgpu_nv_peer` built with `pahole` (it maps the NVIDIA card's memory uncached
   there; without it the checks fail from 4 MiB up). With the RX 6800 XT, DDP training ran 20 % faster over `vram` than

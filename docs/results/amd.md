@@ -27,6 +27,7 @@
 | Radeon RX 470 4 GB | RTX 3080 12 GB | as the second | PyTorch and vLLM across both | 2026-12-09 | works with limits | [fourth](#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards) |
 | Radeon RX 470 4 GB | RTX 3080 12 GB | both on the CPU's lanes through a splitter, PCIe 3.0 x4 each | every route, RAM against VRAMShare; a model and a training job too big for the RTX 3080, every way | 2026-12-09 | works | [fifth](#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes) |
 | Radeon RX 6800 XT 16 GB ([RX 6000](../amd/rx-6000.md)) | RTX 3080 12 GB | as the fifth | storage, copies, the NCCL bridge, PyTorch (DDP 20 % faster with VRAMShare), llama.cpp every way; vLLM across both, llama.cpp tensor parallel against its fixed stock | 2026-12-09 and 10 | works | [sixth](#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes) |
+| Radeon RX 6800 XT 16 GB | RTX 3080 12 GB, Tesla V100 32 GB, RTX 2060 6 GB | all four on the splitter, PCIe 3.0 x4 each | one PyTorch job across four cards; a pipeline too big for the V100 alone; a 42 GB model in llama.cpp | 2026-12-10 | works with limits | [seventh](#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060) |
 
 <a id="radeon-rx-470--rtx-3080-12-gb"></a>
 ## Radeon RX 470 + RTX 3080 12 GB, AMD B550 board (works with limits)
@@ -889,3 +890,49 @@ XT ran out of its memory, since the output layer alone is 1.6 GB; a split with f
   `run-pair.sh` sets ([troubleshooting](../troubleshooting.md#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails)).
 
 **Not tested:** the other RX 6000 cards, other boards, vLLM with CUDA and HIP graphs on this card.
+
+<a id="four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060"></a>
+## Radeon RX 6800 XT + RTX 3080 + Tesla V100 + RTX 2060: four cards in one job (works with limits)
+
+**In short:** three NVIDIA cards of three generations and an AMD card trained together in one PyTorch job through
+VRAMShare's NCCL bridge, with identical weights on all four. A full fine-tune of Qwen3-1.7B ran as a pipeline across
+them, where the V100 alone (32 GB) ran out of memory. Stock llama.cpp ran a 42 GB model that no card or pair here
+holds. The limits: on this small test model four cards trained slower than one card alone, PyTorch's own pipelining
+hung between PyTorch 2.14 and 2.15, and vLLM ran out of this machine's 8 GB of RAM.
+
+| | |
+|---|---|
+| Cards | RTX 2060 6 GB, Tesla V100 32 GB, RTX 3080 12 GB, Radeon RX 6800 XT 16 GB: all four in the CPU's x16 slot through an x4x4x4x4 splitter, PCIe 3.0 x4 each |
+| Board | MSI B550 board, Ryzen 9 3900X, 8 GB of RAM, 850 W supply: power caps 125 / 114 / 160 / 239 W (the RX 6800 XT goes no lower than 239 W) |
+| Software | NVIDIA's closed driver 580.178.04 with VRAMShare's `nvidia-drm`; amdgpu; PyTorch 2.14.1 (CUDA) on the NVIDIA cards, AMD's PyTorch 2.15 image on the RX 6800 XT; the NCCL bridge (the NVIDIA cards among themselves through the NCCL fork); llama.cpp `64aa64d1d` (Vulkan) |
+| Who, when | our test machine, 2026-12-10 |
+
+**Result:**
+
+- The bridge's test suite: 114 checks on every card, 0 failed. PyTorch's distributed operations: 560-567 on each card,
+  0 failed.
+- DDP and FSDP2 across all four: the parameters identical on every card after training. DDP took 190 ms a step (104 ms
+  with bf16 gradients), FSDP2 279 ms. The test model is small (42 million parameters), and its gradients cross four
+  PCIe x4 links every step, so four cards here were slower than the V100 alone (18,188 rows a second against 1,346).
+  These runs check that the training is right.
+- A full fine-tune of Qwen3-1.7B as a pipeline (`examples/train_pipe.py`): the layers shared by each card's speed and
+  memory (V100 6, RTX 2060 4, RTX 3080 11, RX 6800 XT 7 and the output layer), 1,843 tokens a second, every card within
+  its memory (the RX 6800 XT at 13.8 of 16 GB). The same run on the V100 alone ran out of memory.
+- llama.cpp (stock, Vulkan on all four, split by layer): Flint Preview Q8_0 (42.3 GB, a mixture-of-experts model) read
+  a 512-token prompt at 811 tokens a second and generated at 14 (`llama-bench`); in `llama-server` it answered
+  correctly at 11-14. A model that fits two cards runs slower on four: Qwen3.8-27B UD-IQ4_XS generated at 8 against
+  32 on the RTX 3080 + RX 6800 XT alone.
+- No driver error and no GPU fault in any of it.
+
+**On the way:**
+
+- PyTorch's own pipelining (`torch.distributed.pipelining`) hung at its start: the AMD side (PyTorch 2.15) waited for
+  a key the PyTorch 2.14 side never wrote. `train_pipe.py`, which starts its communicator up front, ran.
+- vLLM pipeline parallel across the RTX 2060, RTX 3080 and RX 6800 XT ran out of the 4.8 GB of RAM the job could have:
+  the memory cap stopped one process, and the machine was fine. The V100 needs a CUDA 12 build of vLLM.
+- The RX 6800 XT's power cap goes no lower than 239 W, so the NVIDIA cards took lower caps to stay within the 850 W
+  supply.
+
+**Not tested:** two AMD cards together; a card behind the chipset in this set; vLLM across all four (it needs more RAM,
+and a vLLM build for the V100); speed with the cards uncapped.
+

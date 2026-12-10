@@ -31,6 +31,7 @@ already works, so this table lists every pair from this repository and from the 
 | [Three RTX 3090s](#three-rtx-3090s) | Ampere | works | **works** |
 | [Radeon RX 470 + RTX 3080 12 GB](#radeon-rx-470--rtx-3080-12-gb) | AMD Polaris + NVIDIA Ampere | not possible (two vendors) | **works**: each card reads and writes the other's memory; PyTorch and vLLM run across both; the AMD card on CPU lanes, in a slot not split |
 | [Radeon RX 6800 XT + RTX 3080 12 GB](#radeon-rx-6800-xt--rtx-3080-12-gb) | AMD RDNA 2 + NVIDIA Ampere | not possible (two vendors) | **works**: each card reads and writes the other's memory; PyTorch across both, DDP 20 % faster with VRAMShare; the AMD card kept awake with a big model on it |
+| [Radeon RX 6800 XT + RTX 3080 + Tesla V100 + RTX 2060](#radeon-rx-6800-xt--rtx-3080--tesla-v100--rtx-2060) | AMD RDNA 2 + NVIDIA Ampere, Volta, Turing | not possible (two vendors) | **works with limits**: PyTorch training across all four with identical weights; a fine-tune too big for the V100 alone as a pipeline; llama.cpp a 42 GB model; vLLM needs more RAM than 8 GB |
 | [RTX 3080 12 GB + RTX 3080 10 GB](#pairs-vramshare-has-not-run-on) | Ampere | works | not tested |
 | [RTX 2060 + GTX 1650 SUPER](#pairs-vramshare-has-not-run-on) | Turing | works | not tested |
 | [Two P106-090s](#pairs-vramshare-has-not-run-on) | Pascal | works | not tested |
@@ -267,6 +268,20 @@ card family: [amd/rx-6000.md](amd/rx-6000.md).
     46-50)
     ([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 - **CUDA P2P: not possible.** CUDA does not run on AMD cards.
+
+### Radeon RX 6800 XT + RTX 3080 + Tesla V100 + RTX 2060
+
+The RX 6800 XT pair's board and splitter with all four ports used, each card on PCIe 3.0 x4, power-capped for the
+850 W supply (2026-12-10).
+
+- **VRAMShare's NCCL bridge across four cards: works.** One PyTorch job on all four, three NVIDIA generations and the
+  AMD card: every check right, DDP and FSDP2 with identical weights on every card, a full fine-tune of Qwen3-1.7B as a
+  pipeline across all four (the V100 alone ran out of memory). On a small model four cards are slower than one: the
+  gain is room, not speed.
+- **llama.cpp across all four (stock):** a 42 GB model (Flint Preview Q8_0) at 14 tokens per second; for a model that
+  fits two cards, two are faster.
+- **Limits:** PyTorch's own pipelining hung between PyTorch 2.14 and 2.15; vLLM ran out of the machine's 8 GB of RAM
+  ([results](results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
 
 ## Not tested yet
 
