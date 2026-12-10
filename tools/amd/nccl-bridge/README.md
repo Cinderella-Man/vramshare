@@ -168,7 +168,7 @@ way, `XCCL_MULTI_CHUNK_KB` (4096) the chunk; rank 0's values count.
 | `XCCL_GROUP_LIB` | PyTorch's | more than two cards: the vendor's own library for the cards of that vendor (NCCL's `libnccl.so.2`, RCCL's `librccl.so.1`) |
 | `XCCL_CACHE_DIR` | `~/.cache/vramshare` | where the private copy of that library is kept |
 | `XCCL_MULTI_PIPE_KB` | 8192 | more than two cards: all-reduces from this size on go in overlapped chunks (in slices when one vendor has a single card); 0: never |
-| `XCCL_MULTI_CHUNK_KB` | 4096 | the chunk size for those |
+| `XCCL_MULTI_CHUNK_KB` | 4096 | the chunk size for those (in slices: per slice, so each card's pair call moves this much) |
 
 ## What is supported
 

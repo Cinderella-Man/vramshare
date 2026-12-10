@@ -658,7 +658,9 @@ static ncclResult_t m_allreduce_slices(Multi* m, int gc, const void* in, void* o
   const size_t ts = type_size(t), ka = m->mem[gc].size();
   const bool inG = m->myCls == gc;
   const int single = m->mem[1 - gc][0], j = m->grank[m->me];
-  const size_t unit = ka * 256, ce = std::max(unit, m->chunkB / ts / unit * unit);
+  // a chunk of XCCL_MULTI_CHUNK_KB per slice, so each pair call moves that much whatever the group's size (two 3090s
+  // + one: 4 MiB a pair call was best, 64 MiB in 21.4 ms against 22.3 with 2 MiB and 21.6 with 8)
+  const size_t unit = ka * 256, ce = std::max(unit, m->chunkB * ka / ts / unit * unit);
   const size_t mainN = count / ka * ka, tail = count - mainN, K = (mainN + ce - 1) / ce;
   if (!m->sv) {
     GCHECK(GPU(StreamCreateWithFlags)(&m->sv, GPU(StreamNonBlocking)));
