@@ -14,6 +14,8 @@
 #   CUDA_PY          the NVIDIA ranks' python (CUDA PyTorch)                    default: python3
 #   CUDA_PY_<i>      for NVIDIA card i only (an older card may need a PyTorch built for it)
 #   AMD_IMAGE        the AMD ranks' container image                             default: gfx803-next/rocm10.2-ours:latest
+#   AMD_IMAGE_<i>    for AMD card i only (an RX 470 needs the gfx803 image, an RX 6800 XT AMD's own); the RX 400/500
+#                    settings (GFX8) follow each card's image
 #   AMD_PY           instead of a container: the AMD ranks' python on this machine (a ROCm PyTorch)
 #   MODELS           the folder models are read from (Hugging Face cache)       default: ~/.cache/huggingface
 #   XCCL_TRANSPORT   auto: VRAMShare when it is loaded and the slots suit it, else system RAM; vram; host  default: auto
@@ -24,14 +26,14 @@
 #                    machine is stopped instead of freezing it (a machine with little RAM; needs root and systemd)
 #   MEM_CAP          a cap on each rank's system memory instead, e.g. 2500M: NVIDIA ranks in a systemd scope each, AMD
 #                    containers with --memory
-#   GFX8             1: the three settings an RX 400/500 card needs    default: 1 when AMD_IMAGE is a gfx803 image
+#   GFX8             1: the three settings an RX 400/500 card needs, for every AMD card; 0: for none  default: for each card whose image is a gfx803 image
 #   MASTER_PORT      default: 29513
 #   TORCH_DIST_USE_NCCL2  PyTorch 2.15+: 0 (default here) keeps the classic process group, so 2.15 and 2.14 can meet
 #
 # Output: each rank's lines, prefixed [r<rank> nvidia:<i>] / [r<rank> amd:<i>]; the exit code is non-zero when any
 # rank failed.
 set -u
-[ $# -ge 1 ] || { sed -n 2,36p "$0"; exit 1; }
+[ $# -ge 1 ] || { sed -n 2,38p "$0"; exit 1; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)                 # tools/amd/nccl-bridge
 SCRIPT=$(realpath "$1"); shift
 SDIR=$(dirname "$SCRIPT")
@@ -41,7 +43,7 @@ AMD_PY=${AMD_PY:-}
 MODELS=${MODELS:-$HOME/.cache/huggingface}
 CACHE=${PAIR_CACHE:-$HOME/.cache/vramshare-pair}
 VCACHE=${XCCL_CACHE_DIR:-$HOME/.cache/vramshare}  # private copies of a vendor's library (the bridge makes them)
-if [ -z "${GFX8:-}" ]; then GFX8=0; [ -z "$AMD_PY" ] && [[ $AMD_IMAGE == *gfx803* ]] && GFX8=1; fi
+GFX8_SET_BY_USER=0; [ -n "${GFX8:-}" ] && GFX8_SET_BY_USER=1  # set: for every AMD card; unset: by each card's image
 
 if [ -z "${CARDS:-}" ]; then
   CARDS=""
@@ -70,7 +72,7 @@ COMMON=(MASTER_ADDR=127.0.0.1 "MASTER_PORT=${MASTER_PORT:-29513}" "WORLD_SIZE=$N
         "TORCH_DIST_USE_NCCL2=${TORCH_DIST_USE_NCCL2:-0}")
 [ -n "${VLLM_PP_LAYER_PARTITION:-}" ] && COMMON+=("VLLM_PP_LAYER_PARTITION=$VLLM_PP_LAYER_PARTITION")
 [ -n "${XCCL_TIMEOUT:-}" ] && COMMON+=("XCCL_TIMEOUT=$XCCL_TIMEOUT")
-G8=(); [ "$GFX8" = 1 ] && G8=(GPU_PINNED_MIN_XFER_SIZE=100000 HSA_ENABLE_SDMA=0 HSA_ENABLE_INTERRUPT=0)
+G8SET=(GPU_PINNED_MIN_XFER_SIZE=100000 HSA_ENABLE_SDMA=0 HSA_ENABLE_INTERRUPT=0)
 CAP=(); [ -n "${MEM_CAP:-}" ] && CAP=(systemd-run --scope --quiet -p "MemoryMax=$MEM_CAP" -p MemorySwapMax=0)
 SLICE=""
 if [ -n "${MEM_TOTAL:-}" ]; then  # one slice for every rank, its cap set as soon as it exists
@@ -95,6 +97,8 @@ for c in $CARDS; do
         "LD_PRELOAD=$HERE/build-cuda/libnccl.so.2" "VLLM_NCCL_SO_PATH=$HERE/build-cuda/libnccl.so.2" \
         "${CAP[@]}" $py -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$x" ) | sed -u "s/^/$tag/" &
   else
+    img=AMD_IMAGE_$i; img=${!img:-$AMD_IMAGE}
+    G8=(); if [ -n "${GFX8:-}" ] && [ "$GFX8" = 1 ]; then G8=("${G8SET[@]}"); elif [ -z "$AMD_PY" ] && [[ $img == *gfx803* ]] && [ "${GFX8_SET_BY_USER:-0}" = 0 ]; then G8=("${G8SET[@]}"); fi
     AE=("${COMMON[@]}" "${G8[@]}" RANK=$r HIP_VISIBLE_DEVICES=$i ${AMD_GROUP_LIB:+XCCL_GROUP_LIB=$AMD_GROUP_LIB}
         "LD_PRELOAD=$HERE/build-hip/librccl.so.1" "VLLM_NCCL_SO_PATH=$HERE/build-hip/librccl.so.1"
         "TRITON_CACHE_DIR=$CACHE/amd$i/triton" "VLLM_CACHE_ROOT=$CACHE/amd$i/vllm")
@@ -108,7 +112,7 @@ for c in $CARDS; do
               -v "$VCACHE:$VCACHE")
       [ -n "${AMD_GROUP_LIB:-}" ] && MOUNTS+=(-v "$(dirname "$AMD_GROUP_LIB"):$(dirname "$AMD_GROUP_LIB"):ro")
       ( docker run --rm --network host --ipc host --device=/dev/kfd --device=/dev/dri --group-add video \
-          --security-opt seccomp=unconfined "${DM[@]}" "${EV[@]}" "${MOUNTS[@]}" "$AMD_IMAGE" \
+          --security-opt seccomp=unconfined "${DM[@]}" "${EV[@]}" "${MOUNTS[@]}" "$img" \
           python3 -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$x" ) | sed -u "s/^/$tag/" &
     fi
   fi

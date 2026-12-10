@@ -442,6 +442,9 @@ CUDA_PY=~/venv-cuda/bin/python examples/run-group.sh examples/train_pipe.py --mo
 ```
 
 Expected: `... checks, 0 failed` from every card, then the layers each card took and a line per step with the loss.
+On a machine with little RAM, `MEM_TOTAL=6000M` (RAM minus a gigabyte or so) keeps the whole job under that cap, so it is
+stopped rather than the machine; with two different AMD cards, `AMD_IMAGE_0` and `AMD_IMAGE_1` give each card its own
+image (an RX 470 the RX 400/500 image, an RX 6800 XT AMD's).
 Tested so far on three RTX 3090s, one of them playing the AMD card: Qwen3-1.7B (2 billion parameters with its own
 output layer, about 32 GB of training state) trained across the three at 4,960 tokens per second, and ran out of memory
 on one alone. With a real AMD card among three or more cards: not tested yet.
