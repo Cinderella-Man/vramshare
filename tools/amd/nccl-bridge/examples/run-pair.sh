@@ -18,6 +18,7 @@
 #   VLLM_PP_LAYER_PARTITION layers per stage for vLLM's pipeline parallel, NVIDIA card first (e.g. 28,4)
 #   GFX8             1: the three settings an RX 400/500 card needs    default: 1 when AMD_IMAGE is a gfx803 image
 #   MASTER_PORT      default: 29513
+#   FAIL_GRACE       seconds the other rank gets to stop by itself after one failed, then it is stopped   default: 30
 #   TORCH_DIST_USE_NCCL2  PyTorch 2.15+: 0 (default here) keeps the classic process group, so a 2.15 side and a 2.14
 #                    side can meet
 #
@@ -70,27 +71,46 @@ G8=(); [ "$GFX8" = 1 ] && G8=(GPU_PINNED_MIN_XFER_SIZE=100000 HSA_ENABLE_SDMA=0 
 
 # rank 0: the NVIDIA card. Its own compile cache: vLLM keys the cache without the device (a launcher rank's artifact
 # breaks a normal vLLM run on another card of this machine).
-X0=$(mktemp)
-( env "${COMMON[@]}" RANK=0 ${XMEM_NVIDIA:+XMEM=$XMEM_NVIDIA} "VLLM_CACHE_ROOT=$CACHE/nvidia/vllm" \
+X0=$(mktemp); X1=$(mktemp)
+( env "${COMMON[@]}" RUNPAIR_ID=rp$$ RANK=0 ${XMEM_NVIDIA:+XMEM=$XMEM_NVIDIA} "VLLM_CACHE_ROOT=$CACHE/nvidia/vllm" \
     "LD_PRELOAD=$HERE/build-cuda/libnccl.so.2" "VLLM_NCCL_SO_PATH=$HERE/build-cuda/libnccl.so.2" \
     "$CUDA_PY" -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$X0" ) | sed -u 's/^/[nvidia] /' &
 P0=$!
 
 # rank 1: the AMD card
-AMD_ENV=("${COMMON[@]}" "${G8[@]}" RANK=1 ${XMEM_AMD:+XMEM=$XMEM_AMD}
+AMD_ENV=("${COMMON[@]}" "${G8[@]}" RUNPAIR_ID=rp$$ RANK=1 ${XMEM_AMD:+XMEM=$XMEM_AMD}
          "LD_PRELOAD=$HERE/build-hip/librccl.so.1" "VLLM_NCCL_SO_PATH=$HERE/build-hip/librccl.so.1"
          "TRITON_CACHE_DIR=$CACHE/amd/triton" "VLLM_CACHE_ROOT=$CACHE/amd/vllm")
 if [ -n "$AMD_PY" ]; then
-  env "${AMD_ENV[@]}" "$AMD_PY" -W ignore "$SCRIPT" "$@" 2>&1 | sed -u 's/^/[amd] /'
-  E1=${PIPESTATUS[0]}
+  ( env "${AMD_ENV[@]}" "$AMD_PY" -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$X1" ) | sed -u 's/^/[amd] /' &
 else
   EV=(); for v in "${AMD_ENV[@]}"; do EV+=(-e "$v"); done
   MOUNTS=(-v "$HERE:$HERE:ro" -v "$SDIR:$SDIR:ro" -v "$MODELS:$MODELS" -v /tmp/vllm-ipc:/tmp/vllm-ipc -v "$CACHE/amd:$CACHE/amd")
-  docker run --rm --network host --ipc host --device=/dev/kfd --device=/dev/dri --group-add video \
-    --security-opt seccomp=unconfined "${EV[@]}" "${MOUNTS[@]}" "$AMD_IMAGE" \
-    python3 -W ignore "$SCRIPT" "$@" 2>&1 | sed -u 's/^/[amd] /'
-  E1=${PIPESTATUS[0]}
+  ( docker run --rm --name rp$$-amd --network host --ipc host --device=/dev/kfd --device=/dev/dri --group-add video \
+      --security-opt seccomp=unconfined "${EV[@]}" "${MOUNTS[@]}" "$AMD_IMAGE" \
+      python3 -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$X1" ) | sed -u 's/^/[amd] /' &
 fi
-wait $P0; E0=$(cat "$X0" 2>/dev/null); E0=${E0:-1}; rm -f "$X0"
+P1=$!
+# Fail fast: once a rank has exited with an error, the other gets FAIL_GRACE seconds (30) to stop by itself (the
+# library stops it within a second once its communicator has started), then it is stopped. Without this, a rank that
+# dies before the library starts (an import error, a card that can't run the image's kernels, a wrong CUDA_PY) left the
+# other waiting for a start-up timeout (PyTorch's, or the library's XCCL_INIT_TIMEOUT of 30 minutes).
+GRACE=${FAIL_GRACE:-30}; failedAt=-1; stopped=0
+while :; do
+  left=0; anyBad=0
+  for x in "$X0" "$X1"; do e=$(cat "$x" 2>/dev/null); if [ -z "$e" ]; then left=$((left + 1)); elif [ "$e" != 0 ]; then anyBad=1; fi; done
+  [ $left = 0 ] && break
+  [ $anyBad = 1 ] && [ $failedAt -lt 0 ] && failedAt=$SECONDS
+  if [ $failedAt -ge 0 ] && [ $((SECONDS - failedAt)) -ge $GRACE ] && [ $stopped -lt 2 ]; then
+    [ $stopped = 0 ] && echo "run-pair.sh: a rank failed and the other still runs after ${GRACE} s: stopping it"
+    sig=$([ $stopped = 0 ] && echo TERM || echo KILL)
+    for p in $(grep -l -s -z -x "RUNPAIR_ID=rp$$" /proc/[0-9]*/environ | cut -d/ -f3); do kill -$sig $p 2>/dev/null; done
+    docker ps -q --filter "name=^rp$$-" | xargs -r docker kill > /dev/null 2>&1
+    stopped=$((stopped + 1)); failedAt=$((SECONDS - GRACE + 10))  # the KILL 10 s after the TERM
+  fi
+  sleep 1
+done
+wait $P0 $P1
+E0=$(cat "$X0" 2>/dev/null); E0=${E0:-1}; E1=$(cat "$X1" 2>/dev/null); E1=${E1:-1}; rm -f "$X0" "$X1"
 echo "exit: nvidia rank $E0, amd rank $E1"
 [ "$E0" = 0 ] && [ "$E1" = 0 ]

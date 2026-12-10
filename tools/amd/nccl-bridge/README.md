@@ -130,8 +130,8 @@ machine; its peak and any out-of-memory kills are printed); five ranks of DDP fi
 A rank that exits without ending the job (a crash, an out-of-memory kill) is noticed by the others within a second:
 their waiting calls stop and every later call fails ("a rank of this communicator exited"), instead of waiting for
 PyTorch's watchdog. The same during the start (every rank out within about two seconds). A rank that dies before the
-library even starts (a container that doesn't start, an import error) can't be noticed that way: `run-group.sh` stops
-the other ranks 30 seconds after one failed (`FAIL_GRACE`).
+library even starts (a container that doesn't start, an import error) can't be noticed that way: `run-group.sh` and
+`run-pair.sh` stop the other ranks 30 seconds after one failed (`FAIL_GRACE`).
 
 The vendor's own library: `XCCL_GROUP_LIB` (NVIDIA) or `AMD_GROUP_LIB` (AMD) in `run-group.sh`, or by default the one
 that came with the rank's PyTorch. PyTorch loads that one itself at `import torch`, where its calls would meet this
