@@ -420,10 +420,12 @@ sudo insmod nvidia-uvm.ko
 
 Put your own cards' addresses in the `pci=` groups (`lspci -D -d 10de::0300`). `insmod` does not read
 `/etc/modprobe.d`, so the keys go on its command line. Then load VRAMShare's `nvidia-drm` as usual (if the stock one
-came back with `nvidia-modeset`, `rmmod nvidia_drm` first). Expected: `sudo tools/bar1_probe 1 1024 11` maps
-`11.00 GiB` on the RTX 3060 with `NVRM lines +0`, with only the per-card keys; giving only the 3060 a key works too,
-and a per-card `RMForceStaticBar1=1` for the first card still reaches it (2 GiB on the RTX 2060). Not published as a
-driver branch.
+came back with `nvidia-modeset`, `rmmod nvidia_drm` first). The reload drops what `nvidia-smi` set since boot (power
+limits, locked clocks, persistence mode): if your cards need those, set them again now (`sudo nvidia-smi -pm 1`, then
+`-pl` / `-lgc`); several cards at their default limits can be more than the power supply gives. Expected:
+`sudo tools/bar1_probe 1 1024 11` maps `11.00 GiB` on the RTX 3060 with `NVRM lines +0`, with only the per-card
+keys; giving only the 3060 a key works too, and a per-card `RMForceStaticBar1=1` for the first card still reaches it
+(2 GiB on the RTX 2060). Not published as a driver branch.
 
 **Cause:** the driver's **static BAR1**. When a card's memory window can hold all of its memory (16 GB window, 12 GB
 memory), the driver maps all the memory into the window once, at load, with 2 MB pages. Not every allocation may use
