@@ -19,7 +19,7 @@
 # same on every rank).
 import os
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-import argparse, json, struct, sys, time
+import argparse, json, mmap, struct, sys, time, warnings
 import torch, torch.nn as nn, torch.nn.functional as F
 import torch.distributed as dist
 from torch.utils.checkpoint import checkpoint
@@ -79,22 +79,24 @@ idx_file = os.path.join(a.model, "model.safetensors.index.json")
 WMAP = json.load(open(idx_file))["weight_map"] if os.path.exists(idx_file) else None
 
 
-def st_load(want):  # the tensors asked for, from model.safetensors or its shards
-    files = {}
-    for k in want:
-        files.setdefault(WMAP[k] if WMAP else "model.safetensors", []).append(k)
-    out = {}
+_maps = {}
+
+
+def st_tensor(k):  # one tensor, read in place from the mapped model file (no copy in RAM: page cache, shared)
+    fn = WMAP[k] if WMAP else "model.safetensors"
+    if fn not in _maps:
+        f = open(os.path.join(a.model, fn), "rb")
+        n = struct.unpack("<Q", f.read(8))[0]
+        hdr = json.loads(f.read(n))
+        _maps[fn] = (mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ), hdr, 8 + n)
+    mm, hdr, base = _maps[fn]
     dts = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
-    for fn, ks in files.items():
-        with open(os.path.join(a.model, fn), "rb") as f:
-            n = struct.unpack("<Q", f.read(8))[0]
-            hdr = json.loads(f.read(n))
-            for k in ks:
-                s, e = hdr[k]["data_offsets"]
-                f.seek(8 + n + s)
-                raw = bytearray(f.read(e - s))
-                out[k] = torch.frombuffer(raw, dtype=dts[hdr[k]["dtype"]]).view(hdr[k]["shape"]).clone()
-    return out
+    s0, e0 = hdr[k]["data_offsets"]
+    dt = dts[hdr[k]["dtype"]]
+    with warnings.catch_warnings():  # a read-only buffer: we only read it
+        warnings.simplefilter("ignore")
+        t = torch.frombuffer(mm, dtype=dt, count=(e0 - s0) // dt.itemsize, offset=base + s0)
+    return t.view(hdr[k]["shape"])
 
 
 class RMSNorm(nn.Module):
@@ -145,7 +147,8 @@ per_table = V * H
 
 # ---- the split: which layers each stage holds
 def measure():  # this card's time for one decoder layer (and, on the last card, the output layer), forward + backward
-    l = Layer().to(dev)
+    with torch.device(dev):
+        l = Layer()
     x = torch.randn(1, a.seq, H, device=dev, requires_grad=True)
     cos, sin = rope(a.seq, dev)
 
@@ -165,7 +168,8 @@ def measure():  # this card's time for one decoder layer (and, on the last card,
     tl, th = timed(layer), 0.0
     del l
     if is_last:
-        norm, head = RMSNorm(H).to(dev), nn.Linear(H, V, bias=False).to(dev)
+        with torch.device(dev):
+            norm, head = RMSNorm(H), nn.Linear(H, V, bias=False)
         y = torch.randint(0, V, (1, a.seq), device=dev)
 
         def out():
@@ -293,26 +297,21 @@ class Stage(nn.Module):
         s.norm = RMSNorm(H) if is_last else None
         s.lm_head = nn.Linear(H, V, bias=False) if is_last else None
 
-    def load(s):
-        want = [f"model.layers.{i}.{n}.weight" for i in mine for n in LAYER_NAMES]
-        if is_first or is_last:
-            want.append("model.embed_tokens.weight")
-        if is_last:
-            want.append("model.norm.weight")
-            if "lm_head.weight" in (WMAP or {}):
-                want.append("lm_head.weight")
-        sd = st_load(want)
+    def load(s):  # each tensor straight from the mapped file to the card, converted there
+        def put(prm, k):
+            prm.data.copy_(st_tensor(k).to(dev))
         for j, l in enumerate(s.layers):
             for n, prm in l.named_parameters():
                 top = n.split(".")[0]
                 pre = "mlp." if top in ("gate_proj", "up_proj", "down_proj") else (
                     "self_attn." if top in ("q_proj", "k_proj", "v_proj", "o_proj", "q_norm", "k_norm") else "")
-                prm.data.copy_(sd[f"model.layers.{first + j}.{pre}{n}"].float())
+                put(prm, f"model.layers.{first + j}.{pre}{n}")
         if is_first:
-            s.embed.weight.data.copy_(sd["model.embed_tokens.weight"].float())
+            put(s.embed.weight, "model.embed_tokens.weight")
         if is_last:
-            s.norm.weight.data.copy_(sd["model.norm.weight"].float())
-            s.lm_head.weight.data.copy_(sd.get("lm_head.weight", sd["model.embed_tokens.weight"]).float())
+            put(s.norm.weight, "model.norm.weight")
+            has_head = "lm_head.weight" in (WMAP or {}) or "lm_head.weight" in _maps.get("model.safetensors", (0, {}, 0))[1]
+            put(s.lm_head.weight, "lm_head.weight" if has_head else "model.embed_tokens.weight")
 
     def forward(s, x, y=None):  # x: token ids (first stage) or the previous stage's activations
         if is_first:
@@ -335,9 +334,10 @@ class Stage(nn.Module):
 
 
 
-model = Stage()
+with torch.device(dev):  # built on the card: no copy of the stage's fp32 weights in system RAM
+    model = Stage()
 model.load()
-model.to(dev)
+_maps.clear()
 nparams = sum(q.numel() for q in model.parameters())
 opt = torch.optim.AdamW(model.parameters(), lr=a.lr, fused=True)
 log(f"layers {mine.start}-{mine.stop - 1}{' + embedding' if is_first else ''}{' + norm and output layer' if is_last else ''}: "
