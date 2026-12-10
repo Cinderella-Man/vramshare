@@ -1,43 +1,32 @@
-# An AMD card as extra memory for your NVIDIA card
+<a id="an-amd-card-as-extra-memory-for-your-nvidia-card"></a>
+# NVIDIA and AMD cards in one PC, working as one
 
-- **What you get:** your NVIDIA card reads and writes the video memory of an AMD Radeon card directly, and llama.cpp,
-  PyTorch and vLLM run one model or one training job across both. A spare AMD card can then hold data, or the part of
-  a model, that does not fit your NVIDIA card. How much that gives depends on the AMD card:
-  [which AMD card](#which-amd-card).
-- **Who it is for:** you have an NVIDIA card and an AMD Radeon card from the RX 400 series on, and data or a model that
-  is too big for the NVIDIA card. Big lookup tables, such as n-gram tables, are the storage example: they usually end
-  up on an SSD.
+- **What you get:** an NVIDIA card and an AMD Radeon card train or run one model together. PyTorch and llama.cpp
+  run across both, unchanged; vLLM too, with our build of it for the AMD card. With VRAMShare the AMD card writes
+  straight into the NVIDIA card's memory, instead of going through system RAM.
+- **Who it is for:** you have an NVIDIA card and an AMD Radeon card, RX 400 series or newer, in one Linux machine.
+  Up to three NVIDIA cards beside the AMD card were tested; two AMD cards together were not.
 - **What you need first:** Linux (tested on Ubuntu 26.04 with kernel 7.0), the AMD card in a slot wired to the CPU,
-  NVIDIA's driver as it is, and one small kernel module from this repository for AMD's driver. For PyTorch and vLLM, a
-  ROCm PyTorch for the AMD card; your card's page says where it comes from.
+  NVIDIA's driver as it is, and one small kernel module from this repository for AMD's driver. For PyTorch and vLLM,
+  a ROCm PyTorch for the AMD card (your card's page says where it comes from) and a small library from this
+  repository that connects the two vendors' cards.
 
-Measured with a Radeon RX 470 4 GB beside an RTX 3080 12 GB:
+What it did on our test machine, an RTX 3080 beside a Radeon RX 6800 XT, each on a PCIe 3.0 x4 link:
 
-- **As storage** the NVIDIA card read the AMD card's memory as fast as system RAM (both were limited by the NVIDIA
-  card's PCIe x4 slot), and 30 to 55 times faster than an NVMe SSD when each piece was 64 bytes
-  ([what it gets you](#what-it-gets-you)).
-- **A model too big for the NVIDIA card, in llama.cpp:** the AMD card held the part that would otherwise run on the
-  CPU. Generation went from about 11 to 25 tokens per second, with slower prompts; a smaller model file on the NVIDIA
-  card alone was faster still. That part is stock llama.cpp; VRAMShare makes llama.cpp's tensor parallel read prompts
-  14-22 % faster ([one model across both cards](#one-model-across-both-cards)).
-- **PyTorch and vLLM** ran one job across both cards, unchanged, with a small library from this repository. A model
-  too big for vLLM on the RTX 3080 generated 37 to 40 tokens per second across both, against 5 with vLLM's own CPU
-  offload (llama.cpp runs that model on the RTX 3080 alone, faster). A model too big to train on the RTX 3080 alone
-  trained at its full speed, 10 % faster than with part of it in system RAM
-  ([PyTorch and vLLM across both cards](#pytorch-and-vllm-across-both-cards)).
+| What | Result | Whose gain |
+|---|---|---|
+| Training a model in PyTorch across both cards | 20 % faster card to card than through system RAM | VRAMShare's |
+| A 27B model too big for the RTX 3080, in llama.cpp | 31 tokens per second across both, against 9 with the rest on the CPU | stock llama.cpp: the AMD card's memory makes the room |
+| The same model with llama.cpp's tensor parallel | prompts 14-22 % faster card to card than through system RAM, generation 2-4 % faster | VRAMShare's |
+| vLLM with a model too big for vLLM on the RTX 3080 | 49 tokens per second across both, with our vLLM build for this AMD card | VRAMShare's library lets vLLM run across the two vendors |
+| The RX 6800 XT with every mix of an RTX 2060, a Tesla V100 and an RTX 3080: seven mixes, up to four cards | every check right: training ends with identical weights on every card, vLLM runs one model across all of them | VRAMShare's library |
 
-Measured with a Radeon RX 6800 XT 16 GB beside the same RTX 3080 ([its page](amd/rx-6000.md)):
+**What does not get faster:** VRAMShare adds only 2-4 % to llama.cpp's text generation. In llama.cpp, a model that
+fits your NVIDIA card runs fastest on that card alone. Every number, with its settings: [the results](results/amd.md).
 
-- **A 27B model too big for the NVIDIA card, in llama.cpp:** 31 tokens per second across both, against 9 with the rest
-  on the CPU; stock llama.cpp. An 8-bit file of it (27.7 GB) runs across both at 18.
-- **PyTorch training across both:** 20 % faster with VRAMShare's memory sharing than through system RAM (a DDP step of
-  71 against 88 ms); FSDP2 14 % faster.
-- **vLLM across both:** Yi-1.5-6B in fp16, too big for vLLM on the RTX 3080, at 49 tokens per second with tensor
-  parallel, the same tokens as the RX 6800 XT alone. It needs our vLLM build for this card and PyTorch's TunableOp
-  ([RX 6000](amd/rx-6000.md#what-you-need-for-pytorch-and-vllm)).
-
-**No lookup program uses it yet.** The storage numbers come from test programs. A program that keeps a table in the
-AMD card's memory needs a few lines of code for it ([how](#for-program-authors)).
+**A spare AMD card as storage.** A Radeon RX 470's memory served the NVIDIA card's small random reads as fast as
+system RAM, and 30 to 55 times faster than an NVMe SSD ([what it gets you](#what-it-gets-you)). No lookup program
+uses it yet: a program needs a few lines of code for it ([how](#for-program-authors)).
 
 <a id="which-amd-card"></a>
 ## Will it work with my AMD card?
@@ -49,7 +38,7 @@ an RX 400/500's values, and the RX 6000 page gives its own.
 | Your AMD card | Storage and llama.cpp | PyTorch and vLLM | Tested | Its page |
 |---|---|---|---|---|
 | Radeon RX 470, 480, 570, 580 (also RX 460, 550, 560, 590: AMD's chip code `gfx803`) | yes: Linux's `amdgpu` and Vulkan | our ROCm build: AMD no longer ships one | an RX 470 4 GB beside an RTX 3080, five reports | [RX 400/500](amd/rx-400-500.md) |
-| Radeon RX 6800, 6800 XT, 6900 XT (`gfx1030`) | yes: `amdgpu` and Vulkan | PyTorch: AMD's own ROCm image; vLLM: our build, one command | an RX 6800 XT 16 GB beside an RTX 3080, one report | [RX 6000](amd/rx-6000.md) |
+| Radeon RX 6800, 6800 XT, 6900 XT (`gfx1030`) | yes: `amdgpu` and Vulkan | PyTorch: AMD's own ROCm image; vLLM: our build, one command | an RX 6800 XT 16 GB beside an RTX 3080; with every mix of an RTX 2060, a Tesla V100 and an RTX 3080; two reports | [RX 6000](amd/rx-6000.md) |
 | Other Radeon cards from the RX 400 series on | should | as far as AMD's ROCm supports the card | not tested | |
 
 Tested another pair? [Open an issue](https://github.com/Cinderella-Man/vramshare/issues) with what you ran: every tested

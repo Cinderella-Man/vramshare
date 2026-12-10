@@ -7,6 +7,9 @@
 
 ## 2026-12-10
 
+- [docs/amd.md](docs/amd.md) opens with what an NVIDIA card and an AMD card do together (training, llama.cpp, vLLM,
+  every mix of four cards), each result with whose gain it is: VRAMShare's or stock llama.cpp's. The AMD card as
+  storage follows; nothing removed. The README's AMD sentence says the same.
 - **Every mix of NVIDIA and AMD cards on one machine**: a Radeon RX 6800 XT with each combination of an RTX 2060, a
   Tesla V100 and an RTX 3080 (seven mixes, two to four cards), the same checks in each: the bridge's test suite,
   PyTorch's distributed operations, DDP and FSDP2 with identical weights on every card, vLLM pipeline parallel across

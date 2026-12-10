@@ -9,9 +9,9 @@ VRAMShare lets the cards share video memory directly instead. That is faster tha
 programs stay as they are: llama.cpp, PyTorch and vLLM.
 
 It was tested and works between NVIDIA cards of five generations in one machine: Maxwell, Pascal, Volta, Turing and
-Ampere, from a GTX 750 Ti to an RTX 3090. It also works across vendors, between an RTX 3080 and a Radeon RX 470: what
-that gives you, from llama.cpp, PyTorch and vLLM across both cards to an AMD card as fast extra memory, is on
-[docs/amd.md](docs/amd.md).
+Ampere, from a GTX 750 Ti to an RTX 3090. It also works across vendors: an NVIDIA card and an AMD Radeon card train
+and run one model together, and PyTorch training across an RTX 3080 and a Radeon RX 6800 XT ran 20 % faster card to
+card than through system RAM. What that gives you, card by card: [docs/amd.md](docs/amd.md).
 
 - **Two RTX 3090s, or other cards of one generation?** CUDA P2P is the simpler route for you:
   [the P2P guide](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus). The command
