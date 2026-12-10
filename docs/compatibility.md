@@ -303,6 +303,9 @@ splitter (2026-12-10).
 - **Limits:** a DDP step with both AMD cards took three to four and a half times as long as with the RX 6800 XT alone;
   vLLM on the 4 GB RX 470 needs the small-card values
   ([results](results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
+- **A GTX 750 Ti (Maxwell) in place of the V100: works.** Its six mixes with the RTX 3080 and the two AMD cards passed
+  the same checks (no vLLM: it doesn't run on Maxwell); the AMD cards wrote straight into the GTX 750 Ti's memory too
+  ([results](results/amd.md#gtx-750-ti-rx-6800-xt-rx-470-rtx-3080)).
 
 ## Not tested yet
 

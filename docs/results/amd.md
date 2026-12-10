@@ -29,6 +29,7 @@
 | Radeon RX 6800 XT 16 GB ([RX 6000](../amd/rx-6000.md)) | RTX 3080 12 GB | as the fifth | storage, copies, the NCCL bridge, PyTorch (DDP 20 % faster with VRAMShare), llama.cpp every way; vLLM across both, llama.cpp tensor parallel against its fixed stock | 2026-12-09 and 10 | works | [sixth](#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes) |
 | Radeon RX 6800 XT 16 GB | RTX 3080 12 GB, Tesla V100 32 GB, RTX 2060 6 GB | all four on the splitter, PCIe 3.0 x4 each | one PyTorch job across four cards; a pipeline too big for the V100 alone; a 42 GB model in llama.cpp; every mix of the four (seven), the same checks | 2026-12-10 | works with limits | [seventh](#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060) |
 | Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | Tesla V100 32 GB, RTX 3080 12 GB | the RX 6800 XT behind the chipset, the others on the splitter, PCIe 3.0 x4 each | two AMD cards of two generations in one job: every mix of the four (nine), the same checks | 2026-12-10 | works with limits | [eighth](#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080) |
+| Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | GTX 750 Ti 2 GB, RTX 3080 12 GB | as the eighth, the GTX 750 Ti in place of the V100 and with no power cable | a Maxwell card in every mix with the AMD cards (six) | 2026-12-10 | works | [ninth](#gtx-750-ti-rx-6800-xt-rx-470-rtx-3080) |
 
 <a id="radeon-rx-470--rtx-3080-12-gb"></a>
 ## Radeon RX 470 + RTX 3080 12 GB, AMD B550 board (works with limits)
@@ -1054,3 +1055,39 @@ exited cleanly.
 
 **Not tested:** the cards' speed against system RAM in this layout; vLLM's tensor parallel; two AMD cards of the same
 family; an RX 400/500 card beside an RX 6000 card with `XCCL_TRANSPORT=vram2`.
+
+<a id="gtx-750-ti-rx-6800-xt-rx-470-rtx-3080"></a>
+## GTX 750 Ti + RTX 3080 + Radeon RX 6800 XT + Radeon RX 470: a Maxwell card among them (works)
+
+**In short:** a GTX 750 Ti from 2014 (Maxwell, 2 GB) trained in one PyTorch job with an RTX 3080 and both AMD cards,
+in each of the six mixes it is part of, every check right. Each AMD card wrote straight into the GTX 750 Ti's memory
+too. vLLM does not run on a Maxwell card, so these mixes have no vLLM step.
+
+| | |
+|---|---|
+| Cards | GTX 750 Ti 2 GB in place of the Tesla V100 of [the eighth report](#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080), on a splitter port with no power cable (all its power through the slot); RTX 3080 12 GB and Radeon RX 470 4 GB on the splitter; Radeon RX 6800 XT 16 GB in the chipset's x4 slot |
+| Board | as the eighth; power caps GTX 750 Ti 30 W, RTX 3080 223 W, RX 470 58 W, RX 6800 XT 239 W (550 W) |
+| Software | as the eighth; the GTX 750 Ti on the same PyTorch 2.14.1 as the RTX 3080 (built for Maxwell and newer) |
+| Who, when | our test machine, 2026-12-10 |
+
+**Result:**
+
+| Cards | Bridge tests | PyTorch operations | DDP | FSDP2 |
+|---|---|---|---|---|
+| GTX 750 Ti + RX 470 | 106 a card, 0 failed | 472 a card, 0 failed | equal*, 123 ms a step | identical, 151 ms a step |
+| GTX 750 Ti + RX 6800 XT | 106 a card, 0 failed | 472 a card, 0 failed | identical, 120 ms | identical, 150 ms |
+| GTX 750 Ti + RTX 3080 + RX 470 | 110 a card, 0 failed | 516-520 a card, 0 failed | equal*, 208 ms | identical, 324 ms |
+| GTX 750 Ti + RTX 3080 + RX 6800 XT | 110 a card, 0 failed | 516-520 a card, 0 failed | identical, 194 ms | identical, 328 ms |
+| GTX 750 Ti + RX 6800 XT + RX 470 | 111 a card, 0 failed | 516-520 a card, 0 failed | equal*, 332 ms | identical, 545 ms |
+| All four | 115 a card, 0 failed | 560-567 a card, 0 failed | equal*, 402 ms | identical, 714 ms |
+
+\* As in the eighth report: the RX 470's DDP parameters one float32 rounding step (2^-27) from the others'; every
+other card's identical.
+
+- Every mix's log names the route `transport vram` between each AMD card and the GTX 750 Ti (and the RTX 3080); the
+  two AMD cards talk through system RAM. The GTX 750 Ti and the RTX 3080 talk through NCCL (the fork) among
+  themselves.
+- No driver error and no GPU fault. The step times are of the small test model on capped cards: they show the runs,
+  not a speed to expect.
+
+**Not tested:** vLLM (not on Maxwell); llama.cpp across these four; the GTX 750 Ti with its power capped higher.
