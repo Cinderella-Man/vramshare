@@ -723,7 +723,7 @@ static std::vector<std::string> pci_chain(const std::string& bus) {
 // one way, all-reduce 1.61 against 1.72). With the NVIDIA card on a CPU root port, or both cards under one switch,
 // VRAMShare's lane stays first; so it does when the layout can't be read.
 static bool auto_prefers_vram(const std::string& nvBus, const std::string& amdBus, std::string& why) {
-  if (!nvBus.empty() && nvBus == amdBus) {  // two ranks on one card (tests): VRAMShare can't import a card's own memory
+  if (!nvBus.empty() && nvBus != "-" && nvBus == amdBus) {  // two ranks on one card (tests): VRAMShare can't import a card's own memory
     why = "both ranks are on the same card (" + nvBus + ")";
     return false;
   }

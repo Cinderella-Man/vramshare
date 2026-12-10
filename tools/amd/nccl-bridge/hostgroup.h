@@ -37,7 +37,8 @@ struct Comm {
   std::string name;
   std::vector<uint64_t> sent, got;  // per peer: chunks this rank sent to / took from it
   bool pinned = false;
-  std::chrono::steady_clock::time_point until{};  // during CommInitRank only: when waiting for the others gives up
+  bool starting = false;                           // during CommInitRank: waits give up at `until` (if set) or on a death
+  std::chrono::steady_clock::time_point until{};  // (XCCL_TIMEOUT; 0: no limit)
   gpuStream_t sd = nullptr, sh = nullptr;          // the copies from the card (sd) and to it (sh)
   GPU(Event_t) evD[2] = {}, evH[2] = {};           // per buffer: its last copy from the card / to the card done
   GPU(Event_t) evIn = nullptr;                     // the caller's stream at a call's start (both streams wait for it)
@@ -69,8 +70,8 @@ static ncclResult_t barrier(Comm* c) {
   int spins = 0;
   while (c->ctl->gen.load(std::memory_order_acquire) == g) {
     if (c->ctl->aborted.load(std::memory_order_relaxed)) return ncclRemoteError;
-    if (c->until != std::chrono::steady_clock::time_point{} &&
-        (std::chrono::steady_clock::now() > c->until || init_cancelled()))  // the start: too late, or a rank died
+    if (c->starting && ((c->until != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() > c->until) ||
+                        init_cancelled()))  // the start: too late, or a rank died
       return ncclSystemError;
     relax(spins);
   }
@@ -242,9 +243,12 @@ static ncclResult_t CommInitRank(void** out, int k, ncclUniqueId id, int me) {
   c->name = nm;
   // every member is alive when this starts (they have all just met through rank 0); one that dies during it would
   // leave the others waiting, so the start gives up after XCCL_TIMEOUT (300 s)
-  const uint64_t tmo = std::max<uint64_t>(env_u64("XCCL_TIMEOUT", 300), 1);
-  c->until = std::chrono::steady_clock::now() + std::chrono::seconds(std::min<uint64_t>(tmo, 100000000ull));
-  auto late = [&] { return std::chrono::steady_clock::now() > c->until || init_cancelled(); };
+  const uint64_t tmo = env_u64("XCCL_TIMEOUT", 300);  // 0: no limit (a death still stops the start)
+  c->starting = true;
+  if (tmo) c->until = std::chrono::steady_clock::now() + std::chrono::seconds(std::min<uint64_t>(tmo, 100000000ull));
+  auto late = [&] {
+    return (c->until != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() > c->until) || init_cancelled();
+  };
   auto gone = [&](const char* what) {
     fail(ncclSystemError, "the host group's start (%s, rank %d of %d): %s", nm, me, k, what);
     return ncclSystemError;
@@ -258,11 +262,23 @@ static ncclResult_t CommInitRank(void** out, int k, ncclUniqueId id, int me) {
       delete c;
       return gone(strerror(e));
     }
+    // the control block, the slots and the result areas allocated now (every call touches them; they get pinned):
+    // a /dev/shm too small for them fails here, not as a SIGBUS in the middle of a call (a container's 64 MB default)
+    const int fe = posix_fallocate(fd, 0, (off_t)(kCtl + c->pinBytes()));
+    if (fe != 0) {
+      close(fd); shm_unlink(nm); delete c;
+      return gone((std::string("/dev/shm has no room for the group's ") + std::to_string((kCtl + ((size_t)2 * k + 2) * kSlot) >> 20) +
+                   " MiB (" + strerror(fe) + "); containers: --ipc host").c_str());
+    }
   } else {
     while ((fd = shm_open(nm, O_RDWR, 0600)) < 0 && !late()) usleep(10000);
     if (fd < 0) { delete c; return gone("the group's shared memory never appeared (is /dev/shm shared? containers: --ipc host)"); }
     struct stat st;
     while ((fstat(fd, &st) != 0 || (size_t)st.st_size < c->bytes) && !late()) usleep(10000);
+    if (fstat(fd, &st) != 0 || (size_t)st.st_size < c->bytes) {  // (a short file would SIGBUS at the first touch)
+      close(fd); delete c;
+      return gone("the group's shared memory never got its size");
+    }
   }
   void* p = mmap(nullptr, c->bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   close(fd);
@@ -315,6 +331,7 @@ static ncclResult_t CommInitRank(void** out, int k, ncclUniqueId id, int me) {
     drop();
     return gone("not every member arrived");
   }
+  c->starting = false;
   c->until = {};
   if (me == 0) shm_unlink(nm);  // every rank has it mapped now; it goes when the last unmaps it
   *out = c;
@@ -366,6 +383,29 @@ static ncclResult_t start(Comm* c, gpuStream_t st) {
   HG(GPU(StreamWaitEvent)(c->sh, c->evIn, 0));
   return ncclSuccess;
 }
+// What every rank checks the same way before a call starts (so an unsupported call fails on every rank, before any
+// barrier): types this group can combine (not fp8), and the four plain ops (avg and premul arrive as sum).
+static bool reducible(ncclDataType_t t, int op) {
+  switch (t) {
+    case ncclInt8: case ncclUint8: case ncclInt32: case ncclUint32: case ncclInt64: case ncclUint64:
+    case ncclFloat16: case ncclBfloat16: case ncclFloat32: case ncclFloat64: break;
+    default: return false;
+  }
+  return op == ncclSum || op == ncclProd || op == ncclMax || op == ncclMin;
+}
+static ncclResult_t unsupported(ncclDataType_t t, int op) {
+  return fail(ncclInvalidArgument, "the host group can't combine data type %d with op %d", t, op);
+}
+// An error after a call has started (a copy failed, the group was aborted) leaves the other ranks at a barrier: the
+// group is marked aborted, so they stop too, and this rank's copies are waited out, so none writes the caller's
+// buffers after the call returns.
+static ncclResult_t guard(Comm* c, ncclResult_t r) {
+  if (r == ncclSuccess) return r;
+  c->ctl->aborted.store(1);
+  (void)GPU(StreamSynchronize)(c->sd);
+  (void)GPU(StreamSynchronize)(c->sh);
+  return r;
+}
 static ncclResult_t pre(Comm* c, int b, bool waitBack) {  // before chunk's barrier: its data in, the buffer's last copy back done
   HG(GPU(EventSynchronize)(c->evD[b]));
   if (waitBack) HG(GPU(EventSynchronize)(c->evH[b]));
@@ -404,12 +444,15 @@ static ncclResult_t reduce_any(const void* in, void* out, size_t count, ncclData
   return ncclSuccess;
 }
 static ncclResult_t AllReduce(const void* in, void* out, size_t count, ncclDataType_t t, ncclRedOp_t op, void* c, gpuStream_t st) {
-  return reduce_any(in, out, count, t, op, -1, (Comm*)c, st);
+  if (!reducible(t, op)) return unsupported(t, op);
+  return guard((Comm*)c, reduce_any(in, out, count, t, op, -1, (Comm*)c, st));
 }
 static ncclResult_t Reduce(const void* in, void* out, size_t count, ncclDataType_t t, ncclRedOp_t op, int root, void* c, gpuStream_t st) {
-  return reduce_any(in, out, count, t, op, root, (Comm*)c, st);
+  if (!reducible(t, op)) return unsupported(t, op);
+  if (root < 0 || root >= ((Comm*)c)->k) return fail(ncclInvalidArgument, "the host group: root %d of %d", root, ((Comm*)c)->k);
+  return guard((Comm*)c, reduce_any(in, out, count, t, op, root, (Comm*)c, st));
 }
-static ncclResult_t Broadcast(const void* send, void* recv, size_t count, ncclDataType_t t, int root, void* v, gpuStream_t st) {
+static ncclResult_t broadcast_(const void* send, void* recv, size_t count, ncclDataType_t t, int root, void* v, gpuStream_t st) {
   auto* c = (Comm*)v;
   const size_t ts = type_size(t), per = kSlot / ts;
   HN(sync(st));
@@ -425,7 +468,12 @@ static ncclResult_t Broadcast(const void* send, void* recv, size_t count, ncclDa
 // all-gather: each rank's chunk into its slot, barrier, every slot of the buffer copied back. The copy from the card of
 // chunk i + 1 overwrites the slots chunk i - 1 was copied back from, so each rank's copy back of i - 1 is waited for
 // before the barrier of i. (In place, send is recv's block of this rank: read a chunk ahead of where it is written.)
-static ncclResult_t AllGather(const void* send, void* recv, size_t count, ncclDataType_t t, void* v, gpuStream_t st) {
+static ncclResult_t Broadcast(const void* send, void* recv, size_t count, ncclDataType_t t, int root, void* v, gpuStream_t st) {
+  if (!type_size(t)) return unsupported(t, ncclSum);
+  if (root < 0 || root >= ((Comm*)v)->k) return fail(ncclInvalidArgument, "the host group: root %d of %d", root, ((Comm*)v)->k);
+  return guard((Comm*)v, broadcast_(send, recv, count, t, root, v, st));
+}
+static ncclResult_t allgather_(const void* send, void* recv, size_t count, ncclDataType_t t, void* v, gpuStream_t st) {
   auto* c = (Comm*)v;
   const size_t ts = type_size(t), per = kSlot / ts, nch = (count + per - 1) / per;
   HN(start(c, st));
@@ -455,7 +503,11 @@ static ncclResult_t AllGather(const void* send, void* recv, size_t count, ncclDa
 // piece across the slots into its part of the buffer's result area and copies it back. Only this rank reads its part,
 // and the slots are overwritten only after the next barrier, which every rank reaches after its fold: one barrier a
 // chunk.
-static ncclResult_t ReduceScatter(const void* send, void* recv, size_t count, ncclDataType_t t, ncclRedOp_t op, void* v, gpuStream_t st) {
+static ncclResult_t AllGather(const void* send, void* recv, size_t count, ncclDataType_t t, void* v, gpuStream_t st) {
+  if (!type_size(t)) return unsupported(t, ncclSum);
+  return guard((Comm*)v, allgather_(send, recv, count, t, v, st));
+}
+static ncclResult_t reducescatter_(const void* send, void* recv, size_t count, ncclDataType_t t, ncclRedOp_t op, void* v, gpuStream_t st) {
   auto* c = (Comm*)v;
   const size_t ts = type_size(t), per = kSlot / ts / c->k, nch = (count + per - 1) / per;  // a slot: k pieces of `per`
   HN(start(c, st));
@@ -481,6 +533,11 @@ static ncclResult_t ReduceScatter(const void* send, void* recv, size_t count, nc
   HG(GPU(StreamSynchronize)(c->sh));
   HN(barrier(c));  // every rank's fold of the last chunks done before anyone's next call writes the slots
   return ncclSuccess;
+}
+
+static ncclResult_t ReduceScatter(const void* send, void* recv, size_t count, ncclDataType_t t, ncclRedOp_t op, void* v, gpuStream_t st) {
+  if (!reducible(t, op)) return unsupported(t, op);
+  return guard((Comm*)v, reducescatter_(send, recv, count, t, op, v, st));
 }
 
 // point to point through the mailboxes: every op of a group advances a chunk at a time, round after round, so two
@@ -536,24 +593,32 @@ static ncclResult_t run_p2p(std::vector<std::pair<Comm*, Op>>& ops) {
   // to be taken.
   return ncclSuccess;
 }
+static ncclResult_t p2p_guarded(std::vector<std::pair<Comm*, Op>>& ops) {
+  const ncclResult_t r = run_p2p(ops);
+  if (r != ncclSuccess)
+    for (auto& o : ops) guard(o.first, r);
+  return r;
+}
 static ncclResult_t Send(const void* buf, size_t count, ncclDataType_t t, int peer, void* c, gpuStream_t st) {
+  if (!type_size(t)) return unsupported(t, ncclSum);
   Op o{1, peer, buf, nullptr, count * type_size(t), st};
   if (g_depth > 0) { g_ops.push_back({(Comm*)c, o}); return ncclSuccess; }
   std::vector<std::pair<Comm*, Op>> one{{(Comm*)c, o}};
-  return run_p2p(one);
+  return p2p_guarded(one);
 }
 static ncclResult_t Recv(void* buf, size_t count, ncclDataType_t t, int peer, void* c, gpuStream_t st) {
+  if (!type_size(t)) return unsupported(t, ncclSum);
   Op o{2, peer, nullptr, buf, count * type_size(t), st};
   if (g_depth > 0) { g_ops.push_back({(Comm*)c, o}); return ncclSuccess; }
   std::vector<std::pair<Comm*, Op>> one{{(Comm*)c, o}};
-  return run_p2p(one);
+  return p2p_guarded(one);
 }
 static ncclResult_t GroupStart() { g_depth++; return ncclSuccess; }
 static ncclResult_t GroupEnd() {
   if (g_depth > 0 && --g_depth > 0) return ncclSuccess;
   std::vector<std::pair<Comm*, Op>> ops;
   ops.swap(g_ops);
-  return ops.empty() ? ncclSuccess : run_p2p(ops);
+  return ops.empty() ? ncclSuccess : p2p_guarded(ops);
 }
 
 #undef HG

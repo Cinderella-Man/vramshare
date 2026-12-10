@@ -299,8 +299,13 @@ static void multi_release(ncclComm* c, bool abort) {
     for (auto* p : m->pair)
       if (p) comm_free(p, abort);
     if (m->vcomm) {
-      if (abort && m->lib->CommAbort) m->lib->CommAbort(m->vcomm);
-      else m->lib->CommDestroy(m->vcomm);
+      if (abort && m->lib->CommAbort) {
+        m->lib->CommAbort(m->vcomm);
+        if (m->lib == host_lib() && !m->ran) m->lib->CommDestroy(m->vcomm);  // (the host group's abort only flags; no call
+                                                                              // can be running when none ever ran)
+      } else {
+        m->lib->CommDestroy(m->vcomm);
+      }
     }
   }
   if (abort && m->ran) return;  // the rest stays: another thread may still be in a call (every call fails from now on)
@@ -432,6 +437,7 @@ static ncclResult_t multi_connect(ncclComm* c, Multi* m, uint64_t nonce) {
   m->gmode[1] = mode[1];
   m->wakeFd = eventfd(0, EFD_CLOEXEC);
   m->initWake = eventfd(0, EFD_CLOEXEC);
+  try {
   m->watcher = std::thread([m, c] {
     // Only a closed socket wakes it (the sockets also carry ncclCommSplit's messages, which it must not read); then a
     // peek: the goodbye still unread means a clean end, nothing means the process is gone.
@@ -450,12 +456,12 @@ static ncclResult_t multi_connect(ncclComm* c, Multi* m, uint64_t nonce) {
         if (n > 0 && strncmp(buf, "MBYE", 4) == 0) continue;  // a clean end
         // the other side is gone without its goodbye
         m->rankGone = true;
-        m->aborted = true;
-        if (!m->started) {  // still starting: cancel this rank's start-up waits (the start fails); the parts aren't there yet
+        if (!m->started) {  // still starting: cancel this rank's start-up waits (the start fails and frees what it made)
           logf("a rank of this %d-rank communicator exited during its start: the start stops", m->n);
           uint64_t one = 1;
           if (write(m->initWake, &one, sizeof one) != sizeof one) {}
         } else {
+          m->aborted = true;
           logf("a rank of this %d-rank communicator exited without destroying it: its calls stop, every later call fails", m->n);
           if (m->vcomm && m->lib->CommAbort) m->lib->CommAbort(m->vcomm);
           for (auto* p : m->pair)
@@ -468,10 +474,14 @@ static ncclResult_t multi_connect(ncclComm* c, Multi* m, uint64_t nonce) {
       }
     }
   });
+  } catch (const std::exception& ex) {
+    return fail(ncclSystemError, "start-up: no watcher thread (%s)", ex.what());
+  }
   // from here until the pairs are up, a rank's death cancels this thread's waits (xccl.cpp's t_initWake)
   struct InitWakeScope {
-    explicit InitWakeScope(int fd) { t_initWake = fd; }
-    ~InitWakeScope() { t_initWake = -1; }
+    int prev;
+    explicit InitWakeScope(int fd) : prev(t_initWake) { t_initWake = fd; }
+    ~InitWakeScope() { t_initWake = prev; }
   } initWakeScope(m->initWake);
   if (needLib) {
     m->lib = mode[m->myCls] == 'h' ? host_lib() : group_lib(err);
@@ -515,7 +525,9 @@ static ncclResult_t multi_connect(ncclComm* c, Multi* m, uint64_t nonce) {
     VLib* lib = m->lib;
     const int k = (int)m->mem[m->myCls].size(), gr = m->grank[m->me], dev = c->dev;
     const ncclUniqueId id = vid[m->myCls];
+    try {
     std::thread([job, lib, k, gr, dev, id] {
+      RelaxedCapture relaxed;     // (capture mode is per thread: another thread's graph capture must not see this start)
       (void)GPU(SetDevice)(dev);  // NCCL works on the calling thread's device
       void* comm = nullptr;
       const ncclResult_t r = lib->CommInitRank(&comm, k, id, gr);
@@ -525,6 +537,9 @@ static ncclResult_t multi_connect(ncclComm* c, Multi* m, uint64_t nonce) {
       job->done = true;
       job->cv.notify_all();
     }).detach();
+    } catch (const std::exception& ex) {
+      return fail(ncclSystemError, "the group's start: no thread for it (%s)", ex.what());
+    }
     std::unique_lock<std::mutex> lk(job->mu);
     while (!job->cv.wait_for(lk, std::chrono::milliseconds(100), [&] { return job->done; })) {
       if (init_cancelled())
@@ -553,9 +568,12 @@ static ncclResult_t multi_connect(ncclComm* c, Multi* m, uint64_t nonce) {
       m->pair[peer] = pc;
     }
   m->started = true;
-  if (m->rankGone)  // a death the watcher saw just before `started`: stop what is now up
+  if (m->rankGone) {  // a death the watcher saw just before `started`: everything now up stops, every call fails
+    m->aborted = true;
+    if (m->vcomm && m->lib->CommAbort) m->lib->CommAbort(m->vcomm);
     for (auto* p : m->pair)
       if (p && p->abortHost) __atomic_store_n(p->abortHost, 1, __ATOMIC_RELEASE);
+  }
   (void)c;
   if (dbg() || m->me == 0) {
     std::string s;

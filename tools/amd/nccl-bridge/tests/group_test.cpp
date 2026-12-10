@@ -485,6 +485,12 @@ int main(int argc, char** argv) {
   const bool hostg = xccl_host_group && xccl_host_group(g_comm);
   if (hostg || getenv("GT_NOGRAPH")) printf("[rank %d] graph capture: skipped (%s)\n", g_rank, hostg ? "a class talks through system RAM" : "GT_NOGRAPH");
   else t_graph();
+  if (hostg) {  // a type the host group can't combine is refused on every rank (no rank left at a barrier); then it still works
+    Buf z(8);
+    const ncclResult_t r = ncclAllReduce(z.d, z.d, 1, ncclFloat8e4m3, ncclSum, g_comm, g_st);
+    report("fp8 all-reduce refused (a class through system RAM)", r == ncclSuccess ? 1 : 0, 1);
+    t_allreduce(ncclFloat32, ncclSum, 1000, true);
+  }
   t_split();
 
   printf("[rank %d] correctness: %ld checks, %ld failed\n", g_rank, g_checks, g_failed);

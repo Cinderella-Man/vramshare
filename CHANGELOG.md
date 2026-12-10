@@ -39,6 +39,10 @@
   combining: two cards as one group, an all-reduce of 64 MiB 13.9 ms instead of 18.1 (both on CPU lanes) and 19.6
   instead of 27.6 (one behind the chipset); DDP across five ranks about 10 % faster. Where the link between the vendors
   sets the pace (three cards, one of each kind on its own), little changes.
+- The path through system RAM, made safer after a review: a data type it can't combine (fp8) is refused on every rank
+  before any rank waits; an error on one rank stops the others' calls instead of leaving them waiting; `XCCL_TIMEOUT=0`
+  means no time limit at its start too; a too-small `/dev/shm` (a container without `--ipc host`) is an error at the
+  start instead of a crash later; a start that fails frees what it had set up.
 - `examples/train_pipe.py` starts its communicator at once (`device_id`), so the stages' sends go over it instead of a
   new two-rank communicator for every pair (PyTorch's lazy default): 5 communicators instead of 8 on three cards, 9
   instead of 14 on five ranks, a little less memory, the same losses (within their run-to-run variation). `--lazy` for
