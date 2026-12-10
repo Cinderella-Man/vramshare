@@ -64,6 +64,8 @@ COMMON=(MASTER_ADDR=127.0.0.1 "MASTER_PORT=${MASTER_PORT:-29513}" WORLD_SIZE=2 L
         PYTHONUNBUFFERED=1 "HF_HOME=$MODELS" "XCCL_TRANSPORT=${XCCL_TRANSPORT:-auto}"
         VLLM_ENABLE_V1_MULTIPROCESSING=0 VLLM_RPC_BASE_PATH=/tmp/vllm-ipc
         VLLM_PP_TRANSPORT=nccl    # the stages' hand-over through NCCL on both sides (vLLM picks per vendor otherwise)
+        VLLM_ROCM_ALL_GATHER_PYNCCL=1  # a ROCm vLLM build gathers through vLLM's NCCL wrapper like the CUDA side
+        # (with a build that reads it; otherwise tensor parallel stops at the first gather: docs/troubleshooting.md)
         "TORCH_DIST_USE_NCCL2=${TORCH_DIST_USE_NCCL2:-0}")  # PyTorch 2.15's new process group ("nccl2") does not
         # meet 2.14's at the start; the classic one, which both versions have, does (older versions ignore this)
 [ -n "${VLLM_PP_LAYER_PARTITION:-}" ] && COMMON+=("VLLM_PP_LAYER_PARTITION=$VLLM_PP_LAYER_PARTITION")

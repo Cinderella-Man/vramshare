@@ -819,6 +819,20 @@ bridge ([the steps](amd.md#pytorch-and-vllm-across-both-cards)):
 - **`a transfer timed out waiting for the peer (XCCL_TIMEOUT)`.** One side waited 300 seconds for the other. Look at
   the other side's output first: on a Radeon RX 400/500 the first start compiles its kernels for minutes.
   `XCCL_TIMEOUT=0` waits for ever.
+- **vLLM with tensor parallel: the NVIDIA side says `a transfer timed out waiting for the peer`, and ten minutes later
+  the AMD side says `retrieving ncclUniqueId from [0] via c10d key-value store ... wait timeout`.** vLLM built for ROCm
+  gathers results (first at the first logits) through PyTorch's own process group, which starts a second communicator;
+  vLLM built for CUDA gathers through its own NCCL wrapper and never joins it. Pipeline parallel is not affected. The
+  fix is one condition in vLLM's `vllm/distributed/device_communicators/cuda_communicator.py`, in `all_gather`: the
+  line `if current_platform.is_rocm():` becomes
+  `if current_platform.is_rocm() and os.environ.get("VLLM_ROCM_ALL_GATHER_PYNCCL", "0") != "1":` (with `import os` at
+  the top), so the AMD side uses the wrapper too when that variable is 1. `examples/run-pair.sh` and `run-group.sh` set
+  it on both sides; a vLLM without the change ignores it and stops as above. The change as a patch for vLLM 0.35.0,
+  also for an installed one (`patch -p1 -d <site-packages> < 0001-...patch`):
+  `vllm-project/vllm/next/other-chips/0001-...` of
+  [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/gfx803/vllm-project/vllm) (branch `gfx803`).
+  Our RX 400/500 image has the same change for its chip already.
 
 **How it was found:** an RTX 3080 and a Radeon RX 470 on the test machine, 2026-12-09
-([report](results/amd.md#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards)).
+([report](results/amd.md#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards)); the tensor-parallel stop
+with an RTX 3080 and a Radeon RX 6800 XT (vLLM 0.35 built for `gfx1030`), 2026-12-10.

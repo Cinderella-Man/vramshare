@@ -35,6 +35,10 @@
   job's out-of-memory kills are printed beside its memory peak. `examples/run-pair.sh` does the same for its two ranks
   (before, a rank that failed at its start, such as an AMD card the image has no kernels for, left the other one
   waiting for PyTorch's start-up timeout).
+- vLLM with tensor parallel across an NVIDIA and an AMD card stopped at the first logits: vLLM built for ROCm gathers
+  through a second communicator the CUDA side never joins. `examples/run-pair.sh` and `run-group.sh` set
+  `VLLM_ROCM_ALL_GATHER_PYNCCL=1`, which a vLLM with a one-line change reads
+  ([troubleshooting](docs/troubleshooting.md#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails)).
 - `examples/run-pair.sh` and `run-group.sh` pick the AMD side's image by the card's chip when `AMD_IMAGE` isn't set: an
   RX 400/500 this project's gfx803 image, a newer card AMD's own PyTorch image.
 - The bridge's path through system RAM (cards of one vendor without a shared library) overlaps its copies with its

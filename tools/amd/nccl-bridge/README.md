@@ -65,7 +65,10 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
   both wait for ever;
 - pipeline parallel on vLLM 0.35 needs the patch `vllm-project/vllm/next/patches/0002-...` of
   [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/gfx803) (branch `gfx803`) on the NVIDIA side
-  (`patch -p1 -d <site-packages> < 0002-...patch` on an installed vLLM 0.35.0). Our RX 470 image has it.
+  (`patch -p1 -d <site-packages> < 0002-...patch` on an installed vLLM 0.35.0). Our RX 470 image has it;
+- tensor parallel with a ROCm vLLM for another chip (an RX 6000): `VLLM_ROCM_ALL_GATHER_PYNCCL=1` on both sides and
+  the patch `vllm-project/vllm/next/other-chips/0001-...` of the same repository on the AMD side. Otherwise the AMD
+  side gathers through a second communicator the NVIDIA side never joins, and both wait at the first logits.
 
 ## Examples
 

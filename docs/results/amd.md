@@ -753,5 +753,39 @@ reached 64 °C, the RX 6800 XT 51 °C.
   system RAM 5 seconds after going idle, and back on waking); with `power/control` at `on` nothing moved and every run
   went through ([troubleshooting](../troubleshooting.md#the-machine-runs-out-of-memory-when-a-model-sits-idle-on-an-amd-card)).
 
-**Not tested:** vLLM (AMD's PyTorch image has none, and AMD's vLLM image is built for other AMD chips: its kernels
-skip `gfx1030`), the other RX 6000 cards, other boards.
+**vLLM 0.35 (2026-12-10).** AMD's PyTorch image has no vLLM, and AMD's vLLM image is built for other AMD chips: its
+own kernels skip `gfx1030`. On this card: vLLM 0.35.0 built for `gfx1030` on that image, with AMD's three `gfx1030`
+PyTorch packages added ([how](../amd/rx-6000.md#what-you-need-for-pytorch-and-vllm)). The RTX 3080 ran vLLM 0.35.0 (CUDA).
+`vllm_pair.py`, fp16, eager, four prompts of 48 tokens; every rank's tokens were the same as the RX 6800 XT alone.
+
+| Qwen3-0.6B | Generating, tokens per second | Reading a 768-token prompt, tokens per second |
+|---|---|---|
+| RTX 3080 alone | 77.6 | 14,104 |
+| RX 6800 XT alone | 56.1 | 9,484 |
+| Tensor parallel across both, through system RAM | 47.8 | 5,381 |
+| Tensor parallel across both, VRAMShare's memory sharing | 48.2 | 5,936 |
+| Pipeline parallel across both, through system RAM | 49.0 | 9,372 |
+| Pipeline parallel across both, VRAMShare's memory sharing | 49.8 | 9,684 |
+
+| Yi-1.5-6B (12 GB in fp16; too big for the RTX 3080 alone) | Generating, tokens per second | Reading a 768-token prompt, tokens per second |
+|---|---|---|
+| RX 6800 XT alone | 11.3 | 1,497 |
+| Pipeline parallel across both (12 layers on the RTX 3080, 20 on the RX 6800 XT), VRAMShare's memory sharing | 16.1 | 2,018 |
+| Tensor parallel across both, through system RAM | 28.9 | 1,052 |
+| Tensor parallel across both, VRAMShare's memory sharing | 28.9 | 1,113 |
+
+vLLM works across the two vendors here, but it is slow on this card: Yi-1.5-6B generated 11 tokens per second on the
+RX 6800 XT alone, where llama.cpp's Vulkan backend gives 35, and 29 across both cards, where llama.cpp's stock split
+gives 46. A model this small gains nothing from two cards. VRAMShare's memory sharing changed prompt reading by up to
+10 % and generation by up to 2 %. Two runs of the RTX 3080 alone differed in one of the four prompts' tokens, so fp16
+greedy output is not stable from run to run even on one card.
+
+**On the way, vLLM:**
+
+- **`invalid kernel file` at the first kernel.** AMD's vLLM image keeps PyTorch's GPU code in one package per chip and
+  ships none for `gfx1030`, although `torch.cuda.get_arch_list()` lists it. The three packages from AMD's index fixed it.
+- **Tensor parallel stopped at the first logits** (pipeline parallel ran). vLLM built for ROCm gathers through a second
+  communicator the CUDA side never joins; a one-line vLLM change behind `VLLM_ROCM_ALL_GATHER_PYNCCL=1`, which
+  `run-pair.sh` sets ([troubleshooting](../troubleshooting.md#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails)).
+
+**Not tested:** the other RX 6000 cards, other boards, vLLM with CUDA and HIP graphs on this card.

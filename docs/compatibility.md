@@ -259,7 +259,9 @@ card family: [amd/rx-6000.md](amd/rx-6000.md).
   - llama.cpp across both (stock): Qwen3.8-27B IQ4_XS at 31 tokens per second, against 9 on the RTX 3080 with the rest
     on the CPU; Q8_0 (27.7 GB) at 18.
   - Limits: keep the card awake with a model on it (an idle card moves its video memory into system RAM; on this 8 GB
-    machine that ran it out of memory); a single read of its memory from the RTX 3080 takes 10-18 µs. vLLM not tested
+    machine that ran it out of memory); a single read of its memory from the RTX 3080 takes 10-18 µs. vLLM 0.35 runs
+    across both (tensor and pipeline parallel, the same tokens as the RX 6800 XT alone) only in a build of your own for
+    this chip, and slowly: Yi-1.5-6B at 29 tokens per second against llama.cpp's 46
     ([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 - **CUDA P2P: not possible.** CUDA does not run on AMD cards.
 
