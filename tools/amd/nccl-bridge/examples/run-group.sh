@@ -30,12 +30,13 @@
 #                    containers with --memory
 #   GFX8             1: the three settings an RX 400/500 card needs, for every AMD card; 0: for none  default: for each card whose image is a gfx803 image
 #   MASTER_PORT      default: 29513
+#   FAIL_GRACE       seconds the other ranks get to stop by themselves after one failed, then they are stopped   default: 30
 #   TORCH_DIST_USE_NCCL2  PyTorch 2.15+: 0 (default here) keeps the classic process group, so 2.15 and 2.14 can meet
 #
 # Output: each rank's lines, prefixed [r<rank> nvidia:<i>] / [r<rank> amd:<i>]; the exit code is non-zero when any
 # rank failed.
 set -u
-[ $# -ge 1 ] || { sed -n 2,40p "$0"; exit 1; }
+[ $# -ge 1 ] || { sed -n 2,37p "$0"; exit 1; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)                 # tools/amd/nccl-bridge
 SCRIPT=$(realpath "$1"); shift
 SDIR=$(dirname "$SCRIPT")
@@ -71,7 +72,7 @@ echo "run-group.sh: $N ranks: $CARDS"
 COMMON=(MASTER_ADDR=127.0.0.1 "MASTER_PORT=${MASTER_PORT:-29513}" "WORLD_SIZE=$N" LOCAL_RANK=0 GLOO_SOCKET_IFNAME=lo
         PYTHONUNBUFFERED=1 "HF_HOME=$MODELS" "XCCL_TRANSPORT=${XCCL_TRANSPORT:-auto}" "XCCL_CACHE_DIR=$VCACHE"
         VLLM_ENABLE_V1_MULTIPROCESSING=0 VLLM_RPC_BASE_PATH=/tmp/vllm-ipc VLLM_PP_TRANSPORT=nccl
-        "TORCH_DIST_USE_NCCL2=${TORCH_DIST_USE_NCCL2:-0}")
+        "TORCH_DIST_USE_NCCL2=${TORCH_DIST_USE_NCCL2:-0}" "RUNGROUP_ID=rg$$")
 [ -n "${VLLM_PP_LAYER_PARTITION:-}" ] && COMMON+=("VLLM_PP_LAYER_PARTITION=$VLLM_PP_LAYER_PARTITION")
 [ -n "${XCCL_TIMEOUT:-}" ] && COMMON+=("XCCL_TIMEOUT=$XCCL_TIMEOUT")
 G8SET=(GPU_PINNED_MIN_XFER_SIZE=100000 HSA_ENABLE_SDMA=0 HSA_ENABLE_INTERRUPT=0)
@@ -83,8 +84,10 @@ if [ -n "${MEM_TOTAL:-}" ]; then  # one slice for every rank, its cap set as soo
   ( for i in $(seq 1 100); do
       systemctl set-property --runtime $SLICE MemoryMax=$MEM_TOTAL MemorySwapMax=0 2>/dev/null && exit 0; sleep 0.1
     done; echo "run-group.sh: could not cap $SLICE" ) &
-  PEAK=$(mktemp)
-  ( while :; do p=$(cat /sys/fs/cgroup/$SLICE/memory.peak 2>/dev/null) && echo $p > $PEAK; sleep 1; done ) &
+  PEAK=$(mktemp); OOMS=$(mktemp)
+  ( while :; do p=$(cat /sys/fs/cgroup/$SLICE/memory.peak 2>/dev/null) && echo $p > $PEAK
+      k=$(awk '/^oom_kill / {print $2}' /sys/fs/cgroup/$SLICE/memory.events 2>/dev/null) && [ -n "$k" ] && echo $k > $OOMS
+      sleep 1; done ) &
   SAMPLER=$!
 fi
 
@@ -113,18 +116,37 @@ for c in $CARDS; do
       MOUNTS=(-v "$HERE:$HERE:ro" -v "$SDIR:$SDIR:ro" -v "$MODELS:$MODELS" -v /tmp/vllm-ipc:/tmp/vllm-ipc -v "$CACHE:$CACHE"
               -v "$VCACHE:$VCACHE")
       [[ "${AMD_GROUP_LIB:-}" == /* ]] && MOUNTS+=(-v "$(dirname "$AMD_GROUP_LIB"):$(dirname "$AMD_GROUP_LIB"):ro")
-      ( docker run --rm --network host --ipc host --device=/dev/kfd --device=/dev/dri --group-add video \
+      ( docker run --rm --name rg$$-r$r --network host --ipc host --device=/dev/kfd --device=/dev/dri --group-add video \
           --security-opt seccomp=unconfined "${DM[@]}" "${EV[@]}" "${MOUNTS[@]}" "$img" \
           python3 -W ignore "$SCRIPT" "$@" 2>&1; echo $? > "$x" ) | sed -u "s/^/$tag/" &
     fi
   fi
   pids+=($!); r=$((r + 1))
 done
+# Fail fast: once a rank has exited with an error, the others get FAIL_GRACE seconds (30) to stop by themselves (the
+# library stops them within a second once its communicator has started), then they are stopped. Without this, a rank
+# that dies before the library starts (a container that doesn't start, an import error, a card that won't come up) left
+# the others waiting for a start-up timeout (PyTorch's, or the library's XCCL_INIT_TIMEOUT of 30 minutes).
+GRACE=${FAIL_GRACE:-30}; failedAt=-1; stopped=0
+while :; do
+  left=0; anyBad=0
+  for x in "${xs[@]}"; do e=$(cat "$x" 2>/dev/null); if [ -z "$e" ]; then left=$((left + 1)); elif [ "$e" != 0 ]; then anyBad=1; fi; done
+  [ $left = 0 ] && break
+  [ $anyBad = 1 ] && [ $failedAt -lt 0 ] && failedAt=$SECONDS
+  if [ $failedAt -ge 0 ] && [ $((SECONDS - failedAt)) -ge $GRACE ] && [ $stopped -lt 2 ]; then
+    [ $stopped = 0 ] && echo "run-group.sh: a rank failed and $left still run after ${GRACE} s: stopping them"
+    sig=$([ $stopped = 0 ] && echo TERM || echo KILL)
+    for p in $(grep -l -s -z -x "RUNGROUP_ID=rg$$" /proc/[0-9]*/environ | cut -d/ -f3); do kill -$sig $p 2>/dev/null; done
+    docker ps -q --filter "name=^rg$$-" | xargs -r docker kill > /dev/null 2>&1
+    stopped=$((stopped + 1)); failedAt=$((SECONDS - GRACE + 10))  # the KILL 10 s after the TERM
+  fi
+  sleep 1
+done
 for p in "${pids[@]}"; do wait $p; done
 if [ -n "$SLICE" ]; then
-  kill $SAMPLER 2>/dev/null
-  echo "run-group.sh: the job's memory peak $(( $(cat $PEAK 2>/dev/null || echo 0) >> 20 )) MiB of MEM_TOTAL $MEM_TOTAL"
-  rm -f $PEAK
+  sleep 1; kill $SAMPLER 2>/dev/null
+  echo "run-group.sh: the job's memory peak $(( $(cat $PEAK 2>/dev/null || echo 0) >> 20 )) MiB of MEM_TOTAL $MEM_TOTAL, out-of-memory kills: $(cat $OOMS 2>/dev/null || echo 0)"
+  rm -f $PEAK $OOMS
 fi
 codes=""; bad=0
 for x in "${xs[@]}"; do e=$(cat "$x" 2>/dev/null); e=${e:-1}; codes+="$e "; [ "$e" = 0 ] || bad=1; rm -f "$x"; done
