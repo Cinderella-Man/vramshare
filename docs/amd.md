@@ -443,8 +443,8 @@ CUDA_PY=~/venv-cuda/bin/python examples/run-group.sh examples/train_pipe.py --mo
 
 Expected: `... checks, 0 failed` from every card, then the layers each card took and a line per step with the loss.
 On a machine with little RAM, `MEM_TOTAL=6000M` (RAM minus a gigabyte or so) keeps the whole job under that cap, so it is
-stopped rather than the machine; with two different AMD cards, `AMD_IMAGE_0` and `AMD_IMAGE_1` give each card its own
-image (an RX 470 the RX 400/500 image, an RX 6800 XT AMD's). Such a pair can't share AMD's RCCL (it has no RX 400/500
+stopped rather than the machine; each AMD card runs in the image for its chip (an RX 470 the RX 400/500 image, an RX
+6800 XT AMD's), or the one `AMD_IMAGE_0`, `AMD_IMAGE_1` name. Such a pair can't share AMD's RCCL (it has no RX 400/500
 build), so the two talk to each other through system RAM, slower; the library chooses that by itself and prints
 why. The same holds for NVIDIA cards whose Pythons bring different NCCL versions; `XCCL_GROUP_LIB` pointing every
 NVIDIA card at one NCCL file keeps them on NCCL.
