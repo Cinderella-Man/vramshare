@@ -229,7 +229,8 @@ An AMD card beside an NVIDIA card, on the test rig's B550 board, NVIDIA's closed
   - Every copy checked word by word, 0 wrong.
   - llama.cpp's tensor parallel with VRAMShare ran Qwen3.8-27B across both: 22 tokens per second after a 32,000-token
     prompt, against 19 for stock llama.cpp split across the two and 4 for the RTX 3080 alone
-    ([one model across both cards](amd.md#one-model-across-both-cards)).
+    ([one model across both cards](amd.md#one-model-across-both-cards)). Stock tensor parallel's 7 was a stock bug
+    (fixed by a patch); with the fix it was not measured on this pair, and on an RX 6800 XT it matched VRAMShare's.
   - PyTorch and vLLM 0.35 across both cards with this repository's NCCL bridge: 471 of 471 PyTorch operations right,
     DDP and FSDP2 training, vLLM tensor and pipeline parallel with the RTX 3080's own tokens. Yi-1.5-6B, too big for
     vLLM on the RTX 3080, generated 37-40 tokens per second across both, against 5 with vLLM's CPU offload (llama.cpp

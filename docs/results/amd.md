@@ -155,6 +155,11 @@ for the RTX 3080, Vulkan for the RX 470). VRAMShare's tensor parallel added abou
 prompts and read prompts more slowly. A smaller model file on the RTX 3080 alone was the fastest of all. The machine
 has slow RAM (2 x 4 GB DDR4-2667), which sets the size of the gain.
 
+**Correction (2026-12-10):** stock tensor parallel's 7 tokens per second after a prompt was a bug in stock llama.cpp,
+not a limit of system RAM ([troubleshooting](../troubleshooting.md#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt)). On an RX 6800 XT pair, stock tensor parallel with the
+fix generated as fast as VRAMShare's. This pair was not measured again, so the 15 % is most likely tensor parallel's
+own gain over the layer split, not VRAMShare's.
+
 | | |
 |---|---|
 | Cards | RTX 3080 12 GB in the chipset slot (PCIe 3.0 x4); Radeon RX 470 4 GB in the CPU slot (PCIe 3.0 x16): layout B of the first report |
@@ -486,7 +491,8 @@ stock, llama.cpp-vramshare `c984f7b19`; tokens per second):
 | **tensor parallel, the sums in each other's VRAM (VRAMShare)** | 157 / 22.8 | **22.4 / 21.3 / 20.7** |
 
 The same as with the RTX 3080 behind the chipset (the second report: 21.5 against 7.3 after 32,512 tokens). The stock
-run ran out of video memory at 32K this time; on 2026-12-07 it fit.
+run ran out of video memory at 32K this time; on 2026-12-07 it fit. **Correction (2026-12-10):** the stock row's 7.3
+was a bug in stock llama.cpp ([troubleshooting](../troubleshooting.md#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt)); not measured again with the fix on this pair.
 
 **On the way:**
 
@@ -752,6 +758,21 @@ reached 64 °C, the RX 6800 XT 51 °C.
   `amdgpu` copied its video memory into the 8 GB of system RAM. A 0.6 GB model showed the move (687 MiB from VRAM to
   system RAM 5 seconds after going idle, and back on waking); with `power/control` at `on` nothing moved and every run
   went through ([troubleshooting](../troubleshooting.md#the-machine-runs-out-of-memory-when-a-model-sits-idle-on-an-amd-card)).
+
+**llama.cpp tensor parallel (2026-12-10).** Yi-1.5-6B f16, `-sm tensor -ts 1,1`, Vulkan on both cards, llama.cpp
+`aace1f594` with the patch `vulkan-allreduce-host-shrink` (without it stock tensor parallel fell to 16 tokens per second
+after a long prompt: a llama.cpp bug, [troubleshooting](../troubleshooting.md#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt)).
+`llama-server`, chat requests, tokens per second:
+
+| | Short prompt: generating | 3,013-token prompt: reading / generating |
+|---|---|---|
+| Stock split by layer (CUDA + Vulkan) | 45.3-45.4 | 2,483-2,567 / 42.3-43.5 |
+| Stock tensor parallel, the sums through system RAM | 48.6-49.3 | 1,345-1,367 / 46.1-47.4 |
+| **Tensor parallel, the sums in each other's VRAM (VRAMShare)** | **49.7-50.4** | 1,612-1,641 / **48.2-48.3** |
+
+VRAMShare's memory sharing made tensor parallel's prompts about 20 % faster and its generation 2-4 % faster. Against
+the stock split by layer, tensor parallel generated about 11 % faster and read prompts about 35 % slower: for a long
+prompt with a short answer, the split by layer finished first.
 
 **vLLM 0.35 (2026-12-10).** AMD's PyTorch image has no vLLM, and AMD's vLLM image is built for other AMD chips: its
 own kernels skip `gfx1030`. On this card: vLLM 0.35.0 built for `gfx1030` on that image, with AMD's three `gfx1030`

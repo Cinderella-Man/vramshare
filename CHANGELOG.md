@@ -39,6 +39,13 @@
   through a second communicator the CUDA side never joins. `examples/run-pair.sh` and `run-group.sh` set
   `VLLM_ROCM_ALL_GATHER_PYNCCL=1`, which a vLLM with a one-line change reads
   ([troubleshooting](docs/troubleshooting.md#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails)).
+- llama.cpp tensor parallel with an AMD card fell to a third of its generation speed after a long prompt: a llama.cpp
+  bug (its system-RAM buffer never shrank, and AMD's driver re-checks it at every submission), fixed by the patch
+  `vulkan-allreduce-host-shrink` of Cinderella-Man/patches
+  ([troubleshooting](docs/troubleshooting.md#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt)).
+  Earlier pages credited VRAMShare with generation gains after long prompts on the RX 470 pair, measured against stock
+  with this bug: with the fix, on an RX 6800 XT pair, VRAMShare's gain is prompts (+20 %), generation +2-4 %. The RX 470
+  pages now say so beside their numbers.
 - vLLM for an RX 6000 card in one command: `tools/vllm-rocm-build` of Cinderella-Man/patches builds vLLM 0.35 for
   `gfx1030` on AMD's vLLM image ([RX 6000](docs/amd/rx-6000.md#what-you-need-for-pytorch-and-vllm)). Links to that
   repository now point at its `main` branch, which holds everything.

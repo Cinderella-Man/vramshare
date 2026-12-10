@@ -578,8 +578,10 @@ each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it
   work in the library ([more than two cards](#more-than-two-cards)), so far tested with NVIDIA cards only, one of them
   playing the AMD card.
 - **Not needed to run one model across both cards.** Stock llama.cpp already splits a model across an NVIDIA and an
-  AMD card. VRAMShare adds a tensor-parallel mode that is about 15 % faster at generating after very long prompts,
-  and slower at reading them ([the comparison](#one-model-across-both-cards)).
+  AMD card. VRAMShare lets llama.cpp's tensor parallel exchange its sums through the cards' memory: on an RX 6800 XT
+  pair that read prompts about 20 % faster and generated 2-4 % faster than stock tensor parallel, once a stock bug that
+  slowed generation after long prompts is fixed ([the comparison](#one-model-across-both-cards),
+  [the bug](troubleshooting.md#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt)).
 - **A small AMD card fills up quickly** ([RX 400/500](amd/rx-400-500.md#known-problems)).
 
 <a id="moved-from-this-page"></a>

@@ -28,6 +28,7 @@
 | An AMD card imports an NVIDIA card's memory, then its first copy fails: `Not enough memory for command submission`, `VK_ERROR_DEVICE_LOST` | [An AMD card cannot use an NVIDIA card's memory](#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission) |
 | An NVIDIA card reads an AMD card's memory at about 0.5 GB/s, whatever the size | [Reading an AMD card behind the chipset](#reading-an-amd-card-behind-the-chipset-about-05-gbs) |
 | llama.cpp across an NVIDIA and an AMD card generates at a few tokens per second; the AMD card's `mem_info_gtt_used` grew | [llama.cpp with an AMD card: generation crawls](#llamacpp-with-an-amd-card-generation-crawls-at-about-5-tokens-a-second) |
+| llama.cpp `-sm tensor` with an AMD card generates at a third of its speed after a long prompt, and stays there | [llama.cpp tensor parallel with an AMD card: generation falls](#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt) |
 | The machine slows down and stops answering while a model sits idle on an AMD card; the kernel log says `Out of memory: Killed process`; the AMD card's `mem_info_gtt_used` grows as `mem_info_vram_used` falls | [Out of memory with a model idle on an AMD card](#the-machine-runs-out-of-memory-when-a-model-sits-idle-on-an-amd-card) |
 | PyTorch or the NCCL bridge across an NVIDIA card and an RX 6000 (or newer) card: wrong values from about 4 MB up with `XCCL_TRANSPORT=vram` or `vram2`, right through system RAM | [Wrong results card to card with an RX 6000](#wrong-results-card-to-card-with-an-rx-6000-or-newer) |
 | PyTorch 2.15 on the AMD card and an older PyTorch on the NVIDIA card: both wait at the start, then `bootstrap socket ... Connection timed out` or `Failed to recv, got 0 bytes` from `ProcessGroupNCCL2` | [PyTorch 2.15 beside an older PyTorch](#pytorch-215-beside-an-older-pytorch-both-sides-wait-at-the-start) |
@@ -698,6 +699,27 @@ known yet.
 
 **How it was found:** an RTX 3080 and a Radeon RX 470, Qwen3.8-27B, 2026-12-07: 5 tokens per second without `-ts`,
 28 with `-ts 11,2` ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
+
+## llama.cpp tensor parallel with an AMD card: generation falls to a third after a long prompt
+
+**You see:** llama.cpp with `-sm tensor` on Vulkan, an AMD card among the cards, generates at full speed after short
+prompts. After one prompt of a few hundred tokens or more, generation drops (49 → 16 tokens per second on an RTX 3080 +
+RX 6800 XT) and stays low, even for later short prompts. `llama-bench` does not show it: it generates without a prompt
+first.
+
+**What it means:** a bug in llama.cpp itself, not a limit of the cards or of system RAM. llama.cpp's tensor parallel
+adds the cards' sums in a buffer in system RAM that grows to the largest exchange and never shrinks. On an AMD card
+the kernel driver re-checks every page of that buffer each time llama.cpp sends the card work, a few hundred times per
+generated token.
+
+**What to do:** build llama.cpp with the patch `vulkan-allreduce-host-shrink` of
+[Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp/patches/vulkan-allreduce-host-shrink),
+which shrinks the buffer back after the prompt. Or split by layer (llama.cpp's default), which does not use the buffer.
+
+**How it was found:** an RTX 3080 and a Radeon RX 6800 XT, Yi-1.5-6B f16, 2026-12-10: after a 3,000-token prompt in
+`llama-server`, 16 tokens per second without the patch, 47 with it; `bpftrace` showed the driver's page checks taking
+over half of each second ([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+Earlier comparisons with the Radeon RX 470 measured stock tensor parallel with this bug.
 
 ## The machine runs out of memory when a model sits idle on an AMD card
 
