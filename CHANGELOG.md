@@ -45,7 +45,8 @@
   ([troubleshooting](docs/troubleshooting.md#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt)).
   Earlier pages credited VRAMShare with generation gains after long prompts on the RX 470 pair, measured against stock
   with this bug: with the fix, on an RX 6800 XT pair, VRAMShare's gain is prompts (+20 %), generation +2-4 %. The RX 470
-  pages now say so beside their numbers.
+  pages now say so beside their numbers. The RX 6800 XT's 27B long chats, measured again with the fix: tensor
+  parallel's 21 % over the split by layer is its own; VRAMShare adds 1-3 % to generation, 12-16 % to prompts.
 - `examples/run-pair.sh` and `run-group.sh`: `AMD_TUNABLEOP=1` turns on PyTorch's TunableOp on the AMD side, its
   choices kept in the cache folder. vLLM on an RX 6800 XT generated 2.7 times faster with it (Yi-1.5-6B: 11 → 30 tokens
   per second alone, 29 → 49 across an RTX 3080 and the RX 6800 XT)

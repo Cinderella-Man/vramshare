@@ -689,8 +689,18 @@ After 32,500 tokens VRAMShare's tensor parallel generates 21 % faster than the s
 stock tensor parallel; it reads prompts about 30 % more slowly than the stock split. With the RX 470 the same mode gave
 22.4 after 32,500 tokens against 7.3 for stock tensor parallel. **Correction (2026-12-10):** stock tensor parallel's 7.3
 was a llama.cpp bug ([troubleshooting](../troubleshooting.md#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt)); with the fix, stock tensor parallel generated as fast as
-VRAMShare's on Yi-1.5-6B (below). This 27B model was not measured again, so the 21 % is most likely tensor parallel's
-own gain over the split by layer.
+VRAMShare's on Yi-1.5-6B (below), and on this 27B model, measured again in one session (2026-12-10, generating /
+reading the prompt):
+
+| Setup | Generating after 512 / 4K / 16K / 32.5K tokens | Reading the prompt |
+|---|---|---|
+| Stock layer split, CUDA + Vulkan, `-ts 3,4` | 30.9 / 30.3 / 26.7 / 23.9 | 630 / 817 / 755 / 654 |
+| Stock tensor parallel, with the fix (`vulkan-allreduce-host-shrink`) | 30.4 / 30.1 / 29.6 / 28.6 | 463 / 498 / 459 / 411 |
+| Stock tensor parallel, with llama.cpp's own fix (PR #34027) | 30.4 / 30.0 / 29.4 / 28.3 | 442 / 491 / 453 / 407 |
+| **VRAMShare's tensor parallel** | **31.2 / 31.0 / 30.2 / 28.9** | 539 / 575 / 521 / 461 |
+
+So the 21 % over the split by layer after 32,500 tokens is tensor parallel's own gain. VRAMShare adds 1-3 % to its
+generation and 12-16 % to its prompt reading; the split by layer still reads prompts fastest.
 
 **Training a model too big for the RTX 3080 with layers on the RX 6800 XT** (`train_big.py --mode pair --amd-layers K`,
 Qwen3-0.6B with its own output layer, 0.75 B parameters, 12 GB of AdamW state; random token ids, 16,384 tokens a step,
