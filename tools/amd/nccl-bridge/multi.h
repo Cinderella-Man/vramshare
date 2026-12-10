@@ -20,6 +20,9 @@
 #include <link.h>
 #include <sys/stat.h>
 
+#include <condition_variable>
+#include <memory>
+
 struct VLib {  // the vendor's own library, for the ranks of one class
   void* h = nullptr;
   std::string path;
@@ -498,9 +501,40 @@ static ncclResult_t multi_connect(ncclComm* c, Multi* m, uint64_t nonce) {
       return fail(ncclSystemError, "start-up: no unique id for class %d from rank 0", k);
     }
   }
-  if (needLib) {
+  if (needLib && getenv("XCCL_TEST_DIE_AT_GROUP")) _exit(9);  // test: a rank that dies as its group starts
+  if (needLib && mode[m->myCls] == 'h') {  // the host group's start watches t_initWake itself
     MCHK(vchk(m, m->lib->CommInitRank(&m->vcomm, (int)m->mem[m->myCls].size(), vid[m->myCls], m->grank[m->me]),
               "the group's ncclCommInitRank"));
+  } else if (needLib) {
+    // The vendor's start can't be interrupted: when a rank dies during it, NCCL's bootstrap root waits for it forever
+    // (2026-12-10: rank 0 still waiting after 300 s; rank 1 gave up after 61 s). So it runs on a thread of its own,
+    // and this thread waits for it or for a rank's death (t_initWake): then the start fails at once and the vendor's
+    // start is left behind (the process ends on that error anyway; a communicator it makes later is not used).
+    struct Job { std::mutex mu; std::condition_variable cv; bool done = false; ncclResult_t r = ncclInternalError; void* comm = nullptr; };
+    auto job = std::make_shared<Job>();
+    VLib* lib = m->lib;
+    const int k = (int)m->mem[m->myCls].size(), gr = m->grank[m->me], dev = c->dev;
+    const ncclUniqueId id = vid[m->myCls];
+    std::thread([job, lib, k, gr, dev, id] {
+      (void)GPU(SetDevice)(dev);  // NCCL works on the calling thread's device
+      void* comm = nullptr;
+      const ncclResult_t r = lib->CommInitRank(&comm, k, id, gr);
+      std::lock_guard<std::mutex> g(job->mu);
+      job->r = r;
+      job->comm = comm;
+      job->done = true;
+      job->cv.notify_all();
+    }).detach();
+    std::unique_lock<std::mutex> lk(job->mu);
+    while (!job->cv.wait_for(lk, std::chrono::milliseconds(100), [&] { return job->done; })) {
+      if (init_cancelled())
+        return fail(ncclRemoteError, "a rank exited while the %s cards' group started: the start stops (the vendor "
+                                     "library's own start is left behind)", m->myCls ? "AMD" : "NVIDIA");
+      if (past(t_deadline))
+        return fail(ncclSystemError, "the %s cards' group did not start within XCCL_INIT_TIMEOUT", m->myCls ? "AMD" : "NVIDIA");
+    }
+    m->vcomm = job->comm;
+    MCHK(vchk(m, job->r, "the group's ncclCommInitRank"));
   }
   // the pairs, every rank in the same order: (a, b) ascending
   m->pair.assign(m->n, nullptr);

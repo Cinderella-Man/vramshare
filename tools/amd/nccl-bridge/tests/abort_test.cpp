@@ -124,8 +124,8 @@ int main(int argc, char** argv) {
     if (rank == 1) { sleep(30); return 0; }  // never calls on either
     // a call on the first communicator, so it has run work (an abort keeps such a communicator's memory)
     gpuStream_t s1, s2;
-    GPU(StreamCreateWithFlags)(&s1, GPU(StreamNonBlocking));
-    GPU(StreamCreateWithFlags)(&s2, GPU(StreamNonBlocking));
+    (void)GPU(StreamCreateWithFlags)(&s1, GPU(StreamNonBlocking));
+    (void)GPU(StreamCreateWithFlags)(&s2, GPU(StreamNonBlocking));
     ncclAllReduce(d, d, 1024, ncclFloat32, ncclSum, comm, s1);   // waits for rank 1 too
     ncclAllReduce(d + 2048, d + 2048, 1024, ncclFloat32, ncclSum, comm2, s2);
     sleep(1);
@@ -159,13 +159,13 @@ int main(int argc, char** argv) {
     const int n = 1 << 18;
     float* h = (float*)malloc(n * sizeof(float));
     for (int i = 0; i < n; i++) h[i] = (float)(i % 100) + rank;
-    GPU(Memcpy)(d, h, n * sizeof(float), GPU(MemcpyHostToDevice));
+    (void)GPU(Memcpy)(d, h, n * sizeof(float), GPU(MemcpyHostToDevice));
     if (rank == 1) sleep(2);
     ncclAllReduce(d, d, n, ncclFloat32, ncclSum, comm, nullptr);
     auto t0 = std::chrono::steady_clock::now();
     ncclCommDestroy(comm);  // rank 0: right away, while the call still waits for rank 1
     double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    GPU(Memcpy)(h, d, n * sizeof(float), GPU(MemcpyDeviceToHost));
+    (void)GPU(Memcpy)(h, d, n * sizeof(float), GPU(MemcpyDeviceToHost));
     int bad = 0;
     for (int i = 0; i < n; i++) bad += h[i] != 2.0f * (i % 100) + 1;
     printf("rank %d: destroy returned after %.2f s; %d of %d values wrong\n", rank, el, bad, n);
@@ -179,7 +179,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   gpuStream_t s;
-  GPU(StreamCreateWithFlags)(&s, GPU(StreamNonBlocking));
+  (void)GPU(StreamCreateWithFlags)(&s, GPU(StreamNonBlocking));
   auto t0 = std::chrono::steady_clock::now();
   if (mode == "queued") {
     const double tmo = getenv("XCCL_TIMEOUT") ? atof(getenv("XCCL_TIMEOUT")) : 300;
