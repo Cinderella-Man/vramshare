@@ -183,7 +183,7 @@ what it read ("block 0, channel 0, receiving: the peer's data: waited for 4, rea
 | `graph_test` | calls captured in CUDA / HIP graphs and replayed with new inputs, the way vLLM decodes |
 | `split_test` | `ncclCommSplit`, one-rank communicators, groups on two streams, destroyed streams |
 | `abort_test` | `timeout`, `abort`, `exit`, `destroy`, `queued`, `abort2`, `splitabort`, `reinit`: what happens when the other side stops taking part |
-| `group_test` | any number of ranks (`RANK`, `WORLD_SIZE`): every collective, seven data types, every root, send and receive rings, all-to-all, split, against values on the CPU; then the time of an all-reduce |
+| `group_test` | any number of ranks (`RANK`, `WORLD_SIZE`): every collective, seven data types, every root, send and receive rings, all-to-all, split, all-reduces captured in a CUDA / HIP graph and replayed, against values on the CPU; then the time of an all-reduce |
 
 Run each as two processes with the same id file: `RANK=0 build-cuda/xccl_test /tmp/id quick` on the NVIDIA side and
 `RANK=1 build-hip/xccl_test /tmp/id quick` on the AMD side (in its container, with `/tmp` shared). Expected:

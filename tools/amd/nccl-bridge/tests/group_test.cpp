@@ -338,6 +338,47 @@ static void t_gather(size_t n, int root) {
   report(what, w, n * g_n);
 }
 
+// all-reduces captured in a graph (vLLM's decode), replayed with new inputs: a small one (the leaders' way) and a large
+// one (slices, overlapped on the library's own streams, forked and joined inside the capture)
+static void t_graph() {
+  const size_t ns = 1000, nl = (4u << 20) + 7;
+  Buf a(ns * 4), b(nl * 4);
+  gpuStream_t cs;
+  GC(GPU(StreamCreateWithFlags)(&cs, GPU(StreamNonBlocking)));
+  // a warm-up outside the capture (the library's streams and buffers are made here)
+  NC(ncclAllReduce(a.d, a.d, ns, ncclFloat32, ncclSum, g_comm, cs));
+  NC(ncclAllReduce(b.d, b.d, nl, ncclFloat32, ncclSum, g_comm, cs));
+  GC(GPU(StreamSynchronize)(cs));
+  GPU(Graph_t) g;
+  GPU(GraphExec_t) ge;
+  GC(GPU(StreamBeginCapture)(cs, GPU(StreamCaptureModeRelaxed)));
+  NC(ncclAllReduce(a.d, a.d, ns, ncclFloat32, ncclSum, g_comm, cs));
+  NC(ncclAllReduce(b.d, b.d, nl, ncclFloat32, ncclSum, g_comm, cs));
+  GC(GPU(StreamEndCapture)(cs, &g));
+#if defined(__HIPCC__)
+  GC(hipGraphInstantiate(&ge, g, nullptr, nullptr, 0));
+#else
+  GC(cudaGraphInstantiate(&ge, g, 0));
+#endif
+  size_t wrong = 0, total = 0;
+  for (int rep = 0; rep < 5; rep++) {
+    std::vector<char> ha(ns * 4), hb(nl * 4);
+    for (size_t i = 0; i < ns; i++) put(ha, i, ncclFloat32, val(g_rank, i + rep, ncclFloat32));
+    for (size_t i = 0; i < nl; i++) put(hb, i, ncclFloat32, val(g_rank, i + 3 * rep, ncclFloat32));
+    a.up(ha);
+    b.up(hb);
+    GC(GPU(GraphLaunch)(ge, cs));
+    GC(GPU(StreamSynchronize)(cs));
+    wrong += compare(a.down(), ncclFloat32, ns, [&](size_t i) { double x = 0; for (int r = 0; r < g_n; r++) x += val(r, i + rep, ncclFloat32); return x; });
+    wrong += compare(b.down(), ncclFloat32, nl, [&](size_t i) { double x = 0; for (int r = 0; r < g_n; r++) x += val(r, i + 3 * rep, ncclFloat32); return x; });
+    total += ns + nl;
+  }
+  GC(GPU(GraphExecDestroy)(ge));
+  GC(GPU(GraphDestroy)(g));
+  GC(GPU(StreamDestroy)(cs));
+  report("all-reduces in a captured graph (1000 and 4 M + 7 floats), 5 replays", wrong, total);
+}
+
 static void t_split() {  // two colors: even and odd ranks; reversed keys
   ncclComm_t sub = nullptr;
   NC(ncclCommSplit(g_comm, g_rank % 2, -g_rank, &sub, nullptr));
@@ -420,6 +461,7 @@ int main(int argc, char** argv) {
   t_alltoall(1000);
   t_alltoall(1 << 18);
   t_alltoallv();
+  t_graph();
   t_split();
 
   printf("[rank %d] correctness: %ld checks, %ld failed\n", g_rank, g_checks, g_failed);
