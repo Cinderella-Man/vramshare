@@ -124,6 +124,10 @@ every rank, then `exit: 0 0 0`. `--rows` gives each card its own share of every 
 weighted so the training is the same as one card on all the rows. `MEM_CAP` keeps each rank under a memory cap, for a
 machine with little RAM.
 
+A rank that exits without ending the job (a crash, an out-of-memory kill) is noticed by the others within a second:
+their waiting calls stop and every later call fails ("a rank of this communicator exited"), instead of waiting for
+PyTorch's watchdog.
+
 The vendor's own library: `XCCL_GROUP_LIB` (NVIDIA) or `AMD_GROUP_LIB` (AMD) in `run-group.sh`, or by default the one
 that came with the rank's PyTorch. PyTorch loads that one itself at `import torch`, where its calls would meet this
 library's; so the library loads a private copy of it, made once in `~/.cache/vramshare` (about 240 MB for NCCL) and

@@ -433,6 +433,24 @@ int main(int argc, char** argv) {
   printf("[rank %d] %s, communicator of %d ranks up in %.2f s\n", g_rank, prop.name, g_n, initS);
   fflush(stdout);
 
+  if (getenv("GT_DIE")) {  // a crash: that rank exits at once; the others' calls must fail within seconds, not hang
+    const int d = atoi(getenv("GT_DIE"));
+    if (g_rank == d) { usleep(500000); printf("[rank %d] exiting without destroying the communicator\n", g_rank); fflush(stdout); _exit(9); }
+    Buf z(16 << 20);
+    auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 2000; i++) {
+      ncclResult_t r = ncclAllReduce(z.d, z.d, 4 << 20, ncclFloat32, ncclSum, g_comm, g_st);
+      GPU(Error_t) e = GPU(StreamSynchronize)(g_st);
+      double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      if (r != ncclSuccess || e != GPU(Success)) {
+        printf("[rank %d] after rank %d's exit: the call failed after %.1f s (%s)\n", g_rank, d, sec,
+               r != ncclSuccess ? ncclGetErrorString(r) : GPU(GetErrorString)(e));
+        return 3;
+      }
+    }
+    printf("[rank %d] after rank %d's exit: 2000 calls without an error (it was not noticed)\n", g_rank, d);
+    return 4;
+  }
   std::vector<size_t> sizes = quick ? std::vector<size_t>{1, 1000, 65536} : std::vector<size_t>{1, 1000, 262144, (4u << 20) + 3};
   for (ncclDataType_t t : {ncclFloat32, ncclFloat16, ncclBfloat16, ncclInt32, ncclInt64, ncclFloat64, ncclInt8})
     for (size_t n : sizes) {
