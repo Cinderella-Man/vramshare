@@ -176,3 +176,17 @@ patched `libcuda`: [the P2P guide's issues](https://github.com/Cinderella-Man/ho
   direct GPU-to-GPU Vulkan all-reduce for llama.cpp, on Intel Xe.
 - [noon-at-cgn/geforce-bar1-resize](https://github.com/noon-at-cgn/geforce-bar1-resize): the larger memory window of the
   Turing cards (used now through [the fork](https://github.com/Cinderella-Man/geforce-bar1-resize)).
+
+## License
+
+VRAMShare is free to use, change and share under the [MIT license](LICENSE).
+
+Two parts follow the code they belong to:
+
+- `tools/amd/amdgpu_nv_peer.c`, the module on the AMD side, is under the [GPL, version 2](LICENSES/GPL-2.0.txt). It
+  uses kernel functions that only GPL modules may use.
+- The changes to NVIDIA's driver sources (`scripts/boot/*.diff`, `patches/*.diff`) are under the MIT license, like
+  the NVIDIA files they change.
+
+The projects under `tools/` that are separate repositories (llama.cpp, NVIDIA's kernel modules, the NCCL fork) keep
+their own licenses.

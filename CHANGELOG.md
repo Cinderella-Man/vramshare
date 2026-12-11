@@ -5,6 +5,12 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-11
+
+- **A license**: VRAMShare is under the MIT license ([LICENSE](LICENSE)). `tools/amd/amdgpu_nv_peer.c` stays under the
+  GPL, version 2 ([LICENSES/GPL-2.0.txt](LICENSES/GPL-2.0.txt)). The changes to NVIDIA's driver sources are MIT, like
+  the files they change ([README](README.md#license)).
+
 ## 2026-12-10
 
 - `tools/which-setup.py` names the CUDA P2P guide's chip shim, with its values, for two different chips of one
