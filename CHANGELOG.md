@@ -7,13 +7,15 @@
 
 ## 2026-12-11
 
-- `tools/which-setup.py --test --report` prints a report of the machine in the shape the results pages use (cards, board, software, each pair), and the issue form "Report your machine" asks for it.
+- `tools/which-setup.py --test --report` prints a report of the machine in the shape the results pages use (cards,
+  board, software, each pair), and the issue form "Report your machine" asks for it.
 - **The CUDA layer** ([docs/cuda-layer.md](docs/cuda-layer.md), [tools/cuda-layer](tools/cuda-layer/README.md)):
   programs keep NVIDIA's own NCCL and still go card to card, with no NCCL fork. A library in front of NVIDIA's
   `libcuda` answers the calls for sharing memory through VRAMShare and passes every other call on. On three RTX 3090s
-  with NVIDIA's stock driver 615: GPT training 30 % faster on three cards, vLLM 10-39 %, llama.cpp's prompts 26 %,
-  as fast as real CUDA P2P; three hours of load with every answer the same
-  ([results](docs/results/cuda-layer.md)). `tools/cuda-layer/check.sh` checks it on your cards. Experimental.
+  with NVIDIA's stock driver 615: GPT training 30 % faster on three cards, vLLM 10-39 %, llama.cpp's prompts 26 %;
+  vLLM and llama.cpp as fast as with real CUDA P2P; three hours of load with every answer the same
+  ([results](docs/results/cuda-layer.md)). `tools/cuda-layer/check.sh` checks it on your cards, and
+  `tools/which-setup.py` names it next to the NCCL fork. Experimental.
 - **A license**: VRAMShare is under the MIT license ([LICENSE](LICENSE)). `tools/amd/amdgpu_nv_peer.c` stays under the
   GPL, version 2 ([LICENSES/GPL-2.0.txt](LICENSES/GPL-2.0.txt)). The changes to NVIDIA's driver sources are MIT, like
   the files they change ([README](README.md#license)).
