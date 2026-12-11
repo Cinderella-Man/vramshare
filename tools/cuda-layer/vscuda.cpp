@@ -140,7 +140,7 @@ bool g_vk_hostvisible = false;
 int g_vk_dedicated = 1;      // dedicated allocations (above); VRAMSHARE_CUDA_VK_DEDICATED=0: only when required
 unsigned g_vk_usage = 0;      // tests: VRAMSHARE_CUDA_VK_USAGE=<VkBufferUsageFlags>, 0: the default set
 // Allocations above this are built from pieces of at most this size (VRAMShare's export maps a dma-buf as one
-// scatterlist entry, whose length is 32-bit, so it refuses 4 GiB and more). VRAMSHARE_CUDA_PIECE_MIB (tests: small pieces).
+// scatterlist entry, whose length is 32-bit, so it refuses 4 GiB and more). VRAMSHARE_CUDA_PIECE_MIB (tests: small pieces; under 4096).
 size_t g_piece = 2ull << 30;
 bool g_pool = true;  // cudaMallocAsync from the default pool served from the layer's memory (VRAMSHARE_CUDA_POOL=0 off)
 bool g_peercopy = true;  // stage 3 (with stage 2): VRAMSHARE_CUDA_PEERCOPY=0 stages copies between cards as stage 2 did
@@ -276,7 +276,7 @@ __attribute__((constructor)) void vs_init() {
   const char* vu = getenv("VRAMSHARE_CUDA_VK_USAGE");
   if (vu && *vu) g_vk_usage = (unsigned)strtoul(vu, nullptr, 0);
   const char* pm = getenv("VRAMSHARE_CUDA_PIECE_MIB");
-  if (pm && atoll(pm) > 0) g_piece = (size_t)atoll(pm) << 20;
+  if (pm && atoll(pm) > 0 && atoll(pm) < 4096) g_piece = (size_t)atoll(pm) << 20;  // under 4 GiB: see g_piece
   const char* po = getenv("VRAMSHARE_CUDA_POOL");
   g_pool = !(po && *po && atoi(po) == 0);
   const char* pc = getenv("VRAMSHARE_CUDA_PEERCOPY");

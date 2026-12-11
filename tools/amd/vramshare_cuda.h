@@ -82,6 +82,8 @@ inline std::string export_rm_fd(int dev, int dmabufFd, Import& out, int* xfd) {
   off_t size = lseek(dmabufFd, 0, SEEK_END);
   lseek(dmabufFd, 0, SEEK_SET);
   if (size <= 0) return "lseek on the dma-buf failed";
+  // NVIDIA's driver imports only dma-bufs under 4 GiB: say so here, with a clear message.
+  if ((uint64_t)size >= (4ull << 30)) return "the dma-buf is 4 GiB or larger; NVIDIA's driver imports only smaller ones: share it in pieces";
   out.size = (size_t)size;
   std::string node = render_node(dev);
   if (node.empty()) return "no render node for CUDA device " + std::to_string(dev);
