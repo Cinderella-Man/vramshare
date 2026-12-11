@@ -35,7 +35,7 @@
 | Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | RTX 2060 6 GB, GTX 1650 SUPER 4 GB | as the eleventh, the RTX 2060 in place of the GTX 1070 Ti | every mix with the RTX 2060 (six), vLLM across all four | 2026-12-10 | works | [twelfth](#rtx-2060-gtx-1650-super-rx-6800-xt-rx-470) |
 | Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | Tesla V100 32 GB, RTX 2060 6 GB | as the twelfth, the V100 in place of the GTX 1650 SUPER, GSP on | the V100 and the RTX 2060 together beside the AMD cards (three mixes) | 2026-12-10 | works | [thirteenth](#tesla-v100-rtx-2060-rx-6800-xt-rx-470) |
 | Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | RTX 3060 12 GB, RTX 3090 24 GB | as the thirteenth, the RTX 3060 and RTX 3090 in place of the V100 and the RTX 2060 | every mix of the four (nine) | 2026-12-10 | works | [fourteenth](#rtx-3060-rtx-3090-rx-6800-xt-rx-470) |
-| Radeon AI PRO R9700 32 GB | RTX 3090 Ti 24 GB | both on CPU lanes: the R9700 PCIe 5.0 x16, the RTX 3090 Ti PCIe 4.0 x8; Ryzen 9 9950X | a reader's machine: memory sharing both ways, AMD video memory as storage, HIP kernels on the NVIDIA card's memory | 2026-12-11 | works | [fifteenth](#r9700-rtx-3090-ti) |
+| Radeon AI PRO R9700 32 GB | RTX 3090 Ti 24 GB | both on CPU lanes: the R9700 PCIe 5.0 x8, the RTX 3090 Ti PCIe 4.0 x8; Ryzen 9 9950X | a reader's machine: memory sharing both ways, AMD video memory as storage, HIP kernels on the NVIDIA card's memory | 2026-12-11 | works | [fifteenth](#r9700-rtx-3090-ti) |
 
 <a id="radeon-rx-470--rtx-3080-12-gb"></a>
 ## Radeon RX 470 + RTX 3080 12 GB, AMD B550 board (works with limits)
@@ -1278,14 +1278,14 @@ cards used up to 2.8 GB of swap beside the 8 GB of RAM.
 ## Radeon AI PRO R9700 + RTX 3090 Ti: a reader's RX 9000-family card (works)
 
 **In short:** a reader's Radeon AI PRO R9700 (RDNA 4, the RX 9000 family) and RTX 3090 Ti read and write each other's
-video memory at 13-14 GB/s, as fast as the RTX 3090 Ti's x8 slot carries, every word checked. As storage, the R9700's
+video memory at 13-14 GB/s, as fast as the RTX 3090 Ti's PCIe 4.0 x8 link carries, every word checked. As storage, the R9700's
 memory served the RTX 3090 Ti's random reads as fast as system RAM. RDNA 4 needed one more hook in `amdgpu_nv_peer`,
 which the reader wrote: without it the AMD card's writes into the NVIDIA card arrived after the signal that said they
 were there.
 
 | | |
 |---|---|
-| Cards | AMD Radeon AI PRO R9700 32 GB (`gfx1201`), PCIe 5.0 x16, CPU lanes; NVIDIA GeForce RTX 3090 Ti 24 GB, PCIe 4.0 x8, CPU lanes, its clock capped at 1,770 MHz |
+| Cards | AMD Radeon AI PRO R9700 32 GB (`gfx1201`), PCIe 5.0 x8 (x16 only to the switch on the card), CPU lanes; NVIDIA GeForce RTX 3090 Ti 24 GB, PCIe 4.0 x8, CPU lanes, its clock capped at 1,770 MHz |
 | Board | Ryzen 9 9950X; the board was not named |
 | Software | Ubuntu 26.04, kernel 7.0.0-48, Secure Boot on (both modules signed with a MOK); NVIDIA 620.73.04 open (Ubuntu's packages) with VRAMShare's `nvidia-drm` change applied to the installed source; ROCm 7.10 (HIP); `amdgpu_nv_peer` with the RDNA 4 hook |
 | Who, when | router0mail, [pull request 3](https://github.com/Cinderella-Man/vramshare/pull/3); 2026-12-11 |
@@ -1302,7 +1302,7 @@ were there.
 | The same, cached (gives wrong data) | 14.30 / 14.33 |
 | HIP kernels on pinned system RAM, for comparison | 28.56 / 28.91 |
 
-A small copy took 2.43 µs from the RTX 3090 Ti and 1.45 µs from the R9700. The RTX 3090 Ti's x8 slot caps every route
+A small copy took 2.43 µs from the RTX 3090 Ti and 1.45 µs from the R9700. The RTX 3090 Ti's PCIe 4.0 x8 link caps every route
 between the cards at about 13-14 GB/s.
 
 **On the way:**
