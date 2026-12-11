@@ -7,6 +7,10 @@
 
 ## 2026-12-11
 
+- `tools/which-setup.py` judges "VRAMShare's option at every boot" by what the next boot loads (the `nvidia-drm` that
+  modprobe resolves, and the option in modprobe's configuration), so the P2P guide's boot install with VRAMShare's
+  change counts; before, it said "loaded by hand (gone after a reboot)" there. Run as a normal user it says that the
+  option's value needs root to read, instead of "not loaded".
 - **Driver 620.73.04.** Ubuntu's archive no longer has 615.71.09, so the guide installs `nvidia-driver-620-open`. Its
   manual build of `nvidia-drm` (step 6) now applies VRAMShare's change as a patch to a copy of the installed source,
   as `vramshare-boot` does; the patch written for 615 fits 620 unchanged. The boot install with CUDA P2P

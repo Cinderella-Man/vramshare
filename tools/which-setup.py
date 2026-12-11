@@ -114,6 +114,21 @@ def run(cmd, timeout=60):
         return ''
 
 
+def boot_option():
+    """What the next boot of this kernel does about VRAMShare's option, whichever install put the module there: the
+    nvidia-drm that modprobe resolves (modinfo -n) and whether it has peer_vidmem_dmabuf, and whether modprobe's
+    configuration (modprobe -c: every /etc/modprobe.d file) sets it. 'how' is 'p2p' for the P2P guide's boot install
+    (updates/p2p: its build with VRAMShare's change, procedure step 16c), 'vramshare-boot' for VRAMShare's own (updates/
+    vramshare, or updates/drmshare from before the rename), '' for anything else (the stock module, or none found)."""
+    path = run(['modinfo', '-n', 'nvidia-drm']).strip()
+    has = bool(path) and 'peer_vidmem_dmabuf' in run(['modinfo', '-F', 'parm', path])
+    sets = any(re.match(r'options\s+nvidia[-_]drm\s.*\bpeer_vidmem_dmabuf=(1|y|Y)\b', l)
+               for l in run(['modprobe', '-c']).splitlines())
+    how = 'p2p' if '/updates/p2p/' in path else \
+        'vramshare-boot' if re.search(r'/updates/(vramshare|drmshare)/', path) else ''
+    return {'on': has and sets, 'has': has, 'sets': sets, 'how': how}
+
+
 def pci_name(bdf):
     out = run(['lspci', '-s', bdf])
     return out.split(': ', 1)[1].strip() if ': ' in out else ''
@@ -512,8 +527,14 @@ def main():
     m = re.search(r'(\d+)\.(\d+)(\.\d+)?', version[0]) if loaded else None
     driver = m.group(0) if m else ''
     branch = int(m.group(1)) if m else None
-    vramshare = sysread('/sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf') == 'Y'
+    # The option's file is root-only (mode 0400): None when it exists and cannot be read (the loaded nvidia-drm has the
+    # option; its value needs root), else whether it says Y.
+    optfile = '/sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf'
+    vramshare = (sysread(optfile) == 'Y') if os.access(optfile, os.R_OK) or not os.path.exists(optfile) else None
     boot = vramshare_boot()
+    bootopt = boot_option()
+    if bootopt['on']:  # the P2P guide's boot install with VRAMShare's change counts as much as vramshare-boot's
+        boot = True
     cpuinfo = sysread('/proc/cpuinfo')[:2000]
     intel = 'GenuineIntel' in cpuinfo
     ubuntu = 'ubuntu' in sysread('/etc/os-release').lower()
@@ -542,7 +563,9 @@ def main():
     print((f'Driver {driver}, NVIDIA\'s {mods} kernel modules' +
            (f' (CUDA {ver(drv_cuda)} and older)' if drv_cuda else '') if loaded else 'No NVIDIA driver loaded') +
           f'. VRAMShare\'s option (peer_vidmem_dmabuf): ' +
-          ('loaded, installed for every boot' if vramshare and boot else 'loaded by hand (gone after a reboot)'
+          ((('in the loaded nvidia-drm; whether it is on needs root (sudo cat ' + optfile + ')') +
+            (', installed for every boot' if boot else '')) if vramshare is None else
+           'loaded, installed for every boot' if vramshare and boot else 'loaded by hand (gone after a reboot)'
            if vramshare else 'not loaded, installed for the next boot' if boot else 'not loaded') + '. '
           f'CPU: {"Intel" if intel else "AMD" if "AuthenticAMD" in cpuinfo else "other"}.\n')
     for g in gpus:
@@ -907,11 +930,21 @@ def main():
                   ('closed driver 580 (Volta, Pascal and Maxwell need it)' if old else 'driver 580, 595, 615 or 620') +
                   f' ({VRAMSHARE}/blob/main/docs/{page})' +
                   ('' if branch_ok else f'; driver {driver or "none"} ({mods} modules) is loaded now'))
-            print(f'  {"[done]" if boot else "[optional]"} VRAMShare\'s nvidia-drm at every boot: its scripts/vramshare-boot '
-                  f'builds it, installs it next to the stock one and keeps it in step with kernel and driver updates '
-                  f'({VRAMSHARE}/blob/main/docs/boot-install.md)' +
-                  ('; installed but not loaded yet: reboot' if boot and not vramshare else
-                   '; installed, but not for this kernel: sudo vramshare-boot check' if boot is False else ''))
+            if bootopt['how'] == 'p2p':  # VRAMShare rides on the P2P guide's boot install; vramshare-boot must not go beside it
+                print(f'  {"[done]" if bootopt["on"] else "[optional]"} VRAMShare\'s nvidia-drm at every boot: through the '
+                      f'P2P guide\'s boot install, its build with VRAMShare\'s change '
+                      f'({P2P_GUIDE}/blob/main/docs/procedure.md, step 16c; not vramshare-boot beside it)' +
+                      ('; installed but not loaded yet: reboot' if bootopt['on'] and vramshare is False else
+                       '; the option is not set: echo \'options nvidia-drm peer_vidmem_dmabuf=1\' | sudo tee '
+                       '/etc/modprobe.d/vramshare.conf' if bootopt['has'] and not bootopt['sets'] else
+                       '; its nvidia-drm has no VRAMShare change: rebuild it with the change (step 16c)'
+                       if not bootopt['has'] else ''))
+            else:
+                print(f'  {"[done]" if boot else "[optional]"} VRAMShare\'s nvidia-drm at every boot: its scripts/vramshare-boot '
+                      f'builds it, installs it next to the stock one and keeps it in step with kernel and driver updates '
+                      f'({VRAMSHARE}/blob/main/docs/boot-install.md)' +
+                      ('; installed but not loaded yet: reboot' if boot and vramshare is False else
+                       '; installed, but not for this kernel: sudo vramshare-boot check' if boot is False else ''))
             noaccess = [g for g in gpus if g.render is False]
             render_ok = False if noaccess else (True if all(g.render for g in known) else None)
             root = os.geteuid() == 0
@@ -1012,7 +1045,8 @@ def print_report(gpus, pairs, driver, open_modules, drv_cuda, vramshare, boot, t
     print(f'| Software | {osname}, kernel {os.uname().release}, NVIDIA driver {driver or "not loaded"}'
           f'{" (open kernel modules)" if open_modules else " (closed kernel modules)" if driver else ""}'
           f'{", CUDA " + ver(drv_cuda) if drv_cuda else ""}; VRAMShare\'s option '
-          f'{"loaded" if vramshare else "not loaded"}{", installed for every boot" if boot else ""} |')
+          f'{"loaded" if vramshare else "not known (run as root)" if vramshare is None else "not loaded"}'
+          f'{", installed for every boot" if boot else ""} |')
     print(f'| Who, when | [your GitHub name, or "anonymous"], {time.strftime("%Y-%m-%d")} |\n')
     print('**Result:**\n')
     for p in pairs:
