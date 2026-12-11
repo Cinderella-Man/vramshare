@@ -1278,10 +1278,10 @@ cards used up to 2.8 GB of swap beside the 8 GB of RAM.
 ## Radeon AI PRO R9700 + RTX 3090 Ti: a reader's RX 9000-family card (works)
 
 **In short:** a reader's Radeon AI PRO R9700 (RDNA 4, the RX 9000 family) and RTX 3090 Ti read and write each other's
-video memory at 13-14 GB/s, as fast as the RTX 3090 Ti's PCIe 4.0 x8 link carries, every word checked. As storage, the R9700's
-memory served the RTX 3090 Ti's random reads as fast as system RAM. RDNA 4 needed one more hook in `amdgpu_nv_peer`,
-which the reader wrote: without it the AMD card's writes into the NVIDIA card arrived after the signal that said they
-were there.
+video memory at 13-14 GB/s, as fast as the RTX 3090 Ti's PCIe 4.0 x8 link carries, every word checked. As storage, the
+R9700's memory served the RTX 3090 Ti's random reads as fast as system RAM. RDNA 4 needed one more hook in
+`amdgpu_nv_peer`, which the reader wrote: without it the AMD card's writes into the NVIDIA card arrived after the signal
+that said they were there.
 
 | | |
 |---|---|
@@ -1302,8 +1302,8 @@ were there.
 | The same, cached (gives wrong data) | 14.30 / 14.33 |
 | HIP kernels on pinned system RAM, for comparison | 28.56 / 28.91 |
 
-A small copy took 2.43 µs from the RTX 3090 Ti and 1.45 µs from the R9700. The RTX 3090 Ti's PCIe 4.0 x8 link caps every route
-between the cards at about 13-14 GB/s.
+A small copy took 2.43 µs from the RTX 3090 Ti and 1.45 µs from the R9700. The RTX 3090 Ti's PCIe 4.0 x8 link caps every
+route between the cards at about 13-14 GB/s.
 
 **On the way:**
 

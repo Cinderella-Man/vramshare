@@ -324,9 +324,9 @@ splitter (2026-12-10).
 A reader's machine: a Ryzen 9 9950X with both cards on CPU lanes, the R9700 at PCIe 5.0 x8 and the RTX 3090 Ti at
 PCIe 4.0 x8; Ubuntu 26.04, NVIDIA's driver 620 open, Secure Boot on (2026-12-11).
 
-- **VRAMShare: works.** Each card reads and writes the other's memory, every word checked, at 13-14 GB/s, the RTX
-  3090 Ti's PCIe 4.0 x8 link being the limit; only the R9700's copy engine reads the RTX 3090 Ti's memory slowly (1.8 GB/s; its
-  kernels read at 13). As storage for the RTX 3090 Ti's random reads the R9700's memory was as fast as system RAM.
+- **VRAMShare: works.** Each card reads and writes the other's memory, every word checked, at 13-14 GB/s, the RTX 3090
+  Ti's PCIe 4.0 x8 link being the limit; only the R9700's copy engine reads the RTX 3090 Ti's memory slowly (1.8 GB/s;
+  its kernels read at 13). As storage for the RTX 3090 Ti's random reads the R9700's memory was as fast as system RAM.
   An RDNA 4 card needs `amdgpu_nv_peer` from 2026-12-11 on, which maps the NVIDIA card's memory uncached for it
   ([results](results/amd.md#r9700-rtx-3090-ti)).
 - **Not tested:** PyTorch, vLLM and llama.cpp across the pair.
