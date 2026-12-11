@@ -65,7 +65,9 @@ Three hours of load ended with every answer the same and nothing leaked.
 and 6.60 GB/s (0 wrong in 1.5 GB per pair); GPT training 431 -> 392 ms per step on two cards and 685-694 -> 531-534 on
 three; the deterministic run's final weights bit for bit the same with and without the layer, and the same hash as on
 2026-12-03; vLLM 273 / 4,611 / 7,185 / 9,094 tokens/s without the layer and 300 / 6,074 / 9,857 / 11,884 with it at 1
-/ 32 / 64 / 128 streams. 0 driver errors.
+/ 32 / 64 / 128 streams. The three hours of load again: 201 rounds of vLLM serving (64,320 requests) with every
+round's answers the same, speed and memory flat; 4,000 FSDP training steps at 658 ms per step (654 on 2026-12-03); the
+2,000 deterministic steps bit for bit the same with and without the layer. 0 driver errors.
 
 **On the way:** llama.cpp crashed at start through the first build: the layer and its NVML stand-in shared one table
 of addresses. Fixed before any number above. Two containers on the host network clashed on one name; fixed and
