@@ -166,7 +166,8 @@ It is memory sharing, not CUDA P2P: CUDA itself still sees no peer access ([how 
 ## Problems and reports
 
 **Tell us how it went on your cards, working or not.** Every report goes into the compatibility table, and a failure
-saves the next owner of the same board an evening. Include the output of `python3 tools/which-setup.py`.
+saves the next owner of the same board an evening. Include the output of `python3 tools/which-setup.py --test --report`:
+it ends with a report of your machine in the shape of the results pages.
 
 VRAMShare, the NCCL fork (it has no tracker of its own) and llama.cpp-vramshare:
 [this repository's issues](https://github.com/Cinderella-Man/vramshare/issues). CUDA P2P, the patched driver and the
