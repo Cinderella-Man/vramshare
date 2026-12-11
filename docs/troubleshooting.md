@@ -853,7 +853,7 @@ sudo rmmod amdgpu_nv_peer; sudo insmod tools/amd/amdgpu_nv_peer.ko
 sudo dmesg | grep amdgpu_nv_peer | tail -3
 ```
 
-Expected: `imports of NVIDIA VRAM mapped uncached (gmc_v10_0_get_vm_pte)` (or `gmc_v11_0`). Then the test passes on
+Expected: `imports of NVIDIA VRAM mapped uncached (gmc_v10_0_get_vm_pte)` (or `gmc_v11_0`, or `gmc_v12_0` on an RX 9000 or Radeon AI PRO R9700). Then the test passes on
 every route.
 
 **How it was found:** a Radeon RX 6800 XT with an RTX 3080, 2026-12-09: 61 to 189 of the test's 1,106 checks failed on
