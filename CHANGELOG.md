@@ -7,6 +7,9 @@
 
 ## 2026-12-11
 
+- Troubleshooting: [copies at 1.7 GB/s where the slot carries 13](docs/troubleshooting.md#copies-between-cards-at-17-gbs-where-the-slot-carries-13-a-card-that-sat-idle). An NVIDIA
+  card with nothing to do drops its PCIe link to generation 1, and another card's copies into its memory do not wake
+  it; holding its memory clock (`nvidia-smi -lmc`) for the job brings the full speed back.
 - **Driver 580**: the manual build of `nvidia-drm` ([guide](docs/guide.md#6-build-vramshares-nvidia-drm) step 6,
   [volta-dmabuf.md](docs/volta-dmabuf.md#v2-build-nvidia-drm-with-the-option) V2) applies VRAMShare's change as a
   patch to a copy of the installed source, as the 620 route and `vramshare-boot` do, instead of copying three files

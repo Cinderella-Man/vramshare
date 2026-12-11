@@ -16,6 +16,7 @@
 | Two cards on two CPU sockets of a server (an X99, X79 or ProLiant with two Xeons): slower with VRAMShare than without it | [Two cards on two CPU sockets](#two-cards-on-two-cpu-sockets-slower-than-system-ram) |
 | The whole machine freezes and resets; the next boot logs `data fabric sync flood` | [The machine resets](#the-machine-resets-data-fabric-sync-flood) |
 | A card on an x1 riser falls off the bus when the driver starts: `Xid 79`, `GPU has fallen off the bus`, `RmInitAdapter failed` | [A card on a PCIe x1 riser](#a-card-on-a-pcie-x1-riser-falls-off-the-bus-xid-79-when-the-driver-starts-it) |
+| Copies between two cards at 1.7 GB/s (or 3.4, or 6.9) where the slot carries 13, changing from run to run; `nvidia-smi` shows a card in `P8`, link generation 1 | [A card that sat idle](#copies-between-cards-at-17-gbs-where-the-slot-carries-13-a-card-that-sat-idle) |
 | A Vulkan program finds no NVIDIA card, or `VK_ERROR_INITIALIZATION_FAILED`, on a machine with no desktop | [Vulkan finds no NVIDIA card](#vulkan-finds-no-nvidia-card-on-a-machine-with-no-desktop) |
 | The kernel log fills with `dmaAllocMapping_GM107` lines while a model loads, or `VK_ERROR_OUT_OF_DEVICE_MEMORY` | [Static BAR1](#vulkan-the-kernel-log-fills-with-dmaallocmapping_gm107-cant-alloc-va-space) |
 | `peer_vidmem_dmabuf` is missing after a reboot with the boot install: `No such file or directory`, `unknown parameter 'peer_vidmem_dmabuf' ignored`, `no common memory type` | [Boot install](#boot-install-after-a-reboot-peer_vidmem_dmabuf-is-missing) |
@@ -338,6 +339,45 @@ the card: raised later, it is not used):
 
 At 5 GT/s the link keeps resending damaged packets, which PCIe does by itself, so the data still arrives right, but
 there is no margin left; 2.5 GT/s is the safe setting for this riser.
+
+## Copies between cards at 1.7 GB/s where the slot carries 13: a card that sat idle
+
+**You see:** copies into or out of another card's memory through VRAMShare run far slower than the slot allows, and
+the speed changes from run to run: on a PCIe 4.0 x8 slot 1.7 GB/s, sometimes 3.4 or 6.9, other times 13. While the copy
+runs, a card involved shows `P8` and link generation `1`:
+
+```bash
+nvidia-smi --query-gpu=index,pstate,pcie.link.gen.current --format=csv
+```
+
+**What it means:** a GeForce card that has had nothing to do for some seconds drops to its lowest power state, and its
+PCIe link drops with it: generation 1 in `P8`, generation 2 in `P5`. Another card's copies into or out of its memory do
+not count as work for it, and neither do its own copy engine's, so it stays down for the whole copy. A program that
+keeps the card busy keeps it up; a card used only as storage, or only through Vulkan, goes down. An open CUDA context
+holds the card up for about 18 seconds after its last work, no longer. Each link generation is half the next: on an x8
+slot about 1.7, 3.4, 6.9 and 13.2 GB/s. Real CUDA P2P has the same.
+
+**What to do:** hold the memory clock up on each NVIDIA card in the copy that has nothing else to do, while the job
+runs, then let it go (`1` is the card's number in `nvidia-smi`):
+
+```bash
+sudo nvidia-smi -i 1 -lmc 9751,9751
+# ... the job ...
+sudo nvidia-smi -i 1 -rmc
+```
+
+Take the top `Memory` value of `nvidia-smi -i 1 -q -d SUPPORTED_CLOCKS`. Expected: the query above shows `P0` and the
+slot's link generation (4 on PCIe 4.0) during the copy, and the copy runs at full speed. It costs power while held: an
+idle RTX 3090 drew 100 W with its memory clock at the top (9751 MHz) against 10 W asleep; one step down (5001 MHz) it
+kept full speed at 73 W (`P3`). Locking only the graphics clock (`-lgc`) is not enough: the card goes to `P5` and
+generation 2. A driver reload or a reboot drops the lock. An AMD card kept awake as [the AMD guide](amd.md) says
+(`power/control` set to `on`) keeps its link at full speed by itself.
+
+**How it was found:** three RTX 3090s on PCIe 4.0 x8 slots, 2026-12-11: one card's copy engine into an idle card's
+memory through VRAMShare at 1.68 GB/s (`P8`, generation 1), 3.35 with the idle card's graphics clock locked (`P5`,
+generation 2), 13.2 with its memory clock locked; real CUDA P2P into a card idle for 30 seconds at 1.68, and 13.2 with
+the memory clock locked. A Radeon RX 6800 XT copying out of an idle RTX 3090 on a PCIe 3.0 x4 port: 0.84 GB/s, 3.28 with
+the 3090's memory clock locked; the RX 6800 XT's own link stayed at full speed. Every word right in every run.
 
 ## Vulkan finds no NVIDIA card on a machine with no desktop
 
