@@ -7,6 +7,10 @@
 
 ## 2026-12-11
 
+- Results: [SeedVR2 with a faster BlockSwap](docs/results/cuda-layer.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works).
+  A patch for SeedVR2 copies the next block in while the current one computes and drops the copy back: upscaling from
+  system RAM in half the time, from the second card 18 % less (through the layer with `backend:native`, as over real
+  P2P). With RAM to spare, RAM is then as fast as the second card.
 - The CUDA layer's copies between cards no longer queue behind a program's computation on the receiving card: its copy
   streams run at the highest priority, and its buffer for copies of NVIDIA's own memory has four slots used in turn.
   A block of a model copied in while the card computes (SeedVR2 with a block-prefetch patch) arrives in about the

@@ -25,7 +25,7 @@ a stock driver real P2P's speed. Three cards need one NCCL setting for it ([step
 | **llama.cpp** built with NCCL, `-sm tensor` | prompts 26 % faster, generation 8 % (three cards) | prompts 13 % faster, generation 6 % |
 | **Moving a tensor to the other card** (PyTorch's `.to()`, `cudaMemcpyPeer`) | 2.2 times as fast between two CPU-lane slots, 1.6 times with a card behind the chipset | right in every mode |
 | **NCCL itself** (one all-reduce) | 12-21 % less time on two CPU-lane cards, 23-38 % with the chipset card, 27-53 % on three | 15-28 % faster |
-| **Video upscaling** (SeedVR2 7B, which runs in ComfyUI, with its model kept on the second card) | the upscaling in 12-34 % less time than with the model in system RAM, as over real P2P; the whole clip 3-13 % sooner ([two cards, stock driver 620](results/cuda-layer.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works)) | not measured |
+| **Video upscaling** (SeedVR2 7B, which runs in ComfyUI, with its model kept on the second card) | the upscaling in 12-34 % less time than with the model in system RAM, as over real P2P; the whole clip 3-13 % sooner ([two cards, stock driver 620](results/cuda-layer.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works)). With [our BlockSwap patch](https://github.com/Cinderella-Man/patches/tree/main/numz/ComfyUI-SeedVR2_VideoUpscaler) both get faster and RAM catches up: the second card then pays only when RAM cannot hold the model | not measured |
 
 What does not get faster:
 
@@ -35,6 +35,9 @@ What does not get faster:
   [NCCL fork](nccl.md) is 8-9 % faster on prompts than the layer. Its own route uses the cards' copy engines.
 - **Video upscaling's encoding and decoding of the frames**: SeedVR2 runs them on the working card alone, so only its
   upscaling gains. A 33-frame clip finished 3-6 % sooner, a 99-frame clip 13 %.
+- **Video upscaling with SeedVR2's BlockSwap patch, on a machine with RAM to spare**: system RAM is then as fast as
+  the second card (720p: 8.9 s against 10.8). Through the layer, start it with `PYTORCH_CUDA_ALLOC_CONF=backend:native`
+  ([results](results/cuda-layer.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works)).
 - **Small messages**: the NCCL fork's kernels finish 4-256 KiB all-reduces 24-45 % sooner than NCCL over real P2P.
   The layer gives NVIDIA's NCCL real P2P's speed, not more.
 

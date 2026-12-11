@@ -168,6 +168,25 @@ the memory free, but encoding and decoding ran 45 % slower. The cause was SeedVR
 NVIDIA's own pool and still sends the copies between cards through VRAMShare ([changelog](../../CHANGELOG.md),
 2026-12-11). Every number above is with the current layer.
 
+**With a faster BlockSwap (later the same day).** A patch for SeedVR2
+([Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/numz/ComfyUI-SeedVR2_VideoUpscaler))
+copies the next block in while the current one computes and no longer copies blocks back. It speeds up every column,
+and system RAM gains the most. Upscaling in seconds, the same model, clip and cards, NVIDIA's patched driver with the
+layer acting on every pair (as on the stock driver above), outputs bit for bit the same:
+
+| Clip | Blocks in system RAM | Second card, real P2P | **Second card, the layer** | The layer with `backend:native` |
+|---|---|---|---|---|
+| 720p, 33 frames | 8.9 | 10.8 | **12.4** | **10.8** |
+| 1080p, 33 frames | 17.8 | 20.0 | **21.1** | **19.9** |
+| 720p, 99 frames | 26.2 | 25.6 | **29.6** | **25.5** |
+
+- **With the patch, start SeedVR2 with `PYTORCH_CUDA_ALLOC_CONF=backend:native` through the layer.** Its copies then
+  go straight into the layer's memory, as fast as over real P2P. With SeedVR2's own choice, `cudaMallocAsync`, they
+  take the layer's detour for NVIDIA's own memory, which costs 15 %.
+- **On a machine with RAM to spare, system RAM is then as good as the second card**: faster for one batch, because the
+  second card first has to receive the whole model, and about 15 % slower per further batch. The second card is for a
+  machine whose RAM cannot hold the model.
+
 **Not tested:** a smaller working card (12-16 GB), the case BlockSwap is for; SeedVR2's 3B model; ComfyUI's own
 interface (the command line runs the same code); other models that park blocks on another card; a card behind the
 chipset holding the blocks; the Tesla V100 + RTX 3090.
