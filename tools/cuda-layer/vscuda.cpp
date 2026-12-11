@@ -1741,8 +1741,12 @@ static bool s2_free(CUdeviceptr dptr) {
 // ---------------------------------------------------------------------------------------------------------------
 // Stream-ordered allocations: cudaMallocAsync from a card's default (or current) pool served from the
 // layer's memory when stage 2 is on: blocks out of chunks of stage 2 memory (32 MiB, or the request), so copies between
-// cards reach them (stage 3) and a plain copy between cards works. A freed block waits for an event on its stream before
-// it is handed out again; when Vulkan has no room, finished frees are taken back and empty chunks given back, once.
+// cards reach them (stage 3) and a plain copy between cards works. A block over 32 MiB gets a chunk of its own, reused
+// only by a block at least 7/8 its size, and small blocks share the 32 MiB chunks only: a freed large block is a free
+// chunk, which a trim (cuMemPoolTrimTo, or Vulkan out of room) gives back. Without that, small blocks settled in the
+// rest of large chunks and kept gigabytes out of reach (queue 317: SeedVR2 out of memory with 22 GB in the pool).
+// A freed block waits for an event on its stream before it is handed out again; when Vulkan has no room, finished frees
+// are taken back and empty chunks given back, once.
 // During graph capture, and for explicit pools, NVIDIA's own (its pool access between cards needs real P2P).
 struct PoolState {
   std::vector<CUdeviceptr> chunks;
@@ -1780,9 +1784,18 @@ static void pool_reclaim(PoolState& ps, bool wait) {
 static bool pool_take(PoolState& ps, size_t size, CUdeviceptr* p) {
   CUdeviceptr bc = 0;
   size_t bo = 0, bs = SIZE_MAX;
-  for (auto& c : ps.freel)
+  const bool big = size > kPoolChunk;
+  for (auto& c : ps.freel) {
+    const size_t cs = g_malloc[c.first].size;
+    if (big) {  // a whole free chunk of its own, at most 1/8 larger than the block
+      if (c.second.size() != 1 || c.second.begin()->first != 0 || c.second.begin()->second != cs) continue;
+      if (cs < size || cs - size > size / 8) continue;
+    } else if (cs != kPoolChunk) {
+      continue;  // small blocks only in the shared 32 MiB chunks
+    }
     for (auto& f : c.second)
       if (f.second >= size && f.second < bs) { bc = c.first; bo = f.first; bs = f.second; }
+  }
   if (!bc) return false;
   auto& fl = ps.freel[bc];
   fl.erase(bo);
@@ -1962,7 +1975,7 @@ VS_EXPORT CUresult cuMemPoolTrimTo(CUmemoryPool pool, size_t keep) {
     std::lock_guard<std::recursive_mutex> lk(g_mu);
     for (auto& ps : g_pools)
       if (is_default_pool(pool, ps.first)) {
-        pool_reclaim(ps.second, false);
+        pool_reclaim(ps.second, true);  // frees still in flight too: a trim follows a synchronize or a failed allocation
         pool_trim(ps.second, keep);
       }
   }

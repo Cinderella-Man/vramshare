@@ -131,6 +131,11 @@ Start the program without the layer in `LD_LIBRARY_PATH`. Nothing was installed 
   NCCL are faster all the same.
 - **One address valid on two cards in one process is not possible.** Code written for that (rare in frameworks) gets
   NVIDIA's "not supported", as without the layer.
+- **PyTorch's `cudaMallocAsync` allocator** (some programs choose it: SeedVR2's command line sets
+  `PYTORCH_CUDA_ALLOC_CONF=backend:cudaMallocAsync`) goes through the layer's own pool, which is slower than PyTorch's
+  usual allocator when the sizes keep changing: SeedVR2's VAE ran about 45 % longer. Start such a program with
+  `PYTORCH_CUDA_ALLOC_CONF=backend:native`: the same results, the copies between cards through the layer, the rest at
+  full speed.
 - **A copy between cards inside `torch.cuda.graph`** fails to capture, as it does over real P2P.
 - **Atomics between cards** are exact at system scope and not at device scope, as over real P2P on PCIe.
 - **Containers** work, two at once too. Each needs NVIDIA's container runtime with the graphics capability
@@ -146,6 +151,7 @@ Start the program without the layer in `LD_LIBRARY_PATH`. Nothing was installed 
 | `VRAMShare's nvidia-drm option is off` | VRAMShare is not loaded yet: [guide.md](guide.md), steps 6 and 7 |
 | `you are not in the render group` | `sudo usermod -aG render $USER`, then log in again |
 | `the layer does not carry this pair` | the two cards share one chipset slot path, or sit on two older Intel CPU sockets, where system RAM is faster. Run `VRAMSHARE_CUDA_DEBUG=1 tools/cuda-layer/tests/bin/vscuda_test 0 1 64 1` to see the reason |
+| A PyTorch program is slower through the layer outside its copies between cards, and prints `[cudaMallocAsync]` lines | `PYTORCH_CUDA_ALLOC_CONF=backend:native` ([Limits](#limits)) |
 | `via SHM` with three or more cards | `NCCL_P2P_LEVEL=SYS` ([above](#three-or-more-cards)) |
 | vLLM: "Custom allreduce is disabled" | `VRAMSHARE_CUDA_IPC=1 VLLM_SKIP_P2P_CHECK=0`, and delete vLLM's cache files (step 3) |
 | `build.sh`: `vulkan/vulkan.h: No such file` | `sudo apt install libvulkan-dev`, or `VKINC=<folder with vulkan/vulkan.h>` |

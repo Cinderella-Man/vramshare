@@ -7,6 +7,11 @@
 
 ## 2026-12-11
 
+- The CUDA layer's pool for `cudaMallocAsync` gives back what a program frees: a block over 32 MiB gets a chunk of its
+  own, so a freed one is returned when the program trims its pool or Vulkan runs out of room. Before, small blocks
+  settled in large chunks, and a PyTorch program on `cudaMallocAsync` (SeedVR2) could run out of memory with gigabytes
+  held in the pool. Such programs are fastest with `PYTORCH_CUDA_ALLOC_CONF=backend:native`
+  ([cuda-layer.md](docs/cuda-layer.md#limits)).
 - Troubleshooting: [copies at 1.7 GB/s where the slot carries 13](docs/troubleshooting.md#copies-between-cards-at-17-gbs-where-the-slot-carries-13-a-card-that-sat-idle). An NVIDIA
   card with nothing to do drops its PCIe link to generation 1, and another card's copies into its memory do not wake
   it; holding its memory clock (`nvidia-smi -lmc`) for the job brings the full speed back.
