@@ -32,6 +32,10 @@
 
 **Run your program**
 
+- [`cuda-layer/`](cuda-layer/README.md): VRAMShare's CUDA layer, a library in front of NVIDIA's `libcuda` that lets
+  NVIDIA's own NCCL, PyTorch and vLLM go card to card without the NCCL fork; `check.sh` checks it on your cards
+  ([docs/cuda-layer.md](../docs/cuda-layer.md)).
+
 - [`vllm-volta`](vllm-volta): vLLM tensor parallelism with a Tesla V100 beside newer cards, for volta-forever's
   release v0.1.6. It starts a process per card, the V100's through volta-forever, for `vllm serve` or your own
   program. volta-forever's `main` needs no script: vLLM's own start, every card through `vf`

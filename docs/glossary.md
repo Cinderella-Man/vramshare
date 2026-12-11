@@ -57,8 +57,15 @@ switches it on.
 
 A second way to remove the detour, for cards CUDA will not pair: cards of different generations, a Tesla V100 or
 older card beside a newer one, or an NVIDIA card beside an AMD Radeon card. One card's video memory is handed to the other card, which then copies into it
-directly. CUDA itself still sees no peer access, so programs reach it through Vulkan or through VRAMShare's NCCL
-fork. [VRAMShare](https://github.com/Cinderella-Man/vramshare) sets it up.
+directly. CUDA itself still sees no peer access, so programs reach it through Vulkan, through VRAMShare's NCCL
+fork, or through its CUDA layer. [VRAMShare](https://github.com/Cinderella-Man/vramshare) sets it up.
+
+### CUDA layer
+
+VRAMShare's library that sits in front of NVIDIA's `libcuda.so.1`, chosen with `LD_LIBRARY_PATH`. It answers the few
+calls programs use to share memory between cards through VRAMShare, and passes every other call to NVIDIA's library
+unchanged. With it, NVIDIA's own NCCL inside PyTorch or vLLM goes card to card without the NCCL fork
+([cuda-layer.md](cuda-layer.md)).
 
 ### Offered and verified
 

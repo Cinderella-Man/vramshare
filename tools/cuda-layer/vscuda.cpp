@@ -1,0 +1,2847 @@
+// vscuda.cpp: VRAMShare's CUDA layer (docs/cuda-layer.md for readers, tools/cuda-layer/README.md for builders).
+//
+// Built as a stand-in libcuda.so.1, found before NVIDIA's through LD_LIBRARY_PATH. Every libcuda function is a jump to
+// NVIDIA's own (stubs.S, generated from its symbol list); NVIDIA's library is loaded by path with RTLD_DEEPBIND, so
+// its internal calls never come back here. A few calls are this layer's own, and cuGetProcAddress hands out these
+// for their names (CUDA's runtime and NCCL reach the driver through it):
+//
+//   cuDeviceCanAccessPeer, cuDeviceGetP2PAttribute  a pair the layer carries reports peer access
+//   cuCtxEnablePeerAccess / DisablePeerAccess       succeed for such a pair without touching the driver
+//   cuMemCreate (video memory, a shareable handle)   Vulkan memory on that card (exportable as a dma-buf), handed to
+//                                                    CUDA's VMM as an imported handle: local video memory at full speed
+//   cuMemExportToShareableHandle (POSIX fd)          that allocation's dma-buf
+//   cuMemImportFromShareableHandle (a dma-buf fd)    VRAMShare's import on the calling card: the other card's memory
+//                                                    as an object CUDA maps like host memory, used at P2P speed
+//   cuMemSetAccess (another card, a card's own       the address range remapped to such an import (NCCL in one
+//     allocation mapped in this process)             process maps its peer's handle and asks access for its card);
+//                                                    asked for the owner and such a card at once: the owner's
+//                                                    access only (llama.cpp's memory pool)
+//   cuMemMap / Unmap / Retain / Release, properties  bookkeeping, so nothing is freed while CUDA still uses it
+//
+// Stage 2, with VRAMSHARE_CUDA_IPC=1 (CUDA's older sharing: cudaIpc handles of cudaMalloc memory, as vLLM's custom
+// all-reduce and PyTorch's tensors between processes use):
+//
+//   cuMemAlloc (cudaMalloc) on a card the layer      Vulkan memory, mapped through CUDA's VMM at an address of the
+//     carries                                        layer's (rounded up to 2 MiB), kept in the same bookkeeping as
+//                                                    cuMemCreate's (so NCCL can share it too)
+//   cuMemFree, cuMemGetAddressRange                  for those addresses (the range: the size asked for; to NCCL the
+//                                                    mapped size, which its registration of user buffers reserves)
+//   cuIpcGetMemHandle                                a handle naming this process and the allocation; the first one
+//                                                    starts a Unix socket (abstract name vramshare-cuda-<pid>-<tag>, same
+//                                                    user only) that hands that allocation's fds to its openers
+//   cuIpcOpenMemHandle                               the fds from the exporting process: on the same card its opaque
+//                                                    fd (local video memory), on another card its dma-buf through
+//                                                    VRAMShare's import; mapped at a new address (opened once per
+//                                                    card, counted)
+//   cuIpcCloseMemHandle                              unmapped and released
+//   cuMemcpy / cuMemcpyAsync / cuMemcpyDtoD(Async)   (and their per-thread-stream twins) between two cards, one side
+//                                                    the layer's memory: CUDA copies VMM memory between cards only
+//                                                    with access for the other card, so the copy goes through
+//                                                    cuMemcpyPeer(Async), which the driver stages (granting the other
+//                                                    card access to Vulkan memory gives a mapping its copy engine
+//                                                    faults on: Xid 31 FAULT_UNSUPPORTED_APERTURE)
+//
+// Stage 3 (on with stage 2; VRAMSHARE_CUDA_PEERCOPY=0 off): a copy between cards with one side the layer's memory goes
+// through VRAMShare's mappings instead of the driver's staging through system RAM: one copy on one card's copy engine,
+// pushed into the destination allocation's mapping on the source card (writes across PCIe), or, when the program's
+// stream belongs to the destination card and both cards sit on their own CPU root ports, pulled through the source
+// allocation's mapping there; with a card behind a PCIe switch or chipset, pushed after an event hand-off instead (reads
+// through the B550 chipset ran at 1.1-2.8 GB/s against 3.0-3.3 for writes, and two cards reading each other through it
+// at once reset that board; VRAMSHARE_CUDA_PULL=0: never pull, =2: pull on any pair). The mappings are made on first use
+// and kept until cuMemFree. Also for
+// cuMemcpyPeer(Async) itself (PyTorch's copy between cards without peer access). A copy being captured into a CUDA
+// graph goes this way only when it needs no hand-off between cards. 2D, 3D, 3D peer and batched copies between cards
+// too: shifted into the mappings, or (2D / 3D) the driver's staged 3D peer copy when no mapping can be made.
+//
+//   peer access for every other caller               none for a pair with a card whose cudaMalloc the layer backs
+//                                                    (CUDA's peer access does not reach VMM memory: PyTorch's kernels
+//                                                    that read the other card's memory by address would fault)
+//
+// Not possible here: one address valid on two cards (UVA peer access in one process): one address maps one
+// allocation, and the owner keeps its local mapping.
+//
+// Who is told: only NCCL by default. The first four calls above (peer access reported and "enabled", shareable memory
+// made Vulkan memory) apply to calls coming from a library whose file name contains "nccl" (NCCL links CUDA's runtime
+// statically, so its runtime calls come from there too); every other caller gets NVIDIA's own answers. A program told
+// "peer access" may read another card's memory by its address, which the layer cannot give: PyTorch's copy_ into a
+// non-contiguous tensor on another card is such a kernel (an illegal access through the layer, 2026-12-03).
+//
+// Settings: VRAMSHARE_CUDA=0 off (every call NVIDIA's), 1 (default) only pairs without CUDA P2P (and not two cards on
+// two older Intel CPU sockets, where host memory is faster), 2 every pair (tests on a machine that has CUDA P2P);
+// VRAMSHARE_CUDA_FOR=nccl (default) the callers that see the layer's pairs, by a part of
+// their library's file name, or "all" (a program that shares memory only through CUDA's VMM calls, as vscuda_test);
+// VRAMSHARE_CUDA_IPC=1 stage 2 (cudaMalloc memory as Vulkan memory, cudaIpc across cards; default off);
+// VRAMSHARE_CUDA_DEBUG=1 one line per action on stderr; VRAMSHARE_CUDA_REAL the path of NVIDIA's libcuda (default
+// /usr/lib/x86_64-linux-gnu/libcuda.so.1). Needs VRAMShare's nvidia-drm (peer_vidmem_dmabuf=1) and the render group,
+// as VRAMShare does.
+#include <cuda.h>
+#include <vulkan/vulkan.h>
+
+#include <ctype.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/random.h>
+#include <errno.h>
+#include <stddef.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <map>
+#include <mutex>
+#include <string>
+#include <deque>
+#include <thread>
+#include <tuple>
+#include <vector>
+
+#undef cuGetProcAddress
+
+#define VS_EXPORT extern "C" __attribute__((visibility("default"), noinline))
+
+// ---------------------------------------------------------------------------------------------------------------
+// NVIDIA's libcuda and the stubs (stubs.S)
+extern "C" {
+extern __attribute__((visibility("hidden"))) const char* const vs_stub_names[];
+extern __attribute__((visibility("hidden"))) void* vs_stub_slots[];
+extern __attribute__((visibility("hidden"))) const unsigned vs_stub_count;
+}
+
+namespace {
+
+void* g_real = nullptr;
+int g_mode = 1;
+bool g_debug = false;
+// A plain pointer, not a std::string: vs_init (a constructor) sets it, and a std::string global's own initialization
+// would run after vs_init and put "nccl" back (g++ 15: VRAMSHARE_CUDA_FOR=all was ignored).
+const char* g_for = "nccl";
+bool g_ipc = false;
+bool g_copyhook = true;  // VRAMSHARE_CUDA_COPYHOOK=0: copies between cards not redirected (tests only)
+// Vulkan memory that is not compressed. NVIDIA gives memory allocated with no resource attached a compressed kind on
+// Ampere and Turing, and its driver then takes 6-12 us instead of ~2-3 for every small copy into or out of it, copy
+// kernels over 1 GiB run at half speed (the RTX 2060 above 128 MiB at an eighth), and vLLM lost 1-2.7 % with stage 2
+// (on the RTX 3090 and on the RTX 2060). A dedicated allocation (the memory made for its buffer) is not
+// compressed on either driver: 1.8 / 2.6 us, 823 GB/s at 1 GiB (RTX 3090). So every allocation is dedicated
+// (VRAMSHARE_CUDA_VK_DEDICATED=0: only when Vulkan requires it, the old way). Vulkan's CPU-visible device-local type is not
+// compressed either (VRAMSHARE_CUDA_VK_HOSTVISIBLE=1 takes it first, falling back when it is full), but NVIDIA's closed
+// 580 never offers it for exportable memory.
+bool g_vk_hostvisible = false;
+int g_vk_dedicated = 1;      // dedicated allocations (above); VRAMSHARE_CUDA_VK_DEDICATED=0: only when required
+unsigned g_vk_usage = 0;      // tests: VRAMSHARE_CUDA_VK_USAGE=<VkBufferUsageFlags>, 0: the default set
+// Allocations above this are built from pieces of at most this size (VRAMShare's export maps a dma-buf as one
+// scatterlist entry, whose length is 32-bit, so it refuses 4 GiB and more). VRAMSHARE_CUDA_PIECE_MIB (tests: small pieces).
+size_t g_piece = 2ull << 30;
+bool g_pool = true;  // cudaMallocAsync from the default pool served from the layer's memory (VRAMSHARE_CUDA_POOL=0 off)
+bool g_peercopy = true;  // stage 3 (with stage 2): VRAMSHARE_CUDA_PEERCOPY=0 stages copies between cards as stage 2 did
+int g_pull = 1;  // pulls: 1 only between cards on their own CPU root ports, 0 never (push after a hand-off), 2 any pair
+std::recursive_mutex g_mu;
+
+void dbg(const char* fmt, ...) {
+  if (!g_debug) return;
+  char buf[1024];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  fprintf(stderr, "[vscuda %d] %s\n", (int)getpid(), buf);
+}
+
+[[noreturn]] void die(const char* what) {
+  fprintf(stderr, "[vscuda] fatal: %s\n", what);
+  abort();
+}
+
+#define REAL_DECL(name) decltype(&::name) r_##name = nullptr
+REAL_DECL(cuDeviceCanAccessPeer);
+REAL_DECL(cuDeviceGetP2PAttribute);
+REAL_DECL(cuCtxEnablePeerAccess);
+REAL_DECL(cuCtxDisablePeerAccess);
+REAL_DECL(cuMemCreate);
+REAL_DECL(cuMemRelease);
+REAL_DECL(cuMemRetainAllocationHandle);
+REAL_DECL(cuMemExportToShareableHandle);
+REAL_DECL(cuMemImportFromShareableHandle);
+REAL_DECL(cuMemMap);
+REAL_DECL(cuMemUnmap);
+REAL_DECL(cuMemSetAccess);
+REAL_DECL(cuMemGetAllocationPropertiesFromHandle);
+REAL_DECL(cuCtxGetDevice);
+REAL_DECL(cuCtxPushCurrent);
+REAL_DECL(cuCtxPopCurrent);
+REAL_DECL(cuDeviceGetUuid);
+REAL_DECL(cuDeviceGetPCIBusId);
+CUresult (*r_primRetain)(CUcontext*, CUdevice) = nullptr;
+CUresult (*r_primRelease)(CUdevice) = nullptr;
+REAL_DECL(cuMemAlloc_v2);
+REAL_DECL(cuMemFree_v2);
+REAL_DECL(cuMemGetAddressRange_v2);
+REAL_DECL(cuIpcGetMemHandle);
+REAL_DECL(cuIpcOpenMemHandle_v2);
+REAL_DECL(cuIpcCloseMemHandle);
+REAL_DECL(cuMemAddressReserve);
+REAL_DECL(cuMemAddressFree);
+REAL_DECL(cuMemGetAllocationGranularity);
+REAL_DECL(cuCtxSynchronize);
+REAL_DECL(cuDevicePrimaryCtxRetain);
+REAL_DECL(cuPointerGetAttribute);
+typedef CUresult (*CopyFn)(CUdeviceptr, CUdeviceptr, size_t);
+typedef CUresult (*CopyAsyncFn)(CUdeviceptr, CUdeviceptr, size_t, CUstream);
+typedef CUresult (*PeerFn)(CUdeviceptr, CUcontext, CUdeviceptr, CUcontext, size_t);
+typedef CUresult (*PeerAsyncFn)(CUdeviceptr, CUcontext, CUdeviceptr, CUcontext, size_t, CUstream);
+CopyFn r_dtod = nullptr, r_dtod_ptds = nullptr, r_cpy = nullptr, r_cpy_ptds = nullptr;
+CopyAsyncFn r_dtodA = nullptr, r_dtodA_ptsz = nullptr, r_cpyA = nullptr, r_cpyA_ptsz = nullptr;
+PeerFn r_peer = nullptr, r_peer_ptds = nullptr;
+PeerAsyncFn r_peerA = nullptr, r_peerA_ptsz = nullptr;
+void* r_ipcOpenV1 = nullptr;
+// 2D / 3D / batched copies
+typedef CUresult (*Copy2DFn)(const CUDA_MEMCPY2D*);
+typedef CUresult (*Copy2DAsyncFn)(const CUDA_MEMCPY2D*, CUstream);
+typedef CUresult (*Copy3DFn)(const CUDA_MEMCPY3D*);
+typedef CUresult (*Copy3DAsyncFn)(const CUDA_MEMCPY3D*, CUstream);
+typedef CUresult (*Copy3DPeerFn)(const CUDA_MEMCPY3D_PEER*);
+typedef CUresult (*Copy3DPeerAsyncFn)(const CUDA_MEMCPY3D_PEER*, CUstream);
+typedef CUresult (*BatchV2Fn)(CUdeviceptr*, CUdeviceptr*, size_t*, size_t, CUmemcpyAttributes*, size_t*, size_t, CUstream);
+typedef CUresult (*BatchV1Fn)(CUdeviceptr*, CUdeviceptr*, size_t*, size_t, CUmemcpyAttributes*, size_t*, size_t, size_t*,
+                              CUstream);
+typedef CUresult (*Batch3DV2Fn)(size_t, CUDA_MEMCPY3D_BATCH_OP*, unsigned long long, CUstream);
+typedef CUresult (*Batch3DV1Fn)(size_t, CUDA_MEMCPY3D_BATCH_OP*, size_t*, unsigned long long, CUstream);
+Copy2DFn r_2d = nullptr, r_2d_ptds = nullptr, r_2du = nullptr, r_2du_ptds = nullptr;
+Copy2DAsyncFn r_2dA = nullptr, r_2dA_ptsz = nullptr;
+Copy3DFn r_3d = nullptr, r_3d_ptds = nullptr;
+Copy3DAsyncFn r_3dA = nullptr, r_3dA_ptsz = nullptr;
+Copy3DPeerFn r_3dp = nullptr, r_3dp_ptds = nullptr;
+Copy3DPeerAsyncFn r_3dpA = nullptr, r_3dpA_ptsz = nullptr;
+BatchV2Fn r_batch2 = nullptr, r_batch2_ptsz = nullptr;
+BatchV1Fn r_batch1 = nullptr, r_batch1_ptsz = nullptr;
+Batch3DV2Fn r_b3d2 = nullptr, r_b3d2_ptsz = nullptr;
+Batch3DV1Fn r_b3d1 = nullptr, r_b3d1_ptsz = nullptr;
+CUresult (*r_streamGetCtx)(CUstream, CUcontext*) = nullptr;
+// stream-ordered allocations
+typedef CUresult (*AllocAsyncFn)(CUdeviceptr*, size_t, CUstream);
+typedef CUresult (*FreeAsyncFn)(CUdeviceptr, CUstream);
+typedef CUresult (*AllocPoolFn)(CUdeviceptr*, size_t, CUmemoryPool, CUstream);
+AllocAsyncFn r_allocA = nullptr, r_allocA_ptsz = nullptr;
+FreeAsyncFn r_freeA = nullptr, r_freeA_ptsz = nullptr;
+AllocPoolFn r_allocP = nullptr, r_allocP_ptsz = nullptr;
+CUresult (*r_poolSetAccess)(CUmemoryPool, const CUmemAccessDesc*, size_t) = nullptr;
+CUresult (*r_poolTrimTo)(CUmemoryPool, size_t) = nullptr;
+CUresult (*r_poolGetAccess)(CUmemAccess_flags*, CUmemoryPool, CUmemLocation*) = nullptr;
+CUresult (*r_devDefaultPool)(CUmemoryPool*, CUdevice) = nullptr;
+CUresult (*r_devMemPool)(CUmemoryPool*, CUdevice) = nullptr;
+CUresult (*r_eventQuery)(CUevent) = nullptr;
+CUresult (*r_eventSync)(CUevent) = nullptr;
+CUresult (*r_ptrAttrs)(unsigned int, CUpointer_attribute*, void**, CUdeviceptr) = nullptr;
+CUresult (*r_streamGetDevice)(CUstream, CUdevice*) = nullptr;  // CUDA 12.8 and newer drivers
+CUresult (*r_isCapturing)(CUstream, CUstreamCaptureStatus*) = nullptr;
+CUresult (*r_streamCreate)(CUstream*, unsigned int) = nullptr;
+CUresult (*r_streamSync)(CUstream) = nullptr;
+CUresult (*r_eventCreate)(CUevent*, unsigned int) = nullptr;
+CUresult (*r_eventRecord)(CUevent, CUstream) = nullptr;
+CUresult (*r_streamWaitEvent)(CUstream, CUevent, unsigned int) = nullptr;  // cuIpcOpenMemHandle's first version (same arguments): CUDA's runtime asks for it too
+typedef CUresult (*GetProcV2)(const char*, void**, int, cuuint64_t, CUdriverProcAddressQueryResult*);
+typedef CUresult (*GetProcV1)(const char*, void**, int, cuuint64_t);
+GetProcV2 r_getProcV2 = nullptr;
+GetProcV1 r_getProcV1 = nullptr;
+
+void* real_sym(const char* n) {
+  void* p = dlsym(g_real, n);
+  if (!p) {
+    fprintf(stderr, "[vscuda] NVIDIA's libcuda has no %s\n", n);
+  }
+  return p;
+}
+
+__attribute__((constructor)) void vs_init() {
+  const char* m = getenv("VRAMSHARE_CUDA");
+  g_mode = m && *m ? atoi(m) : 1;
+  const char* fo = getenv("VRAMSHARE_CUDA_FOR");
+  if (fo && *fo) g_for = fo;  // the environment string lives as long as the process
+  const char* ipc = getenv("VRAMSHARE_CUDA_IPC");
+  g_ipc = ipc && atoi(ipc) != 0;
+  const char* hv = getenv("VRAMSHARE_CUDA_VK_HOSTVISIBLE");
+  g_vk_hostvisible = hv && atoi(hv) != 0;
+  const char* vd = getenv("VRAMSHARE_CUDA_VK_DEDICATED");
+  if (vd && *vd && atoi(vd) == 0) g_vk_dedicated = -1;
+  const char* vu = getenv("VRAMSHARE_CUDA_VK_USAGE");
+  if (vu && *vu) g_vk_usage = (unsigned)strtoul(vu, nullptr, 0);
+  const char* pm = getenv("VRAMSHARE_CUDA_PIECE_MIB");
+  if (pm && atoll(pm) > 0) g_piece = (size_t)atoll(pm) << 20;
+  const char* po = getenv("VRAMSHARE_CUDA_POOL");
+  g_pool = !(po && *po && atoi(po) == 0);
+  const char* pc = getenv("VRAMSHARE_CUDA_PEERCOPY");
+  g_peercopy = !(pc && *pc && atoi(pc) == 0);
+  const char* pl = getenv("VRAMSHARE_CUDA_PULL");
+  if (pl && *pl) g_pull = atoi(pl);
+  const char* ch = getenv("VRAMSHARE_CUDA_COPYHOOK");
+  g_copyhook = g_ipc && !(ch && *ch && atoi(ch) == 0);
+  const char* d = getenv("VRAMSHARE_CUDA_DEBUG");
+  g_debug = d && atoi(d) != 0;
+  const char* path = getenv("VRAMSHARE_CUDA_REAL");
+  if (!path || !*path) path = "/usr/lib/x86_64-linux-gnu/libcuda.so.1";
+  g_real = dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
+  if (!g_real) {
+    fprintf(stderr, "[vscuda] cannot load NVIDIA's libcuda %s: %s\n", path, dlerror());
+    die("no libcuda");
+  }
+  for (unsigned i = 0; i < vs_stub_count; i++) {
+    vs_stub_slots[i] = dlsym(g_real, vs_stub_names[i]);
+    if (!vs_stub_slots[i]) vs_stub_slots[i] = (void*)&abort;  // not in this driver: calling it aborts
+  }
+  // REAL_GET resolves the symbol cuda.h maps the name to (cuDeviceGetUuid -> cuDeviceGetUuid_v2, as its declared
+  // type): a plain #name stringifies before macro expansion and gave the first versions
+#define REAL_STR2(x) #x
+#define REAL_STR(x) REAL_STR2(x)
+#define REAL_GET(name) r_##name = (decltype(r_##name))real_sym(REAL_STR(name))
+#define OPT_GET(var, T, name) var = (T)dlsym(g_real, name)
+  REAL_GET(cuDeviceCanAccessPeer);
+  REAL_GET(cuDeviceGetP2PAttribute);
+  REAL_GET(cuCtxEnablePeerAccess);
+  REAL_GET(cuCtxDisablePeerAccess);
+  REAL_GET(cuMemCreate);
+  REAL_GET(cuMemRelease);
+  REAL_GET(cuMemRetainAllocationHandle);
+  REAL_GET(cuMemExportToShareableHandle);
+  REAL_GET(cuMemImportFromShareableHandle);
+  REAL_GET(cuMemMap);
+  REAL_GET(cuMemUnmap);
+  REAL_GET(cuMemSetAccess);
+  REAL_GET(cuMemGetAllocationPropertiesFromHandle);
+  REAL_GET(cuCtxGetDevice);
+  // cuda.h maps these names to their _v2 functions; the first versions (CUDA 3) refuse to push a context that is current
+  // in another thread ("invalid context", 201: a hand-off from a third card's stream)
+  r_cuCtxPushCurrent = (decltype(r_cuCtxPushCurrent))real_sym("cuCtxPushCurrent_v2");
+  r_cuCtxPopCurrent = (decltype(r_cuCtxPopCurrent))real_sym("cuCtxPopCurrent_v2");
+  REAL_GET(cuDeviceGetUuid);
+  REAL_GET(cuDeviceGetPCIBusId);
+  r_primRetain = (CUresult(*)(CUcontext*, CUdevice))real_sym("cuDevicePrimaryCtxRetain");
+  r_primRelease = (CUresult(*)(CUdevice))real_sym("cuDevicePrimaryCtxRelease_v2");
+  REAL_GET(cuMemAlloc_v2);
+  REAL_GET(cuMemFree_v2);
+  REAL_GET(cuMemGetAddressRange_v2);
+  REAL_GET(cuIpcGetMemHandle);
+  REAL_GET(cuIpcOpenMemHandle_v2);
+  REAL_GET(cuIpcCloseMemHandle);
+  REAL_GET(cuMemAddressReserve);
+  REAL_GET(cuMemAddressFree);
+  REAL_GET(cuMemGetAllocationGranularity);
+  REAL_GET(cuCtxSynchronize);
+  REAL_GET(cuDevicePrimaryCtxRetain);
+  REAL_GET(cuPointerGetAttribute);
+  r_dtod = (CopyFn)real_sym("cuMemcpyDtoD_v2");
+  r_dtod_ptds = (CopyFn)real_sym("cuMemcpyDtoD_v2_ptds");
+  r_cpy = (CopyFn)real_sym("cuMemcpy");
+  r_cpy_ptds = (CopyFn)real_sym("cuMemcpy_ptds");
+  r_dtodA = (CopyAsyncFn)real_sym("cuMemcpyDtoDAsync_v2");
+  r_dtodA_ptsz = (CopyAsyncFn)real_sym("cuMemcpyDtoDAsync_v2_ptsz");
+  r_cpyA = (CopyAsyncFn)real_sym("cuMemcpyAsync");
+  r_cpyA_ptsz = (CopyAsyncFn)real_sym("cuMemcpyAsync_ptsz");
+  r_peer = (PeerFn)real_sym("cuMemcpyPeer");
+  r_peer_ptds = (PeerFn)real_sym("cuMemcpyPeer_ptds");
+  r_peerA = (PeerAsyncFn)real_sym("cuMemcpyPeerAsync");
+  r_peerA_ptsz = (PeerAsyncFn)real_sym("cuMemcpyPeerAsync_ptsz");
+  r_ipcOpenV1 = dlsym(g_real, "cuIpcOpenMemHandle");
+  OPT_GET(r_2d, Copy2DFn, "cuMemcpy2D_v2");
+  OPT_GET(r_2d_ptds, Copy2DFn, "cuMemcpy2D_v2_ptds");
+  OPT_GET(r_2du, Copy2DFn, "cuMemcpy2DUnaligned_v2");
+  OPT_GET(r_2du_ptds, Copy2DFn, "cuMemcpy2DUnaligned_v2_ptds");
+  OPT_GET(r_2dA, Copy2DAsyncFn, "cuMemcpy2DAsync_v2");
+  OPT_GET(r_2dA_ptsz, Copy2DAsyncFn, "cuMemcpy2DAsync_v2_ptsz");
+  OPT_GET(r_3d, Copy3DFn, "cuMemcpy3D_v2");
+  OPT_GET(r_3d_ptds, Copy3DFn, "cuMemcpy3D_v2_ptds");
+  OPT_GET(r_3dA, Copy3DAsyncFn, "cuMemcpy3DAsync_v2");
+  OPT_GET(r_3dA_ptsz, Copy3DAsyncFn, "cuMemcpy3DAsync_v2_ptsz");
+  OPT_GET(r_3dp, Copy3DPeerFn, "cuMemcpy3DPeer");
+  OPT_GET(r_3dp_ptds, Copy3DPeerFn, "cuMemcpy3DPeer_ptds");
+  OPT_GET(r_3dpA, Copy3DPeerAsyncFn, "cuMemcpy3DPeerAsync");
+  OPT_GET(r_3dpA_ptsz, Copy3DPeerAsyncFn, "cuMemcpy3DPeerAsync_ptsz");
+  OPT_GET(r_batch2, BatchV2Fn, "cuMemcpyBatchAsync_v2");
+  OPT_GET(r_batch2_ptsz, BatchV2Fn, "cuMemcpyBatchAsync_v2_ptsz");
+  OPT_GET(r_batch1, BatchV1Fn, "cuMemcpyBatchAsync");
+  OPT_GET(r_batch1_ptsz, BatchV1Fn, "cuMemcpyBatchAsync_ptsz");
+  OPT_GET(r_b3d2, Batch3DV2Fn, "cuMemcpy3DBatchAsync_v2");
+  OPT_GET(r_b3d2_ptsz, Batch3DV2Fn, "cuMemcpy3DBatchAsync_v2_ptsz");
+  OPT_GET(r_b3d1, Batch3DV1Fn, "cuMemcpy3DBatchAsync");
+  OPT_GET(r_b3d1_ptsz, Batch3DV1Fn, "cuMemcpy3DBatchAsync_ptsz");
+  r_streamGetCtx = (CUresult(*)(CUstream, CUcontext*))real_sym("cuStreamGetCtx");
+  OPT_GET(r_allocA, AllocAsyncFn, "cuMemAllocAsync");
+  OPT_GET(r_allocA_ptsz, AllocAsyncFn, "cuMemAllocAsync_ptsz");
+  OPT_GET(r_freeA, FreeAsyncFn, "cuMemFreeAsync");
+  OPT_GET(r_freeA_ptsz, FreeAsyncFn, "cuMemFreeAsync_ptsz");
+  OPT_GET(r_allocP, AllocPoolFn, "cuMemAllocFromPoolAsync");
+  OPT_GET(r_allocP_ptsz, AllocPoolFn, "cuMemAllocFromPoolAsync_ptsz");
+  OPT_GET(r_poolSetAccess, decltype(r_poolSetAccess), "cuMemPoolSetAccess");
+  OPT_GET(r_poolTrimTo, decltype(r_poolTrimTo), "cuMemPoolTrimTo");
+  OPT_GET(r_poolGetAccess, decltype(r_poolGetAccess), "cuMemPoolGetAccess");
+  OPT_GET(r_devDefaultPool, decltype(r_devDefaultPool), "cuDeviceGetDefaultMemPool");
+  OPT_GET(r_devMemPool, decltype(r_devMemPool), "cuDeviceGetMemPool");
+  OPT_GET(r_eventQuery, decltype(r_eventQuery), "cuEventQuery");
+  OPT_GET(r_eventSync, decltype(r_eventSync), "cuEventSynchronize");
+  OPT_GET(r_ptrAttrs, decltype(r_ptrAttrs), "cuPointerGetAttributes");
+  r_streamGetDevice = (CUresult(*)(CUstream, CUdevice*))dlsym(g_real, "cuStreamGetDevice");
+  r_isCapturing = (CUresult(*)(CUstream, CUstreamCaptureStatus*))real_sym("cuStreamIsCapturing");
+  r_streamCreate = (CUresult(*)(CUstream*, unsigned int))real_sym("cuStreamCreate");
+  r_streamSync = (CUresult(*)(CUstream))real_sym("cuStreamSynchronize");
+  r_eventCreate = (CUresult(*)(CUevent*, unsigned int))real_sym("cuEventCreate");
+  r_eventRecord = (CUresult(*)(CUevent, CUstream))real_sym("cuEventRecord");
+  r_streamWaitEvent = (CUresult(*)(CUstream, CUevent, unsigned int))real_sym("cuStreamWaitEvent");
+  r_getProcV2 = (GetProcV2)real_sym("cuGetProcAddress_v2");
+  r_getProcV1 = (GetProcV1)real_sym("cuGetProcAddress");
+  // NCCL also asks NVML whether P2P is allowed between two cards; on cards CUDA will not pair NVML says no. With the
+  // layer carrying such pairs, NCCL must not veto them: its own switch for that (a user's value wins).
+  if (g_mode != 0) setenv("NCCL_IGNORE_DISABLED_P2P", "2", 0);
+  dbg("loaded: NVIDIA's libcuda %s, %u functions passed through, mode %d, for %s%s", path, vs_stub_count, g_mode,
+      g_for, g_ipc ? ", cudaMalloc / cudaIpc too" : "");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Which pairs the layer carries
+
+bool vramshare_ready() {
+  static int ready = -1;
+  if (ready < 0) {
+    char v = 'N';
+    FILE* f = fopen("/sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf", "r");
+    if (f) {
+      if (fread(&v, 1, 1, f) != 1) v = 'N';
+      fclose(f);
+    }
+    ready = (v == 'Y' || v == '1');
+    if (!ready) dbg("VRAMShare's nvidia-drm option is not on: the layer carries no pair");
+  }
+  return ready;
+}
+
+// The first pair the layer carries: NCCL, with several cards in one process, writes straight into another card's user
+// buffer by its address ("P2P/direct"): one address on two cards, which the layer cannot give (an illegal access at
+// 4 MiB in the first test, 2026-12-03). NCCL's own switch turns that off (read at connection setup, after NCCL asked
+// cuDeviceCanAccessPeer); a user's value wins.
+void first_pair() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  setenv("NCCL_P2P_DIRECT_DISABLE", "1", 0);
+  dbg("NCCL_P2P_DIRECT_DISABLE=%s (one address on two cards is not available)", getenv("NCCL_P2P_DIRECT_DISABLE"));
+}
+
+// Is the caller (a return address in one of the layer's own calls) one the layer's pairs are for? The answer per
+// library is kept (a few dozen libraries in a process at most).
+bool for_caller(const void* ra) {
+  if (!strcmp(g_for, "all")) return true;
+  Dl_info i;
+  if (!ra || !dladdr(ra, &i) || !i.dli_fname) return false;
+  std::lock_guard<std::recursive_mutex> lk(g_mu);
+  static std::map<const void*, bool> seen;
+  auto it = seen.find(i.dli_fbase);
+  if (it != seen.end()) return it->second;
+  const char* b = strrchr(i.dli_fname, '/');
+  bool yes = strstr(b ? b + 1 : i.dli_fname, g_for) != nullptr;
+  seen[i.dli_fbase] = yes;
+  dbg("calls from %s: %s", i.dli_fname, yes ? "the layer's pairs" : "NVIDIA's answers");
+  return yes;
+}
+#define FOR_CALLER for_caller(__builtin_return_address(0))
+
+// Two cards on two older Intel CPU sockets: under root ports of two Intel I/O hubs of the X58/5520 IOH and the Sandy
+// Bridge-EP to Broadwell-EP/EX generations (dual-socket X79 / X99 boards), whose peer traffic between the hubs is slower
+// than host memory (VRAMShare across two X99 sockets: writes 0.30 GB/s, reads 0.95, host memory 11.4; VRAMShare issue
+// 2). NVIDIA's driver refuses CUDA P2P there for that reason (TNS), with the same root ports and
+// test as here (and the NCCL fork's pair check since rc-.4). The default mode carries no such pair; VRAMSHARE_CUDA=2
+// (every pair) still does.
+struct RootPort { bool known = false; unsigned domain = 0, bus = 0, vendor = 0, device = 0; };
+// VRAMSHARE_CUDA_TEST_SYSFS=<dir>: <dir>/<bus id> instead of /sys/bus/pci/devices/<bus id> here (a made-up two-socket
+// layout around a machine's real cards, for testing without such a machine), as the NCCL fork's NCCL_VRAMSHARE_TEST_SYSFS.
+static RootPort root_port(CUdevice d) {
+  RootPort r;
+  char bus[32] = {0}, link[PATH_MAX], path[PATH_MAX];
+  const char* ts = getenv("VRAMSHARE_CUDA_TEST_SYSFS");
+  const std::string devs = ts && *ts ? std::string(ts) + "/" : std::string("/sys/bus/pci/devices/");
+  if (r_cuDeviceGetPCIBusId(bus, sizeof bus, d) != CUDA_SUCCESS) return r;
+  for (char* q = bus; *q; q++) *q = (char)tolower(*q);
+  snprintf(link, sizeof link, "%s%s", devs.c_str(), bus);
+  if (!realpath(link, path)) return r;
+  char* save = nullptr;
+  for (char* t = strtok_r(path, "/", &save); t; t = strtok_r(nullptr, "/", &save)) {
+    unsigned a, b, c, f;
+    char x;
+    if (sscanf(t, "%x:%x:%x.%x%c", &a, &b, &c, &f, &x) != 4) continue;
+    if (!strcmp(t, bus)) return r;  // the card on the root bus itself: no root port
+    auto hex = [&](const char* name, unsigned* v) {
+      char fn[PATH_MAX];
+      snprintf(fn, sizeof fn, "%s%s/%s", devs.c_str(), t, name);
+      FILE* fp = fopen(fn, "r");
+      bool ok = fp && fscanf(fp, "%x", v) == 1;
+      if (fp) fclose(fp);
+      return ok;
+    };
+    if (!hex("vendor", &r.vendor) || !hex("device", &r.device)) return r;
+    r.domain = a; r.bus = b; r.known = true;
+    return r;
+  }
+  return r;
+}
+static bool intel_ioh_port(const RootPort& r) {
+  const unsigned d = r.device;
+  return r.known && r.vendor == 0x8086 &&
+         ((d >= 0x3408 && d <= 0x3411) || d == 0x3420 || d == 0x3421 || (d >= 0x3c02 && d <= 0x3c0b) ||
+          (d >= 0x0e02 && d <= 0x0e0b) || (d >= 0x2f01 && d <= 0x2f0b) || (d >= 0x6f01 && d <= 0x6f0b));
+}
+static bool across_intel_ioh(CUdevice a, CUdevice b) {
+  static std::map<std::pair<int, int>, bool> cache;
+  std::lock_guard<std::recursive_mutex> lk(g_mu);
+  auto key = std::make_pair((int)std::min(a, b), (int)std::max(a, b));
+  auto it = cache.find(key);
+  if (it != cache.end()) return it->second;
+  RootPort ra = root_port(a), rb = root_port(b);
+  bool across = intel_ioh_port(ra) && intel_ioh_port(rb) && (ra.domain != rb.domain || ra.bus != rb.bus);
+  cache[key] = across;
+  if (across)
+    dbg("cards %d and %d sit on two Intel CPU sockets (root ports [8086:%04x] on bus %02x, [8086:%04x] on bus %02x): "
+        "slower than host memory between them, the layer leaves the pair to NVIDIA (VRAMSHARE_CUDA=2 takes it)",
+        (int)a, (int)b, ra.device, ra.bus, rb.device, rb.bus);
+  return across;
+}
+
+bool via_layer(CUdevice a, CUdevice b) {
+  if (g_mode == 0 || a == b || !vramshare_ready()) return false;
+  int can = 0;
+  if (g_mode < 2 && (r_cuDeviceCanAccessPeer(&can, a, b) != CUDA_SUCCESS || can != 0)) return false;
+  if (g_mode < 2 && across_intel_ioh(a, b)) return false;
+  first_pair();
+  return true;
+}
+
+int device_count_hint() {
+  static int n = -1;
+  if (n < 0) {
+    CUresult (*cnt)(int*) = (CUresult(*)(int*))dlsym(g_real, "cuDeviceGetCount");
+    if (!cnt || cnt(&n) != CUDA_SUCCESS) n = 0;
+  }
+  return n;
+}
+
+// Does any pair involving `dev` go through the layer (then its shareable allocations must be Vulkan memory)?
+bool dev_needs_layer(CUdevice dev) {
+  if (g_mode == 0 || !vramshare_ready()) return false;
+  if (g_mode >= 2) return true;
+  int n = device_count_hint();
+  for (int p = 0; p < n; p++)
+    if (p != dev && via_layer(dev, p)) return true;
+  return false;
+}
+
+// With stage 2, a pair with a card whose cudaMalloc memory the layer backs: no peer access for callers other than NCCL.
+bool s2_pair(CUdevice a, CUdevice b) {
+  return g_ipc && a != b && (dev_needs_layer(a) || dev_needs_layer(b));
+}
+
+CUdevice current_device() {
+  CUdevice d = -1;
+  if (r_cuCtxGetDevice(&d) != CUDA_SUCCESS) return -1;
+  return d;
+}
+
+// Every import into CUDA runs with the owning card's context current: an RM object of one card imported by another
+// card's CUDA fails and wedges NVIDIA's closed 580 (a kernel thread spinning on the RM lock until a reboot). When the calling thread's context is another card's (or none), the card's
+// primary context is pushed for the call.
+struct OnDevice {
+  CUdevice dev;
+  CUcontext pushed = nullptr;
+  bool ok = true;
+  explicit OnDevice(CUdevice d) : dev(d) {
+    if (current_device() == d) return;
+    CUcontext c = nullptr;
+    CUresult r = r_primRetain && r_primRelease ? r_primRetain(&c, d) : CUDA_ERROR_NOT_FOUND;
+    if (r != CUDA_SUCCESS) { dbg("card %d's primary context: %d", (int)d, (int)r); ok = false; return; }
+    if ((r = r_cuCtxPushCurrent(c)) != CUDA_SUCCESS) { dbg("push of card %d's context: %d", (int)d, (int)r); r_primRelease(d); ok = false; return; }
+    pushed = c;
+    dbg("card %d's context pushed (the thread's was another card's or none)", (int)d);
+  }
+  ~OnDevice() {
+    if (!pushed) return;
+    CUcontext x;
+    r_cuCtxPopCurrent(&x);
+    r_primRelease(dev);
+  }
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Vulkan: one device per card, exportable video memory
+
+struct VkCard {
+  bool tried = false, ok = false;
+  VkInstance inst = VK_NULL_HANDLE;
+  VkPhysicalDevice pd = VK_NULL_HANDLE;
+  VkDevice dev = VK_NULL_HANDLE;
+  PFN_vkGetMemoryFdKHR getFd = nullptr;
+  VkPhysicalDeviceMemoryProperties mp{};
+};
+std::map<int, VkCard> g_cards;
+VkInstance g_inst = VK_NULL_HANDLE;
+
+// Descriptors opened while the layer starts Vulkan get close-on-exec: Vulkan's loader starts every installed driver, not
+// only NVIDIA's, and Mesa's software driver (lavapipe) opens /dev/udmabuf and a memfd ("lp_dma_buf") without it, which
+// every program this process started then inherited (tests/forkfd.cu).
+struct CloexecNew {
+  std::vector<int> before;
+  static std::vector<int> fds() {
+    std::vector<int> v;
+    DIR* d = opendir("/proc/self/fd");
+    for (dirent* e; d && (e = readdir(d));)
+      if (e->d_name[0] != '.') v.push_back(atoi(e->d_name));
+    if (d) closedir(d);
+    std::sort(v.begin(), v.end());
+    return v;
+  }
+  CloexecNew() : before(fds()) {}
+  ~CloexecNew() {
+    for (int fd : fds()) {
+      if (std::binary_search(before.begin(), before.end(), fd)) continue;
+      int fl = fcntl(fd, F_GETFD);
+      if (fl >= 0 && !(fl & FD_CLOEXEC) && fcntl(fd, F_SETFD, fl | FD_CLOEXEC) == 0) dbg("Vulkan start-up: descriptor %d made close-on-exec", fd);
+    }
+  }
+};
+
+VkInstance vk_instance() {
+  if (g_inst) return g_inst;
+  CloexecNew cx;
+  VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  ai.pApplicationName = "vramshare-cuda";
+  ai.apiVersion = VK_API_VERSION_1_2;
+  VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  ci.pApplicationInfo = &ai;
+  if (vkCreateInstance(&ci, nullptr, &g_inst) != VK_SUCCESS) g_inst = VK_NULL_HANDLE;
+  uint32_t n = 0;
+  if (g_inst) vkEnumeratePhysicalDevices(g_inst, &n, nullptr);  // the drivers open their devices here
+  return g_inst;
+}
+
+VkCard* vk_card(CUdevice cudev) {
+  VkCard& c = g_cards[cudev];
+  if (c.tried) return c.ok ? &c : nullptr;
+  c.tried = true;
+  c.inst = vk_instance();
+  if (!c.inst) { dbg("Vulkan: no instance"); return nullptr; }
+  CUuuid u;
+  if (r_cuDeviceGetUuid(&u, cudev) != CUDA_SUCCESS) return nullptr;
+  uint32_t n = 0;
+  vkEnumeratePhysicalDevices(c.inst, &n, nullptr);
+  std::vector<VkPhysicalDevice> all(n);
+  vkEnumeratePhysicalDevices(c.inst, &n, all.data());
+  for (auto pd : all) {
+    VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    p2.pNext = &id;
+    vkGetPhysicalDeviceProperties2(pd, &p2);
+    if (memcmp(id.deviceUUID, u.bytes, 16) == 0) c.pd = pd;
+  }
+  if (!c.pd) { dbg("Vulkan: no device with CUDA device %d's UUID", (int)cudev); return nullptr; }
+  uint32_t nq = 0;
+  vkGetPhysicalDeviceQueueFamilyProperties(c.pd, &nq, nullptr);
+  float prio = 1.0f;
+  VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+  qi.queueFamilyIndex = 0;
+  qi.queueCount = 1;
+  qi.pQueuePriorities = &prio;
+  const char* ext[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME};
+  VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+  di.queueCreateInfoCount = 1;
+  di.pQueueCreateInfos = &qi;
+  di.enabledExtensionCount = 2;
+  di.ppEnabledExtensionNames = ext;
+  CloexecNew cx;
+  if (vkCreateDevice(c.pd, &di, nullptr, &c.dev) != VK_SUCCESS) { dbg("Vulkan: vkCreateDevice failed on CUDA device %d", (int)cudev); return nullptr; }
+  c.getFd = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(c.dev, "vkGetMemoryFdKHR");
+  vkGetPhysicalDeviceMemoryProperties(c.pd, &c.mp);
+  c.ok = c.getFd != nullptr;
+  VkPhysicalDeviceMaintenance3Properties m3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
+  VkPhysicalDeviceProperties2 pp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+  pp.pNext = &m3;
+  vkGetPhysicalDeviceProperties2(c.pd, &pp);
+  dbg("Vulkan device for CUDA device %d: %s (at most %u allocations of at most %llu MiB each)", (int)cudev,
+      c.ok ? "ready" : "no vkGetMemoryFdKHR", pp.properties.limits.maxMemoryAllocationCount,
+      (unsigned long long)(m3.maxMemoryAllocationSize >> 20));
+  return c.ok ? &c : nullptr;
+}
+
+struct VkAlloc {
+  VkCard* card = nullptr;
+  VkBuffer buf = VK_NULL_HANDLE;
+  VkDeviceMemory mem = VK_NULL_HANDLE;
+  VkDeviceSize size = 0;
+};
+
+// `size` bytes of video memory on `cudev`, exportable as a dma-buf and an opaque fd; *opaque and *dmabuf the caller's
+// (dmabuf may be null: one can be had later from vk_fd).
+bool vk_alloc(CUdevice cudev, size_t size, VkAlloc& out, int* opaque, int* dmabuf) {
+  out = VkAlloc{};
+  int dmabufNone = -1;
+  if (!dmabuf) dmabuf = &dmabufNone;
+  *opaque = *dmabuf = -1;
+  VkCard* c = vk_card(cudev);
+  if (!c) return false;
+  const VkExternalMemoryHandleTypeFlags types =
+      VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT | VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+  VkExternalMemoryBufferCreateInfo eb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+  eb.handleTypes = types;
+  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bi.pNext = &eb;
+  bi.size = size;
+  bi.usage = g_vk_usage ? g_vk_usage
+                       : VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+  bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  if (vkCreateBuffer(c->dev, &bi, nullptr, &out.buf) != VK_SUCCESS) return false;
+  VkMemoryDedicatedRequirements dr{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+  VkMemoryRequirements2 req2{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
+  req2.pNext = &dr;
+  VkBufferMemoryRequirementsInfo2 ri{VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2};
+  ri.buffer = out.buf;
+  vkGetBufferMemoryRequirements2(c->dev, &ri, &req2);
+  // device-local types in order: the preferred kind (CPU-visible or not) first, then the other
+  std::vector<uint32_t> order;
+  for (int pass = 0; pass < 2; pass++)
+    for (uint32_t i = 0; i < c->mp.memoryTypeCount; i++) {
+      VkMemoryPropertyFlags f = c->mp.memoryTypes[i].propertyFlags;
+      if (!(req2.memoryRequirements.memoryTypeBits & (1u << i)) || !(f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) continue;
+      if ((!!(f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == g_vk_hostvisible) == (pass == 0)) order.push_back(i);
+    }
+  if (order.empty()) { vkDestroyBuffer(c->dev, out.buf, nullptr); return false; }
+  VkMemoryDedicatedAllocateInfo ded{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+  ded.buffer = out.buf;
+  VkExportMemoryAllocateInfo ex{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
+  ex.handleTypes = types;
+  const bool dedicated = g_vk_dedicated < 0 ? (bool)dr.requiresDedicatedAllocation : g_vk_dedicated == 1;
+  ex.pNext = dedicated ? &ded : nullptr;
+  static bool told = false;
+  if (!told) {
+    told = true;
+    dbg("Vulkan: exportable buffer on CUDA device %d: dedicated allocation required %d, preferred %d; allocating %s, "
+        "usage 0x%x, memory types 0x%x", (int)cudev, (int)dr.requiresDedicatedAllocation,
+        (int)dr.prefersDedicatedAllocation, dedicated ? "dedicated" : "not dedicated", (unsigned)bi.usage,
+        req2.memoryRequirements.memoryTypeBits);
+  }
+  VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  mai.pNext = &ex;
+  mai.allocationSize = req2.memoryRequirements.size;
+  bool got = false;
+  for (size_t k = 0; k < order.size() && !got; k++) {
+    mai.memoryTypeIndex = order[k];
+    got = vkAllocateMemory(c->dev, &mai, nullptr, &out.mem) == VK_SUCCESS;
+    if (got && k > 0)
+      dbg("Vulkan: %llu bytes on CUDA device %d from memory type %u (the preferred kind was full)",
+          (unsigned long long)mai.allocationSize, (int)cudev, order[k]);
+  }
+  if (!got) { vkDestroyBuffer(c->dev, out.buf, nullptr); return false; }
+  vkBindBufferMemory(c->dev, out.buf, out.mem, 0);
+  out.card = c;
+  out.size = mai.allocationSize;
+  VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
+  gi.memory = out.mem;
+  gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+  if (c->getFd(c->dev, &gi, opaque) != VK_SUCCESS) *opaque = -1;
+  gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  if (dmabuf != &dmabufNone && c->getFd(c->dev, &gi, dmabuf) != VK_SUCCESS) *dmabuf = -1;
+  if (*opaque < 0 || (dmabuf != &dmabufNone && *dmabuf < 0)) {
+    if (*opaque >= 0) close(*opaque);
+    if (*dmabuf >= 0) close(*dmabuf);
+    vkFreeMemory(c->dev, out.mem, nullptr);
+    vkDestroyBuffer(c->dev, out.buf, nullptr);
+    out = VkAlloc{};
+    return false;
+  }
+  return true;
+}
+
+// A new fd of an allocation (the caller's): VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT or _OPAQUE_FD_BIT.
+int vk_fd(const VkAlloc& a, VkExternalMemoryHandleTypeFlagBits type) {
+  if (!a.card) return -1;
+  VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
+  gi.memory = a.mem;
+  gi.handleType = type;
+  int fd = -1;
+  if (a.card->getFd(a.card->dev, &gi, &fd) != VK_SUCCESS) return -1;
+  return fd;
+}
+
+void vk_free(VkAlloc& a) {
+  if (!a.card) return;
+  vkFreeMemory(a.card->dev, a.mem, nullptr);
+  vkDestroyBuffer(a.card->dev, a.buf, nullptr);
+  a = VkAlloc{};
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// VRAMShare's import: another card's dma-buf on `cudev`'s render node, out as an RM object CUDA's VMM imports
+
+struct PrimeHandle { uint32_t handle, flags; int32_t fd; };
+struct GemClose { uint32_t handle, pad; };
+struct ExportDmabufMemory { uint32_t handle, pad; uint64_t nvkms_params_ptr, nvkms_params_size; };
+struct NvKmsExportMemory { int memFd; };
+#define VS_IOCTL_PRIME_FD_TO_HANDLE _IOWR('d', 0x2e, PrimeHandle)
+#define VS_IOCTL_GEM_CLOSE _IOW('d', 0x09, GemClose)
+#define VS_IOCTL_NV_EXPORT_DMABUF_MEMORY _IOWR('d', 0x40 + 0x0d, ExportDmabufMemory)
+
+std::string render_node(CUdevice cudev) {
+  static std::map<int, std::string> cache;
+  auto it = cache.find(cudev);
+  if (it != cache.end()) return it->second;
+  char bus[32] = {0};
+  std::string found;
+  if (r_cuDeviceGetPCIBusId(bus, sizeof bus, cudev) == CUDA_SUCCESS) {
+    for (char* p = bus; *p; p++) *p = (char)tolower(*p);
+    if (DIR* d = opendir("/sys/class/drm")) {
+      while (dirent* e = readdir(d)) {
+        if (strncmp(e->d_name, "renderD", 7)) continue;
+        char link[PATH_MAX], real[PATH_MAX];
+        snprintf(link, sizeof link, "/sys/class/drm/%s/device", e->d_name);
+        if (!realpath(link, real)) continue;
+        const char* base = strrchr(real, '/');
+        if (base && !strcmp(base + 1, bus)) found = std::string("/dev/dri/") + e->d_name;
+      }
+      closedir(d);
+    }
+  }
+  cache[cudev] = found;
+  return found;
+}
+
+struct PeerImport {
+  int renderFd = -1;
+  uint32_t gem = 0;
+};
+
+// Imports `dmabuf` for `cudev`: *h is a CUDA VMM handle to it; *pi keeps the render fd and the GEM handle.
+CUresult vs_import(int dmabuf, CUdevice cudev, CUmemGenericAllocationHandle* h, PeerImport* pi) {
+  *pi = PeerImport{};
+  std::string node = render_node(cudev);
+  if (node.empty()) { dbg("no render node for CUDA device %d", (int)cudev); return CUDA_ERROR_NOT_SUPPORTED; }
+  pi->renderFd = open(node.c_str(), O_RDWR | O_CLOEXEC);
+  if (pi->renderFd < 0) { dbg("open %s failed", node.c_str()); return CUDA_ERROR_NOT_SUPPORTED; }
+  PrimeHandle ph{0, 0, dmabuf};
+  if (ioctl(pi->renderFd, VS_IOCTL_PRIME_FD_TO_HANDLE, &ph) < 0) {
+    dbg("PRIME_FD_TO_HANDLE on %s failed (VRAMShare's nvidia-drm?)", node.c_str());
+    close(pi->renderFd); *pi = PeerImport{};
+    return CUDA_ERROR_NOT_SUPPORTED;
+  }
+  pi->gem = ph.handle;
+  int xfd = open("/dev/nvidiactl", O_RDWR | O_CLOEXEC);
+  NvKmsExportMemory kp{xfd};
+  ExportDmabufMemory ep{ph.handle, 0, (uint64_t)(uintptr_t)&kp, sizeof kp};
+  CUresult r = CUDA_ERROR_NOT_SUPPORTED;
+  if (xfd < 0) dbg("open /dev/nvidiactl failed (%d)", errno);
+  else if (ioctl(pi->renderFd, VS_IOCTL_NV_EXPORT_DMABUF_MEMORY, &ep) != 0)
+    dbg("NV_EXPORT_DMABUF_MEMORY on %s failed (%d)", node.c_str(), errno);
+  else {
+    OnDevice on(cudev);  // the object is cudev's (made on its render node): only cudev's CUDA may import it
+    if (on.ok) r = r_cuMemImportFromShareableHandle(h, (void*)(uintptr_t)xfd, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR);
+    if (r != CUDA_SUCCESS)
+      dbg("import of a dma-buf for card %d: %s%d (the thread's card %d)", (int)cudev, on.ok ? "CUDA's import " : "no context, ",
+          (int)r, (int)current_device());
+  }
+  if (xfd >= 0) close(xfd);
+  if (r != CUDA_SUCCESS) {
+    GemClose gc{pi->gem, 0};
+    ioctl(pi->renderFd, VS_IOCTL_GEM_CLOSE, &gc);
+    close(pi->renderFd);
+    *pi = PeerImport{};
+  }
+  return r;
+}
+
+void vs_import_release(PeerImport& pi) {
+  if (pi.renderFd < 0) return;
+  GemClose gc{pi.gem, 0};
+  ioctl(pi.renderFd, VS_IOCTL_GEM_CLOSE, &gc);
+  close(pi.renderFd);
+  pi = PeerImport{};
+}
+
+bool is_dmabuf(int fd) {
+  char p[64], l[256];
+  snprintf(p, sizeof p, "/proc/self/fd/%d", fd);
+  ssize_t n = readlink(p, l, sizeof l - 1);
+  if (n <= 0) return false;
+  l[n] = 0;
+  return !strncmp(l, "/dmabuf:", 8) || !strncmp(l, "anon_inode:dmabuf", 17);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Bookkeeping
+
+struct Entry {
+  int kind = 0;        // 1: a card's own Vulkan-backed allocation; 2: VRAMShare import of another card's
+  CUdevice dev = -1;   // owner (1) or importer (2)
+  size_t size = 0;
+  int refs = 0;        // CUDA handle references (create / import / retain minus release)
+  int maps = 0;        // mappings of this handle
+  VkAlloc vk;          // kind 1
+  int dmabuf = -1;     // kind 1
+  PeerImport imp;      // kind 2
+};
+std::map<CUmemGenericAllocationHandle, Entry> g_ent;
+
+struct Mapping {
+  size_t size = 0;
+  CUmemGenericAllocationHandle h = 0;  // the handle mapped now (after a remap: the import's)
+  CUmemGenericAllocationHandle orig = 0;  // the handle the program mapped, when remapped
+};
+std::map<CUdeviceptr, Mapping> g_maps;
+
+void maybe_free(CUmemGenericAllocationHandle h) {
+  auto it = g_ent.find(h);
+  if (it == g_ent.end() || it->second.refs > 0 || it->second.maps > 0) return;
+  Entry& e = it->second;
+  if (e.kind == 1) {
+    if (e.dmabuf >= 0) close(e.dmabuf);
+    vk_free(e.vk);
+    dbg("freed card %d's allocation 0x%llx (%zu bytes)", (int)e.dev, (unsigned long long)h, e.size);
+  } else {
+    vs_import_release(e.imp);
+    dbg("released card %d's import 0x%llx", (int)e.dev, (unsigned long long)h);
+  }
+  g_ent.erase(it);
+}
+
+// Remaps the mapping at `va` (a card's own allocation) to a VRAMShare import on card `w`.
+CUresult remap_for(CUdeviceptr va, Mapping& m, CUdevice w) {
+  auto it = g_ent.find(m.h);
+  if (it == g_ent.end() || it->second.kind != 1) return CUDA_SUCCESS;
+  Entry& own = it->second;
+  CUmemGenericAllocationHandle hw = 0;
+  PeerImport pi;
+  int db = own.dmabuf >= 0 ? own.dmabuf : vk_fd(own.vk, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+  CUresult r = vs_import(db, w, &hw, &pi);
+  if (db != own.dmabuf && db >= 0) close(db);
+  if (r != CUDA_SUCCESS) return r;
+  r = r_cuMemUnmap(va, m.size);
+  if (r == CUDA_SUCCESS) r = r_cuMemMap(va, m.size, 0, hw, 0);
+  if (r != CUDA_SUCCESS) {
+    dbg("remap of 0x%llx for card %d failed (%d)", (unsigned long long)va, (int)w, (int)r);
+    r_cuMemRelease(hw);
+    vs_import_release(pi);
+    return r;
+  }
+  Entry& e = g_ent[hw];
+  e.kind = 2; e.dev = w; e.size = m.size; e.refs = 1; e.maps = 1; e.imp = pi;  // the layer's own reference
+  own.maps--;
+  m.orig = m.h;
+  m.h = hw;
+  dbg("remapped 0x%llx (+%zu, card %d's allocation) for card %d through VRAMShare", (unsigned long long)va, m.size,
+      (int)own.dev, (int)w);
+  maybe_free(m.orig);
+  return CUDA_SUCCESS;
+}
+
+// The card whose video memory is mapped at `ptr` (-1: host memory, an import, or nothing mapped there).
+CUdevice owner_of(CUdeviceptr ptr) {
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    auto it = g_maps.find(ptr);
+    if (it != g_maps.end()) {
+      auto e = g_ent.find(it->second.h);
+      if (e != g_ent.end()) return e->second.kind == 1 ? e->second.dev : -1;
+    }
+  }
+  CUmemGenericAllocationHandle h = 0;
+  if (r_cuMemRetainAllocationHandle(&h, (void*)ptr) != CUDA_SUCCESS) return -1;
+  CUmemAllocationProp p;
+  memset(&p, 0, sizeof p);
+  CUresult r = r_cuMemGetAllocationPropertiesFromHandle(&p, h);
+  r_cuMemRelease(h);
+  return r == CUDA_SUCCESS && p.location.type == CU_MEM_LOCATION_TYPE_DEVICE ? p.location.id : -1;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Stage 2: cudaMalloc memory as Vulkan memory; cudaIpc handles carried by the layer
+
+// A piece of an address range: a handle mapped at an offset.
+struct Span {
+  size_t off = 0, size = 0;
+  CUmemGenericAllocationHandle h = 0;
+};
+const size_t kMaxPieces = 120;  // fds per IPC answer: two per piece, under SCM_MAX_FD (253)
+
+struct Malloc {
+  CUdevice dev = -1;
+  size_t size = 0, asize = 0;  // asked for; mapped (rounded up to the granularity)
+  CUmemGenericAllocationHandle h = 0;  // the first piece's
+  uint64_t id = 0;
+  uint64_t granted = 0;  // cards with access (bit per device): its own
+  std::vector<Span> pieces;  // one Vulkan allocation each, back to back
+};
+std::map<CUdeviceptr, Malloc> g_malloc;  // by base address
+std::map<uint64_t, CUdeviceptr> g_malloc_id;
+uint64_t g_next_id = 1;
+
+struct IpcOpen {
+  pid_t pid = 0;
+  uint64_t tag = 0;
+  uint64_t id = 0;
+  CUdevice dev = -1;
+  size_t asize = 0;
+  int refs = 0;
+  std::vector<Span> spans;         // the pieces, imported
+  std::vector<PeerImport> imps;    // another card's memory (else the same card's, through its opaque fd: unused)
+  uint64_t granted = 0;
+};
+std::map<CUdeviceptr, IpcOpen> g_ipc_open;
+
+// The layer's handle inside CUipcMemHandle's 64 bytes.
+// The exporting process is named by its pid and a random tag: in containers with their own pid namespaces but one network
+// namespace (docker --network host) two processes can have the same pid and share the abstract socket namespace; with
+// the pid alone the second one's fd server could not start ("OS call failed"),
+// and an importer could take another container's process for its own or reach the wrong one.
+struct IpcHandle {
+  char magic[8];  // "VRAMSHR3"
+  uint32_t pid, pad;
+  uint64_t id, asize;
+  uint8_t uuid[16];  // the owner card
+  uint64_t tag;      // the exporting process's fd server
+};
+static_assert(sizeof(IpcHandle) <= CU_IPC_HANDLE_SIZE, "IpcHandle");
+const char kIpcMagic[8] = {'V', 'R', 'A', 'M', 'S', 'H', 'R', '3'};
+
+size_t granularity(CUdevice dev) {
+  static std::map<int, size_t> cache;
+  auto it = cache.find(dev);
+  if (it != cache.end()) return it->second;
+  CUmemAllocationProp p;
+  memset(&p, 0, sizeof p);
+  p.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+  p.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+  p.location.id = dev;
+  size_t g = 0;
+  if (r_cuMemGetAllocationGranularity(&g, &p, CU_MEM_ALLOC_GRANULARITY_MINIMUM) != CUDA_SUCCESS || !g) g = 2u << 20;
+  cache[dev] = g;
+  return g;
+}
+
+// Pieces mapped back to back at a new address of `total` bytes, read / write for `dev`.
+CUresult map_spans(const std::vector<Span>& sp, size_t total, CUdevice dev, CUdeviceptr* va) {
+  CUresult r = r_cuMemAddressReserve(va, total, granularity(dev), 0, 0);
+  if (r != CUDA_SUCCESS) return r;
+  size_t k = 0;
+  for (; k < sp.size(); k++)
+    if ((r = r_cuMemMap(*va + sp[k].off, sp[k].size, 0, sp[k].h, 0)) != CUDA_SUCCESS) break;
+  if (r == CUDA_SUCCESS) {
+    CUmemAccessDesc ad;
+    memset(&ad, 0, sizeof ad);
+    ad.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+    ad.location.id = dev;
+    ad.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+    r = r_cuMemSetAccess(*va, total, &ad, 1);
+  }
+  if (r != CUDA_SUCCESS) {
+    for (size_t j = 0; j < k; j++) r_cuMemUnmap(*va + sp[j].off, sp[j].size);
+    r_cuMemAddressFree(*va, total);
+    *va = 0;
+  }
+  return r;
+}
+void unmap_spans(CUdeviceptr va, const std::vector<Span>& sp, size_t total) {
+  for (const Span& x : sp) r_cuMemUnmap(va + x.off, x.size);
+  r_cuMemAddressFree(va, total);
+}
+
+// The allocation (base, record) that contains `p`, in g_malloc.
+std::map<CUdeviceptr, Malloc>::iterator malloc_at(CUdeviceptr p) {
+  auto it = g_malloc.upper_bound(p);
+  if (it == g_malloc.begin()) return g_malloc.end();
+  --it;
+  return p < it->first + it->second.size ? it : g_malloc.end();
+}
+
+// Is `p` in the layer's stage 2 memory (an allocation or an opened handle)? Its card and the cards with access.
+bool layer_mem(CUdeviceptr p, CUdevice* dev, uint64_t* granted) {
+  auto it = malloc_at(p);
+  if (it != g_malloc.end()) { *dev = it->second.dev; *granted = it->second.granted; return true; }
+  auto o = g_ipc_open.upper_bound(p);
+  if (o != g_ipc_open.begin() && p < (--o)->first + o->second.asize) { *dev = o->second.dev; *granted = o->second.granted; return true; }
+  return false;
+}
+
+int ptr_device(CUdeviceptr p) {
+  unsigned int t = 0;
+  int ord = -1;
+  if (r_cuPointerGetAttribute(&t, CU_POINTER_ATTRIBUTE_MEMORY_TYPE, p) != CUDA_SUCCESS || t != CU_MEMORYTYPE_DEVICE) return -1;
+  if (r_cuPointerGetAttribute(&ord, CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL, p) != CUDA_SUCCESS) return -1;
+  return ord;
+}
+
+CUcontext primary_ctx(CUdevice dev) {
+  static std::map<int, CUcontext> cache;
+  auto it = cache.find(dev);
+  if (it != cache.end()) return it->second;
+  CUcontext c = nullptr;
+  if (r_cuDevicePrimaryCtxRetain(&c, dev) != CUDA_SUCCESS) c = nullptr;  // kept for the process's life
+  cache[dev] = c;
+  return c;
+}
+
+// NVIDIA's own pool memory (cudaMallocAsync from an explicit pool, or with the layer's pool off) between two cards: CUDA
+// refuses a plain copy unless the pool gave the other card access (without the layer too), while its
+// peer copy works (staged). One cuPointerGetAttributes per pointer.
+bool pool_needs_peer(CUdeviceptr dst, CUdeviceptr src, CUcontext* dc, CUcontext* sc) {
+  if (!r_ptrAttrs || !r_poolGetAccess) return false;
+  CUpointer_attribute at[3] = {CU_POINTER_ATTRIBUTE_MEMORY_TYPE, CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL,
+                               CU_POINTER_ATTRIBUTE_MEMPOOL_HANDLE};
+  unsigned int td = 0, ts = 0;
+  int od = -1, os = -1;
+  CUmemoryPool pd = nullptr, ps = nullptr;
+  void* vd[3] = {&td, &od, &pd};
+  void* vs[3] = {&ts, &os, &ps};
+  if (r_ptrAttrs(3, at, vd, dst) != CUDA_SUCCESS || td != CU_MEMORYTYPE_DEVICE) return false;
+  if (r_ptrAttrs(3, at, vs, src) != CUDA_SUCCESS || ts != CU_MEMORYTYPE_DEVICE) return false;
+  if (od < 0 || os < 0 || od == os || (!pd && !ps)) return false;
+  auto access = [&](CUmemoryPool p, int other) {
+    CUmemAccess_flags f = CU_MEM_ACCESS_FLAGS_PROT_NONE;
+    CUmemLocation l;
+    memset(&l, 0, sizeof l);
+    l.type = CU_MEM_LOCATION_TYPE_DEVICE;
+    l.id = other;
+    return r_poolGetAccess(&f, p, &l) == CUDA_SUCCESS && f == CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+  };
+  if ((!pd || access(pd, os)) && (!ps || access(ps, od))) return false;  // the pools let the copy go straight
+  *dc = primary_ctx(od);
+  *sc = primary_ctx(os);
+  return *dc && *sc;
+}
+
+// A copy between two cards where one side is the layer's memory and the other card has no access to it: CUDA refuses it
+// as a plain copy ("invalid argument"); cuMemcpyPeer does it (staged by the driver). Fills the two cards' contexts.
+bool needs_peer_copy(CUdeviceptr dst, CUdeviceptr src, CUcontext* dc, CUcontext* sc) {
+  std::lock_guard<std::recursive_mutex> lk(g_mu);
+  CUdevice ld = -1, ls = -1;
+  uint64_t gd = 0, gs = 0;
+  const bool dl = layer_mem(dst, &ld, &gd), sl = layer_mem(src, &ls, &gs);
+  if (!dl && !sl) return pool_needs_peer(dst, src, dc, sc);
+  if (!dl) ld = ptr_device(dst);
+  if (!sl) ls = ptr_device(src);
+  if (ld < 0 || ls < 0 || ld == ls) return false;
+  if ((!sl || (gs >> ld & 1)) && (!dl || (gd >> ls & 1))) return false;
+  *dc = primary_ctx(ld);
+  *sc = primary_ctx(ls);
+  static std::map<std::pair<int, int>, bool> told;
+  if (!told[{ls, ld}]) {
+    told[{ls, ld}] = true;
+    dbg("copy card %d -> card %d without access: through cuMemcpyPeer", (int)ls, (int)ld);
+  }
+  return *dc && *sc;
+}
+
+// Stage 3's mappings: an allocation of one card mapped on another for copies (allocation id, card) -> mapping.
+struct PeerMap {
+  CUdeviceptr va = 0;
+  size_t size = 0;
+  std::vector<Span> spans;
+  std::vector<PeerImport> imps;
+};
+std::map<std::pair<uint64_t, int>, PeerMap> g_peermaps;
+
+// Waits for all of a card's work (its primary context pushed when another one is current).
+void sync_card(CUdevice dev) {
+  OnDevice on(dev);
+  if (on.ok) r_cuCtxSynchronize();
+}
+
+// Allocation `id`'s mappings on other cards, released (cuMemFree; g_mu held).
+void release_peermaps(uint64_t id) {
+  for (auto it = g_peermaps.begin(); it != g_peermaps.end();) {
+    if (it->first.first != id) { ++it; continue; }
+    PeerMap pm = it->second;
+    sync_card(it->first.second);  // its copies are done
+    unmap_spans(pm.va, pm.spans, pm.size);
+    for (const Span& x : pm.spans) r_cuMemRelease(x.h);
+    for (PeerImport& pi : pm.imps) vs_import_release(pi);
+    dbg("allocation %llu's mapping on card %d released", (unsigned long long)it->first.first, it->first.second);
+    it = g_peermaps.erase(it);
+  }
+}
+
+// The address of allocation `m` (at `base`) on card `dev`, mapped through VRAMShare on first use (g_mu held); 0: cannot.
+CUdeviceptr peer_map(const Malloc& m, CUdevice dev) {
+  auto key = std::make_pair(m.id, (int)dev);
+  auto it = g_peermaps.find(key);
+  if (it != g_peermaps.end()) return it->second.va;
+  PeerMap pm;
+  pm.size = m.asize;
+  CUresult r = CUDA_SUCCESS;
+  for (const Span& piece : m.pieces) {
+    auto e = g_ent.find(piece.h);
+    int db = e == g_ent.end() ? -1 : vk_fd(e->second.vk, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+    CUmemGenericAllocationHandle h = 0;
+    PeerImport pi;
+    r = db < 0 ? CUDA_ERROR_NOT_SUPPORTED : vs_import(db, dev, &h, &pi);
+    if (db >= 0) close(db);
+    if (r != CUDA_SUCCESS) break;
+    pm.spans.push_back(Span{piece.off, piece.size, h});
+    pm.imps.push_back(pi);
+  }
+  if (r == CUDA_SUCCESS) r = map_spans(pm.spans, pm.size, dev, &pm.va);
+  if (r != CUDA_SUCCESS) {
+    for (const Span& x : pm.spans) r_cuMemRelease(x.h);
+    for (PeerImport& pi : pm.imps) vs_import_release(pi);
+    dbg("copies: card %d's allocation %llu cannot be mapped on card %d (%d)", (int)m.dev, (unsigned long long)m.id, (int)dev, (int)r);
+    return 0;
+  }
+  g_peermaps[key] = pm;
+  dbg("copies: card %d's allocation %llu (%zu bytes) mapped on card %d at 0x%llx", (int)m.dev, (unsigned long long)m.id,
+      m.asize, (int)dev, (unsigned long long)pm.va);
+  return pm.va;
+}
+
+// An allocation's pieces by id: per piece an opaque fd and a dma-buf (in `fds`, two each) and its size (g_mu held).
+bool fds_of(uint64_t id, std::vector<int>& fds, std::vector<uint64_t>& sizes, uint64_t* asize) {
+  auto b = g_malloc_id.find(id);
+  if (b == g_malloc_id.end()) return false;
+  const Malloc& m = g_malloc[b->second];
+  if (m.pieces.size() > kMaxPieces) {
+    dbg("allocation %llu has %zu pieces, more than one answer carries", (unsigned long long)id, m.pieces.size());
+    return false;
+  }
+  for (const Span& piece : m.pieces) {
+    auto e = g_ent.find(piece.h);
+    int o = e == g_ent.end() ? -1 : vk_fd(e->second.vk, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT);
+    int d = e == g_ent.end() ? -1 : vk_fd(e->second.vk, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+    fds.push_back(o);
+    fds.push_back(d);
+    sizes.push_back(piece.size);
+    if (o < 0 || d < 0) {
+      for (int f : fds) if (f >= 0) close(f);
+      fds.clear();
+      sizes.clear();
+      return false;
+    }
+  }
+  *asize = m.asize;
+  return true;
+}
+
+// The fd server: one per process, started by the first cuIpcGetMemHandle. A request is an allocation's id; the answer
+// its size and two fds (opaque, dma-buf). Only processes of the same user are answered.
+struct FdRequest { uint64_t id; };
+struct FdReply { int32_t ok, n; uint64_t asize; uint64_t sizes[kMaxPieces]; };
+pid_t g_server_pid = 0;
+uint64_t g_server_tag = 0;  // this process's fd server (0: none started), in its name and in its handles
+
+socklen_t server_name(pid_t pid, uint64_t tag, sockaddr_un* a) {
+  memset(a, 0, sizeof *a);
+  a->sun_family = AF_UNIX;
+  int n = snprintf(a->sun_path + 1, sizeof a->sun_path - 1, "vramshare-cuda-%d-%016llx", (int)pid, (unsigned long long)tag);
+  return (socklen_t)(offsetof(sockaddr_un, sun_path) + 1 + n);
+}
+
+void serve(int ls) {
+  for (;;) {
+    int c = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
+    if (c < 0) {
+      if (errno == EINTR || errno == ECONNABORTED) continue;
+      dbg("fd server: accept failed (%d), stopped", errno);
+      return;
+    }
+    ucred cr;
+    socklen_t cl = sizeof cr;
+    FdRequest rq;
+    if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cr, &cl) == 0 && cr.uid == getuid() &&
+        recv(c, &rq, sizeof rq, 0) == (ssize_t)sizeof rq) {
+      FdReply rp;
+      memset(&rp, 0, sizeof rp);
+      std::vector<int> fds;
+      std::vector<uint64_t> sizes;
+      {
+        std::lock_guard<std::recursive_mutex> lk(g_mu);
+        rp.ok = fds_of(rq.id, fds, sizes, &rp.asize);
+      }
+      rp.n = (int32_t)sizes.size();
+      for (size_t k = 0; k < sizes.size(); k++) rp.sizes[k] = sizes[k];
+      iovec io{&rp, sizeof rp};
+      alignas(cmsghdr) char cbuf[CMSG_SPACE(sizeof(int) * 2 * kMaxPieces)];
+      msghdr mh;
+      memset(&mh, 0, sizeof mh);
+      mh.msg_iov = &io;
+      mh.msg_iovlen = 1;
+      if (rp.ok) {
+        mh.msg_control = cbuf;
+        mh.msg_controllen = CMSG_SPACE(sizeof(int) * fds.size());
+        cmsghdr* cm = CMSG_FIRSTHDR(&mh);
+        cm->cmsg_level = SOL_SOCKET;
+        cm->cmsg_type = SCM_RIGHTS;
+        cm->cmsg_len = CMSG_LEN(sizeof(int) * fds.size());
+        memcpy(CMSG_DATA(cm), fds.data(), sizeof(int) * fds.size());
+      }
+      sendmsg(c, &mh, MSG_NOSIGNAL);
+      for (int f : fds) if (f >= 0) close(f);
+      dbg("fd server: allocation %llu for pid %d: %s", (unsigned long long)rq.id, (int)cr.pid, rp.ok ? "sent" : "unknown");
+    }
+    close(c);
+  }
+}
+
+bool ensure_server() {
+  if (g_server_pid == getpid()) return true;
+  uint64_t tag = 0;
+  if (getrandom(&tag, sizeof tag, 0) != (ssize_t)sizeof tag || !tag)
+    tag = ((uint64_t)time(nullptr) << 32) ^ ((uint64_t)getpid() << 16) ^ (uint64_t)(uintptr_t)&tag;
+  int ls = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+  sockaddr_un a;
+  socklen_t len = server_name(getpid(), tag, &a);
+  if (ls < 0 || bind(ls, (sockaddr*)&a, len) < 0 || listen(ls, 64) < 0) {
+    dbg("fd server: socket failed (%d)", errno);
+    if (ls >= 0) close(ls);
+    return false;
+  }
+  std::thread(serve, ls).detach();
+  g_server_pid = getpid();
+  g_server_tag = tag;
+  dbg("fd server started");
+  return true;
+}
+
+// Asks process `pid` for allocation `id`'s pieces (g_mu NOT held: two processes may ask each other at once).
+bool fetch_fds(pid_t pid, uint64_t tag, uint64_t id, std::vector<int>& fds, std::vector<uint64_t>& sizes, uint64_t* asize) {
+  int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+  if (s < 0) return false;
+  sockaddr_un a;
+  socklen_t len = server_name(pid, tag, &a);
+  FdRequest rq{id};
+  FdReply rp;
+  memset(&rp, 0, sizeof rp);
+  bool ok = false;
+  if (connect(s, (sockaddr*)&a, len) == 0 && send(s, &rq, sizeof rq, MSG_NOSIGNAL) == (ssize_t)sizeof rq) {
+    iovec io{&rp, sizeof rp};
+    alignas(cmsghdr) char cbuf[CMSG_SPACE(sizeof(int) * 2 * kMaxPieces)];
+    msghdr mh;
+    memset(&mh, 0, sizeof mh);
+    mh.msg_iov = &io;
+    mh.msg_iovlen = 1;
+    mh.msg_control = cbuf;
+    mh.msg_controllen = sizeof cbuf;
+    ssize_t got = recvmsg(s, &mh, MSG_CMSG_CLOEXEC);
+    cmsghdr* cm = got == (ssize_t)sizeof rp ? CMSG_FIRSTHDR(&mh) : nullptr;
+    const size_t want = rp.ok && rp.n > 0 && (size_t)rp.n <= kMaxPieces ? 2 * (size_t)rp.n : 0;
+    if (cm && want && !(mh.msg_flags & MSG_CTRUNC) && cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS &&
+        cm->cmsg_len == CMSG_LEN(sizeof(int) * want)) {
+      fds.resize(want);
+      memcpy(fds.data(), CMSG_DATA(cm), sizeof(int) * want);
+      sizes.assign(rp.sizes, rp.sizes + rp.n);
+      *asize = rp.asize;
+      ok = true;
+    } else if (cm && cm->cmsg_type == SCM_RIGHTS) {  // a malformed answer: drop what came
+      const size_t n = (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+      for (size_t k = 0; k < n; k++) close(((int*)CMSG_DATA(cm))[k]);
+    }
+  }
+  close(s);
+  return ok;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------------------------------------------
+// The layer's own calls
+
+VS_EXPORT CUresult cuDeviceCanAccessPeer(int* canAccessPeer, CUdevice dev, CUdevice peerDev) {
+  CUresult r = r_cuDeviceCanAccessPeer(canAccessPeer, dev, peerDev);
+  if (r != CUDA_SUCCESS) return r;
+  if (FOR_CALLER) {
+    if (via_layer(dev, peerDev)) {
+      if (!*canAccessPeer) dbg("peer access %d -> %d through VRAMShare", (int)dev, (int)peerDev);
+      *canAccessPeer = 1;
+    }
+  } else if (*canAccessPeer && s2_pair(dev, peerDev)) {
+    *canAccessPeer = 0;
+  }
+  return r;
+}
+
+VS_EXPORT CUresult cuDeviceGetP2PAttribute(int* value, CUdevice_P2PAttribute attrib, CUdevice src, CUdevice dst) {
+  CUresult r = r_cuDeviceGetP2PAttribute(value, attrib, src, dst);
+  if (!FOR_CALLER) {
+    if (r == CUDA_SUCCESS && s2_pair(src, dst) &&
+        (attrib == CU_DEVICE_P2P_ATTRIBUTE_ACCESS_SUPPORTED || attrib == CU_DEVICE_P2P_ATTRIBUTE_NATIVE_ATOMIC_SUPPORTED ||
+         attrib == CU_DEVICE_P2P_ATTRIBUTE_CUDA_ARRAY_ACCESS_SUPPORTED))
+      *value = 0;
+    return r;
+  }
+  if (!via_layer(src, dst)) return r;
+  switch (attrib) {
+    case CU_DEVICE_P2P_ATTRIBUTE_ACCESS_SUPPORTED: *value = 1; break;
+    case CU_DEVICE_P2P_ATTRIBUTE_NATIVE_ATOMIC_SUPPORTED: *value = 0; break;
+    case CU_DEVICE_P2P_ATTRIBUTE_CUDA_ARRAY_ACCESS_SUPPORTED: *value = 0; break;
+    default: if (r != CUDA_SUCCESS) *value = 0; break;
+  }
+  return CUDA_SUCCESS;
+}
+
+// A context's card: cuCtxGetDevice_v2 (CUDA 12.8 and newer drivers) asks without making it current. The older way,
+// pushing the context, failed for the peer context CUDA's runtime passes to cudaDeviceEnablePeerAccess after a few
+// copies (the enable then went to NVIDIA unchecked).
+static CUdevice ctx_device(CUcontext c) {
+  static CUresult (*getDev2)(CUdevice*, CUcontext) = (CUresult(*)(CUdevice*, CUcontext))dlsym(g_real, "cuCtxGetDevice_v2");
+  CUdevice d = -1;
+  if (getDev2) {
+    CUresult r = getDev2(&d, c);
+    if (r == CUDA_SUCCESS) return d;
+    dbg("cuCtxGetDevice_v2(%p): %d", (void*)c, (int)r);
+  }
+  CUresult r = r_cuCtxPushCurrent(c);
+  if (r != CUDA_SUCCESS) {
+    dbg("cuCtxPushCurrent(%p): %d", (void*)c, (int)r);
+    return -1;
+  }
+  r_cuCtxGetDevice(&d);
+  CUcontext x;
+  r_cuCtxPopCurrent(&x);
+  return d;
+}
+
+VS_EXPORT CUresult cuCtxEnablePeerAccess(CUcontext peerContext, unsigned int Flags) {
+  CUdevice me = current_device(), peer = ctx_device(peerContext);
+  dbg("cuCtxEnablePeerAccess: current card %d, peer context %p = card %d, caller %s, stage 2 pair %d", (int)me,
+      (void*)peerContext, (int)peer, for_caller(__builtin_return_address(0)) ? "NCCL" : "other",
+      me >= 0 && peer >= 0 ? (int)s2_pair(me, peer) : -1);
+  if (!FOR_CALLER) {
+    // the peer's card unknown: refused when this card's cudaMalloc memory is the layer's (CUDA's peer access would not
+    // reach it, and a kernel that relied on it would fault)
+    if (me >= 0 && (peer >= 0 ? s2_pair(me, peer) : g_ipc && dev_needs_layer(me))) return CUDA_ERROR_PEER_ACCESS_UNSUPPORTED;
+    return r_cuCtxEnablePeerAccess(peerContext, Flags);
+  }
+  if (me >= 0 && peer >= 0 && via_layer(me, peer)) {
+    dbg("cuCtxEnablePeerAccess %d -> %d: carried by the layer (peer pointers through CUDA's sharing calls; one address "
+        "on two cards is not available)", (int)me, (int)peer);
+    return CUDA_SUCCESS;
+  }
+  return r_cuCtxEnablePeerAccess(peerContext, Flags);
+}
+
+VS_EXPORT CUresult cuCtxDisablePeerAccess(CUcontext peerContext) {
+  CUdevice me = current_device(), peer = ctx_device(peerContext);
+  if (!FOR_CALLER) {
+    if (me >= 0 && (peer >= 0 ? s2_pair(me, peer) : g_ipc && dev_needs_layer(me))) return CUDA_ERROR_PEER_ACCESS_NOT_ENABLED;
+    return r_cuCtxDisablePeerAccess(peerContext);
+  }
+  if (me >= 0 && peer >= 0 && via_layer(me, peer)) return CUDA_SUCCESS;
+  return r_cuCtxDisablePeerAccess(peerContext);
+}
+
+VS_EXPORT CUresult cuMemCreate(CUmemGenericAllocationHandle* handle, size_t size, const CUmemAllocationProp* prop,
+                               unsigned long long flags) {
+  if (prop && prop->location.type == CU_MEM_LOCATION_TYPE_DEVICE &&
+      (prop->requestedHandleTypes & CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) &&
+      prop->type == CU_MEM_ALLOCATION_TYPE_PINNED && FOR_CALLER && dev_needs_layer(prop->location.id)) {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    VkAlloc va;
+    int opaque = -1, dmabuf = -1;
+    if (vk_alloc(prop->location.id, size, va, &opaque, &dmabuf)) {
+      CUresult r = CUDA_ERROR_NOT_SUPPORTED;
+      {
+        OnDevice on(prop->location.id);  // the card's own Vulkan memory, into the card's own CUDA only
+        if (on.ok) r = r_cuMemImportFromShareableHandle(handle, (void*)(uintptr_t)opaque, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR);
+      }
+      close(opaque);
+      if (r == CUDA_SUCCESS) {
+        Entry& e = g_ent[*handle];
+        e = Entry{};
+        e.kind = 1; e.dev = prop->location.id; e.size = size; e.refs = 1; e.vk = va; e.dmabuf = dmabuf;
+        dbg("cuMemCreate %zu bytes on card %d: Vulkan memory, handle 0x%llx", size, (int)e.dev, (unsigned long long)*handle);
+        return CUDA_SUCCESS;
+      }
+      dbg("cuMemCreate: CUDA would not import the Vulkan memory (%d): NVIDIA's allocation instead", (int)r);
+      close(dmabuf);
+      vk_free(va);
+    } else {
+      dbg("cuMemCreate: no Vulkan memory on card %d: NVIDIA's allocation instead", (int)prop->location.id);
+    }
+  }
+  return r_cuMemCreate(handle, size, prop, flags);
+}
+
+VS_EXPORT CUresult cuMemRetainAllocationHandle(CUmemGenericAllocationHandle* handle, void* addr) {
+  {
+    // An allocation built from pieces has no one handle for its range: refused, as NVIDIA refuses cudaMalloc memory (a
+    // caller such as NCCL's buffer registration would otherwise map one piece's handle over the whole range).
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    auto it = malloc_at((CUdeviceptr)addr);
+    if (it != g_malloc.end() && it->second.pieces.size() > 1) return CUDA_ERROR_INVALID_VALUE;
+  }
+  CUresult r = r_cuMemRetainAllocationHandle(handle, addr);
+  if (r == CUDA_SUCCESS) {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    auto it = g_ent.find(*handle);
+    if (it != g_ent.end()) it->second.refs++;
+  }
+  return r;
+}
+
+VS_EXPORT CUresult cuMemRelease(CUmemGenericAllocationHandle handle) {
+  CUresult r = r_cuMemRelease(handle);
+  if (r == CUDA_SUCCESS) {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    auto it = g_ent.find(handle);
+    if (it != g_ent.end()) {
+      it->second.refs--;
+      maybe_free(handle);
+    }
+  }
+  return r;
+}
+
+VS_EXPORT CUresult cuMemExportToShareableHandle(void* shareableHandle, CUmemGenericAllocationHandle handle,
+                                                CUmemAllocationHandleType handleType, unsigned long long flags) {
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    auto it = g_ent.find(handle);
+    if (it != g_ent.end() && it->second.kind == 1 && handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
+      int fd = it->second.dmabuf >= 0 ? fcntl(it->second.dmabuf, F_DUPFD_CLOEXEC, 0)
+                                       : vk_fd(it->second.vk, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+      if (fd < 0) return CUDA_ERROR_OUT_OF_MEMORY;
+      *(int*)shareableHandle = fd;
+      dbg("export of card %d's allocation 0x%llx: its dma-buf (fd %d)", (int)it->second.dev, (unsigned long long)handle, fd);
+      return CUDA_SUCCESS;
+    }
+    // NVIDIA's own allocation (Vulkan memory was not available) on a card whose pairs the layer carries, exported by a
+    // caller the layer told "peer access": it would hand NVIDIA's fd to a process on another card, whose import wedges
+    // the closed 580 (E5). Refused instead. Other callers (not told) get NVIDIA's export, as without the layer.
+    CUmemAllocationProp p;
+    memset(&p, 0, sizeof p);
+    if (g_mode != 0 && handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR && (it == g_ent.end() || it->second.kind != 1) &&
+        FOR_CALLER &&
+        r_cuMemGetAllocationPropertiesFromHandle(&p, handle) == CUDA_SUCCESS && p.location.type == CU_MEM_LOCATION_TYPE_DEVICE &&
+        dev_needs_layer(p.location.id)) {
+      dbg("export of 0x%llx refused: NVIDIA's own allocation on card %d (another card's import of it is not safe)",
+          (unsigned long long)handle, (int)p.location.id);
+      return CUDA_ERROR_NOT_SUPPORTED;
+    }
+  }
+  return r_cuMemExportToShareableHandle(shareableHandle, handle, handleType, flags);
+}
+
+VS_EXPORT CUresult cuMemImportFromShareableHandle(CUmemGenericAllocationHandle* handle, void* osHandle,
+                                                  CUmemAllocationHandleType shHandleType) {
+  if (shHandleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR && g_mode != 0) {
+    int fd = (int)(uintptr_t)osHandle;
+    if (is_dmabuf(fd)) {
+      std::lock_guard<std::recursive_mutex> lk(g_mu);
+      CUdevice w = current_device();
+      PeerImport pi;
+      CUresult r = vs_import(fd, w, handle, &pi);
+      if (r != CUDA_SUCCESS) return r;
+      Entry& e = g_ent[*handle];
+      e = Entry{};
+      e.kind = 2; e.dev = w; e.size = (size_t)lseek(fd, 0, SEEK_END); e.refs = 1; e.imp = pi;
+      lseek(fd, 0, SEEK_SET);
+      dbg("import of a dma-buf on card %d through VRAMShare: handle 0x%llx (%zu bytes)", (int)w,
+          (unsigned long long)*handle, e.size);
+      return CUDA_SUCCESS;
+    }
+  }
+  return r_cuMemImportFromShareableHandle(handle, osHandle, shHandleType);
+}
+
+VS_EXPORT CUresult cuMemMap(CUdeviceptr ptr, size_t size, size_t offset, CUmemGenericAllocationHandle handle,
+                            unsigned long long flags) {
+  CUresult r = r_cuMemMap(ptr, size, offset, handle, flags);
+  if (r == CUDA_SUCCESS) {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    auto it = g_ent.find(handle);
+    if (it != g_ent.end()) {
+      it->second.maps++;
+      Mapping& m = g_maps[ptr];
+      m = Mapping{};
+      m.size = size; m.h = handle;
+    }
+  }
+  return r;
+}
+
+VS_EXPORT CUresult cuMemUnmap(CUdeviceptr ptr, size_t size) {
+  std::lock_guard<std::recursive_mutex> lk(g_mu);
+  CUresult r = r_cuMemUnmap(ptr, size);
+  if (r != CUDA_SUCCESS) return r;
+  for (auto it = g_maps.lower_bound(ptr); it != g_maps.end() && it->first < ptr + size;) {
+    CUmemGenericAllocationHandle h = it->second.h;
+    bool remapped = it->second.orig != 0;
+    it = g_maps.erase(it);
+    auto e = g_ent.find(h);
+    if (e != g_ent.end()) {
+      e->second.maps--;
+      if (remapped) {  // the layer's own reference on its import
+        r_cuMemRelease(h);
+        e->second.refs--;
+      }
+      maybe_free(h);
+    }
+  }
+  return r;
+}
+
+VS_EXPORT CUresult cuMemSetAccess(CUdeviceptr ptr, size_t size, const CUmemAccessDesc* desc, size_t count) {
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    for (auto it = g_maps.lower_bound(ptr); it != g_maps.end() && it->first < ptr + size; ++it) {
+      auto e = g_ent.find(it->second.h);
+      if (e == g_ent.end() || e->second.kind != 1) continue;
+      CUdevice owner = e->second.dev, other = -1;
+      bool ownerAsked = false;
+      for (size_t k = 0; k < count; k++) {
+        if (desc[k].location.type != CU_MEM_LOCATION_TYPE_DEVICE) continue;
+        if (desc[k].location.id == owner) ownerAsked = true;
+        else if (via_layer(desc[k].location.id, owner)) other = desc[k].location.id;
+      }
+      if (other < 0) continue;
+      if (ownerAsked) continue;  // one address for the owner and a peer: below
+      CUresult r = remap_for(it->first, it->second, other);
+      if (r != CUDA_SUCCESS) return r;
+    }
+  }
+  // One address on two cards (piece 4) is not available: a card's own memory asked for itself and for a card whose
+  // pair the layer carries keeps the owner's access, and the peer's is left out (NVIDIA's driver would refuse the whole
+  // call). llama.cpp built with NCCL asks this for its memory pool on every card that reports peer access (NVIDIA's
+  // closed 580: "invalid device ordinal" at the pool's first allocation, with the layer's pairs then told to every
+  // caller); a kernel of the peer that dereferenced such an address would fault, never read wrong data. Only for the
+  // callers the layer's pairs are for (VRAMSHARE_CUDA_FOR): any other caller was told NVIDIA's answer, so a request of
+  // its for two cards is for real CUDA P2P (VRAMSHARE_CUDA=2 on a machine that has it) and goes to NVIDIA untouched.
+  if (g_mode != 0 && count > 1 && FOR_CALLER) {
+    CUdevice owner = owner_of(ptr);
+    if (owner >= 0) {
+      bool ownerAsked = false;
+      std::vector<CUmemAccessDesc> kept;
+      for (size_t k = 0; k < count; k++) {
+        bool dev = desc[k].location.type == CU_MEM_LOCATION_TYPE_DEVICE;
+        if (dev && desc[k].location.id == owner) ownerAsked = true;
+        if (dev && desc[k].location.id != owner && via_layer(desc[k].location.id, owner)) {
+          dbg("cuMemSetAccess: card %d's memory at 0x%llx (+%zu) asked for card %d too: one address on two cards is not "
+              "available, card %d's access left out", (int)owner, (unsigned long long)ptr, size, desc[k].location.id,
+              desc[k].location.id);
+          continue;
+        }
+        kept.push_back(desc[k]);
+      }
+      if (ownerAsked && kept.size() < count) return r_cuMemSetAccess(ptr, size, kept.data(), kept.size());
+    }
+  }
+  return r_cuMemSetAccess(ptr, size, desc, count);
+}
+
+VS_EXPORT CUresult cuMemGetAllocationPropertiesFromHandle(CUmemAllocationProp* prop, CUmemGenericAllocationHandle handle) {
+  CUresult r = r_cuMemGetAllocationPropertiesFromHandle(prop, handle);
+  if (r == CUDA_SUCCESS) {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    auto it = g_ent.find(handle);
+    if (it != g_ent.end() && it->second.kind == 1)
+      prop->requestedHandleTypes = (CUmemAllocationHandleType)(prop->requestedHandleTypes | CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR);
+  }
+  return r;
+}
+
+static CUdevice stream_device(CUstream s);
+static bool capturing(CUstream s);
+
+// Stage 2's allocation: `bytesize` of Vulkan memory on `dev`, from pieces, mapped at *dptr (g_mu held).
+static CUresult s2_alloc(CUdevice dev, size_t bytesize, CUdeviceptr* dptr) {
+  OnDevice on(dev);  // the card's own Vulkan memory, into the card's own CUDA only
+  if (!on.ok) return CUDA_ERROR_INVALID_CONTEXT;
+      size_t g = granularity(dev), asize = (bytesize + g - 1) / g * g;
+      const size_t piece = g_piece / g * g > g ? g_piece / g * g : g;
+      std::vector<Span> sp;
+      std::vector<VkAlloc> vks;
+      CUresult r = CUDA_SUCCESS;
+      for (size_t off = 0; off < asize; off += piece) {
+        const size_t sz = asize - off < piece ? asize - off : piece;
+        VkAlloc vk;
+        int opaque = -1;
+        if (!vk_alloc(dev, sz, vk, &opaque, nullptr)) {
+          dbg("cuMemAlloc: no Vulkan memory on card %d (%zu bytes): NVIDIA's allocation instead", (int)dev, sz);
+          r = CUDA_ERROR_OUT_OF_MEMORY;
+          break;
+        }
+        CUmemGenericAllocationHandle h = 0;
+        r = r_cuMemImportFromShareableHandle(&h, (void*)(uintptr_t)opaque, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR);
+        close(opaque);
+        if (r != CUDA_SUCCESS) {
+          dbg("cuMemAlloc: CUDA would not take the Vulkan memory (%d): NVIDIA's allocation instead", (int)r);
+          vk_free(vk);
+          break;
+        }
+        sp.push_back(Span{off, sz, h});
+        vks.push_back(vk);
+      }
+      CUdeviceptr va = 0;
+      if (r == CUDA_SUCCESS) r = map_spans(sp, asize, dev, &va);
+      if (r == CUDA_SUCCESS) {
+        for (size_t k = 0; k < sp.size(); k++) {
+          Entry& e = g_ent[sp[k].h];
+          e = Entry{};
+          e.kind = 1; e.dev = dev; e.size = sp[k].size; e.refs = 1; e.maps = 1; e.vk = vks[k];  // the layer's reference, mapping
+          Mapping& mp = g_maps[va + sp[k].off];
+          mp = Mapping{};
+          mp.size = sp[k].size; mp.h = sp[k].h;
+        }
+        Malloc& m = g_malloc[va];
+        m.dev = dev; m.size = bytesize; m.asize = asize; m.h = sp[0].h; m.id = g_next_id++;
+        m.granted = 1ull << dev;
+        m.pieces = sp;
+        g_malloc_id[m.id] = va;
+        *dptr = va;
+        dbg("cuMemAlloc %zu bytes on card %d: Vulkan memory at 0x%llx (%zu mapped, %zu piece%s), allocation %llu", bytesize,
+            (int)dev, (unsigned long long)va, asize, sp.size(), sp.size() == 1 ? "" : "s", (unsigned long long)m.id);
+        return CUDA_SUCCESS;
+      }
+      for (size_t k = 0; k < sp.size(); k++) {
+        r_cuMemRelease(sp[k].h);
+        vk_free(vks[k]);
+      }
+  return r != CUDA_SUCCESS ? r : CUDA_ERROR_OUT_OF_MEMORY;
+}
+
+// Frees stage 2's allocation at its base `dptr` (g_mu held); false: not one.
+static bool s2_free(CUdeviceptr dptr) {
+  auto it = g_malloc.find(dptr);
+  if (it == g_malloc.end()) return false;
+  Malloc m = it->second;
+  release_peermaps(m.id);  // stage 3's mappings of it on other cards
+  sync_card(m.dev);        // cudaFree waits for the device
+  g_malloc.erase(it);
+  g_malloc_id.erase(m.id);
+  unmap_spans(dptr, m.pieces, m.asize);
+  for (const Span& x : m.pieces) {
+    g_maps.erase(dptr + x.off);
+    r_cuMemRelease(x.h);
+    auto e = g_ent.find(x.h);
+    if (e != g_ent.end()) {
+      e->second.maps--;
+      e->second.refs--;
+      maybe_free(x.h);
+    }
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Stream-ordered allocations: cudaMallocAsync from a card's default (or current) pool served from the
+// layer's memory when stage 2 is on: blocks out of chunks of stage 2 memory (32 MiB, or the request), so copies between
+// cards reach them (stage 3) and a plain copy between cards works. A freed block waits for an event on its stream before
+// it is handed out again; when Vulkan has no room, finished frees are taken back and empty chunks given back, once.
+// During graph capture, and for explicit pools, NVIDIA's own (its pool access between cards needs real P2P).
+struct PoolState {
+  std::vector<CUdeviceptr> chunks;
+  std::map<CUdeviceptr, std::map<size_t, size_t>> freel;  // chunk base -> offset -> size
+  struct Pending { CUdeviceptr p; size_t size; CUevent ev; int evdev; };
+  std::deque<Pending> pending;
+};
+static std::map<int, PoolState> g_pools;
+static std::map<CUdeviceptr, std::pair<size_t, int>> g_pool_live;  // block -> its size, card
+static std::map<int, std::vector<CUevent>> g_spare_events;          // per card of the stream that freed
+static const size_t kPoolAlign = 512, kPoolChunk = 32ull << 20;
+
+static void pool_put(PoolState& ps, CUdeviceptr p, size_t size) {
+  auto c = g_malloc.upper_bound(p);
+  --c;
+  auto& fl = ps.freel[c->first];
+  auto it = fl.emplace(p - c->first, size).first;
+  auto nx = std::next(it);
+  if (nx != fl.end() && it->first + it->second == nx->first) { it->second += nx->second; fl.erase(nx); }
+  if (it != fl.begin()) {
+    auto pv = std::prev(it);
+    if (pv->first + pv->second == it->first) { pv->second += it->second; fl.erase(it); }
+  }
+}
+static void pool_reclaim(PoolState& ps, bool wait) {
+  for (auto it = ps.pending.begin(); it != ps.pending.end();) {
+    CUresult q = r_eventQuery(it->ev);
+    if (q == CUDA_ERROR_NOT_READY && wait) q = r_eventSync(it->ev);
+    if (q == CUDA_ERROR_NOT_READY) { ++it; continue; }
+    pool_put(ps, it->p, it->size);
+    g_spare_events[it->evdev].push_back(it->ev);
+    it = ps.pending.erase(it);
+  }
+}
+static bool pool_take(PoolState& ps, size_t size, CUdeviceptr* p) {
+  CUdeviceptr bc = 0;
+  size_t bo = 0, bs = SIZE_MAX;
+  for (auto& c : ps.freel)
+    for (auto& f : c.second)
+      if (f.second >= size && f.second < bs) { bc = c.first; bo = f.first; bs = f.second; }
+  if (!bc) return false;
+  auto& fl = ps.freel[bc];
+  fl.erase(bo);
+  if (bs > size) fl[bo + size] = bs - size;
+  *p = bc + bo;
+  return true;
+}
+// Gives back chunks with nothing handed out, keeping at least `keep` bytes of chunks.
+static void pool_trim(PoolState& ps, size_t keep) {
+  size_t held = 0;
+  for (CUdeviceptr c : ps.chunks) held += g_malloc[c].size;
+  for (auto it = ps.chunks.begin(); it != ps.chunks.end() && held > keep;) {
+    const size_t cs = g_malloc[*it].size;
+    auto& fl = ps.freel[*it];
+    if (fl.size() == 1 && fl.begin()->first == 0 && fl.begin()->second == cs) {
+      ps.freel.erase(*it);
+      s2_free(*it);
+      held -= cs;
+      it = ps.chunks.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+static CUresult pool_alloc(CUdevice dev, size_t bytes, CUdeviceptr* dptr) {
+  PoolState& ps = g_pools[dev];
+  const size_t need = (bytes + kPoolAlign - 1) / kPoolAlign * kPoolAlign;
+  pool_reclaim(ps, false);
+  if (!pool_take(ps, need, dptr)) {
+    const size_t cs = need > kPoolChunk ? need : kPoolChunk;
+    CUdeviceptr c = 0;
+    CUresult r = s2_alloc(dev, cs, &c);
+    if (r != CUDA_SUCCESS) {  // room: finished frees back, empty chunks given back, once more
+      sync_card(dev);
+      pool_reclaim(ps, true);
+      pool_trim(ps, 0);
+      r = s2_alloc(dev, cs, &c);
+    }
+    if (r != CUDA_SUCCESS) return r;
+    ps.chunks.push_back(c);
+    ps.freel[c][0] = cs;
+    if (!pool_take(ps, need, dptr)) return CUDA_ERROR_OUT_OF_MEMORY;
+  }
+  g_pool_live[*dptr] = std::make_pair(need, (int)dev);
+  return CUDA_SUCCESS;
+}
+// The live block that contains `p`.
+static std::map<CUdeviceptr, std::pair<size_t, int>>::iterator pool_block_at(CUdeviceptr p) {
+  auto it = g_pool_live.upper_bound(p);
+  if (it == g_pool_live.begin()) return g_pool_live.end();
+  --it;
+  return p < it->first + it->second.first ? it : g_pool_live.end();
+}
+static bool pool_for(CUstream s, CUdevice* dev) {
+  if (!g_ipc || !g_pool || !r_eventQuery) return false;
+  const CUdevice d = stream_device(s);
+  if (d < 0 || !dev_needs_layer(d) || capturing(s)) return false;
+  *dev = d;
+  return true;
+}
+static bool is_default_pool(CUmemoryPool p, CUdevice d) {
+  CUmemoryPool a = nullptr, b = nullptr;
+  return (r_devDefaultPool && r_devDefaultPool(&a, d) == CUDA_SUCCESS && a == p) ||
+         (r_devMemPool && r_devMemPool(&b, d) == CUDA_SUCCESS && b == p);
+}
+static CUresult pool_free_async(CUdeviceptr p, CUstream s) {
+  auto it = g_pool_live.find(p);
+  const size_t size = it->second.first;
+  const int dev = it->second.second;
+  const CUdevice xd = stream_device(s);
+  OnDevice on(xd >= 0 ? xd : dev);
+  if (!on.ok) return CUDA_ERROR_INVALID_CONTEXT;
+  const int evdev = xd >= 0 ? xd : dev;
+  CUevent ev = nullptr;
+  auto& spare = g_spare_events[evdev];
+  if (!spare.empty()) { ev = spare.back(); spare.pop_back(); }
+  else if (r_eventCreate(&ev, CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS) return CUDA_ERROR_OUT_OF_MEMORY;
+  CUresult r = r_eventRecord(ev, s);
+  if (r != CUDA_SUCCESS) { spare.push_back(ev); return r; }
+  g_pool_live.erase(it);
+  g_pools[dev].pending.push_back(PoolState::Pending{p, size, ev, evdev});
+  return CUDA_SUCCESS;
+}
+
+VS_EXPORT CUresult cuMemAlloc_v2(CUdeviceptr* dptr, size_t bytesize) {
+  if (g_ipc && dptr && bytesize) {
+    CUdevice dev = current_device();
+    if (dev >= 0 && dev_needs_layer(dev)) {
+      std::lock_guard<std::recursive_mutex> lk(g_mu);
+      if (s2_alloc(dev, bytesize, dptr) == CUDA_SUCCESS) return CUDA_SUCCESS;
+    }
+  }
+  return r_cuMemAlloc_v2(dptr, bytesize);
+}
+
+VS_EXPORT CUresult cuMemFree_v2(CUdeviceptr dptr) {
+  if (dptr) {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    auto pb = g_pool_live.find(dptr);
+    if (pb != g_pool_live.end()) {  // cudaFree of cudaMallocAsync memory: back to its pool once the card is done
+      const int dev = pb->second.second;
+      sync_card(dev);
+      pool_put(g_pools[dev], dptr, pb->second.first);
+      g_pool_live.erase(pb);
+      return CUDA_SUCCESS;
+    }
+    if (s2_free(dptr)) return CUDA_SUCCESS;
+  }
+  return r_cuMemFree_v2(dptr);
+}
+
+VS_EXPORT CUresult cuMemAllocAsync(CUdeviceptr* dptr, size_t bytesize, CUstream s) {
+  CUdevice d;
+  if (dptr && bytesize && pool_for(s, &d)) {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    if (pool_alloc(d, bytesize, dptr) == CUDA_SUCCESS) return CUDA_SUCCESS;
+  }
+  return r_allocA(dptr, bytesize, s);
+}
+VS_EXPORT CUresult cuMemAllocAsync_ptsz(CUdeviceptr* dptr, size_t bytesize, CUstream s) {
+  CUdevice d;
+  if (dptr && bytesize && pool_for(s ? s : CU_STREAM_PER_THREAD, &d)) {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    if (pool_alloc(d, bytesize, dptr) == CUDA_SUCCESS) return CUDA_SUCCESS;
+  }
+  return r_allocA_ptsz(dptr, bytesize, s);
+}
+VS_EXPORT CUresult cuMemAllocFromPoolAsync(CUdeviceptr* dptr, size_t bytesize, CUmemoryPool pool, CUstream s) {
+  CUdevice d;
+  if (dptr && bytesize && pool_for(s, &d) && is_default_pool(pool, d)) {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    if (pool_alloc(d, bytesize, dptr) == CUDA_SUCCESS) return CUDA_SUCCESS;
+  }
+  return r_allocP(dptr, bytesize, pool, s);
+}
+VS_EXPORT CUresult cuMemAllocFromPoolAsync_ptsz(CUdeviceptr* dptr, size_t bytesize, CUmemoryPool pool, CUstream s) {
+  CUdevice d;
+  if (dptr && bytesize && pool_for(s ? s : CU_STREAM_PER_THREAD, &d) && is_default_pool(pool, d)) {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    if (pool_alloc(d, bytesize, dptr) == CUDA_SUCCESS) return CUDA_SUCCESS;
+  }
+  return r_allocP_ptsz(dptr, bytesize, pool, s);
+}
+VS_EXPORT CUresult cuMemFreeAsync(CUdeviceptr p, CUstream s) {
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    if (g_pool_live.count(p)) return pool_free_async(p, s);
+  }
+  return r_freeA(p, s);
+}
+VS_EXPORT CUresult cuMemFreeAsync_ptsz(CUdeviceptr p, CUstream s) {
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    if (g_pool_live.count(p)) return pool_free_async(p, s ? s : CU_STREAM_PER_THREAD);
+  }
+  return r_freeA_ptsz(p, s);
+}
+// A card's default pool served by the layer: access for another card would be one address on two cards (refused, as
+// without real P2P); trimming gives back the layer's empty chunks too.
+VS_EXPORT CUresult cuMemPoolSetAccess(CUmemoryPool pool, const CUmemAccessDesc* desc, size_t count) {
+  if (g_ipc && g_pool && desc) {
+    for (int d = 0; d < device_count_hint(); d++) {
+      if (!dev_needs_layer(d) || !is_default_pool(pool, d)) continue;
+      for (size_t k = 0; k < count; k++)
+        if (desc[k].location.type == CU_MEM_LOCATION_TYPE_DEVICE && desc[k].location.id != d &&
+            desc[k].flags != CU_MEM_ACCESS_FLAGS_PROT_NONE) {
+          dbg("cuMemPoolSetAccess: card %d's pool for card %d refused (one address on two cards is not available; copies "
+              "and sharing between them work)", d, desc[k].location.id);
+          return CUDA_ERROR_NOT_SUPPORTED;
+        }
+    }
+  }
+  return r_poolSetAccess(pool, desc, count);
+}
+VS_EXPORT CUresult cuMemPoolTrimTo(CUmemoryPool pool, size_t keep) {
+  if (g_ipc && g_pool) {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    for (auto& ps : g_pools)
+      if (is_default_pool(pool, ps.first)) {
+        pool_reclaim(ps.second, false);
+        pool_trim(ps.second, keep);
+      }
+  }
+  return r_poolTrimTo(pool, keep);
+}
+
+VS_EXPORT CUresult cuMemGetAddressRange_v2(CUdeviceptr* pbase, size_t* psize, CUdeviceptr dptr) {
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    auto pb = pool_block_at(dptr);
+    if (pb != g_pool_live.end()) {
+      if (pbase) *pbase = pb->first;
+      if (psize) *psize = pb->second.first;
+      return CUDA_SUCCESS;
+    }
+    auto it = malloc_at(dptr);
+    if (it != g_malloc.end()) {
+      // The size asked for, as NVIDIA reports cudaMalloc memory; but the mapped size (a multiple of the granularity, as
+      // NVIDIA reports VMM memory) to callers the layer's pairs are for. NCCL finds this memory is VMM (its allocation
+      // handle can be retained), so with CUDA graphs and a process per rank it registers the user buffer by reserving
+      // and mapping this range in the peer's proxy: with an unaligned size (ncclmp: 64 MiB + 4 KiB) the reserve fails
+      // ("invalid argument", p2p.cc), NCCL keeps both fds of every failed try, and at 1024 open files it hangs.
+      if (pbase) *pbase = it->first;
+      if (psize) *psize = FOR_CALLER ? it->second.asize : it->second.size;
+      return CUDA_SUCCESS;
+    }
+    auto o = g_ipc_open.upper_bound(dptr);
+    if (o != g_ipc_open.begin() && dptr < (--o)->first + o->second.asize) {
+      if (pbase) *pbase = o->first;
+      if (psize) *psize = o->second.asize;
+      return CUDA_SUCCESS;
+    }
+  }
+  return r_cuMemGetAddressRange_v2(pbase, psize, dptr);
+}
+
+VS_EXPORT CUresult cuIpcGetMemHandle(CUipcMemHandle* pHandle, CUdeviceptr dptr) {
+  if (pHandle) {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    if (pool_block_at(dptr) != g_pool_live.end()) return CUDA_ERROR_INVALID_VALUE;  // as NVIDIA for cudaMallocAsync memory
+    auto it = malloc_at(dptr);
+    if (it != g_malloc.end()) {
+      if (!ensure_server()) return CUDA_ERROR_OPERATING_SYSTEM;
+      IpcHandle ih;
+      memset(&ih, 0, sizeof ih);
+      memcpy(ih.magic, kIpcMagic, sizeof ih.magic);
+      ih.pid = (uint32_t)getpid();
+      ih.tag = g_server_tag;
+      ih.id = it->second.id;
+      ih.asize = it->second.asize;
+      CUuuid u;
+      if (r_cuDeviceGetUuid(&u, it->second.dev) == CUDA_SUCCESS) memcpy(ih.uuid, u.bytes, 16);
+      memset(pHandle, 0, sizeof *pHandle);
+      memcpy(pHandle->reserved, &ih, sizeof ih);
+      dbg("cuIpcGetMemHandle of card %d's allocation %llu", (int)it->second.dev, (unsigned long long)ih.id);
+      return CUDA_SUCCESS;
+    }
+  }
+  return r_cuIpcGetMemHandle(pHandle, dptr);
+}
+
+VS_EXPORT CUresult cuIpcOpenMemHandle_v2(CUdeviceptr* pdptr, CUipcMemHandle handle, unsigned int Flags) {
+  IpcHandle ih;
+  memcpy(&ih, handle.reserved, sizeof ih);
+  if (!pdptr || memcmp(ih.magic, kIpcMagic, sizeof ih.magic)) return r_cuIpcOpenMemHandle_v2(pdptr, handle, Flags);
+  CUdevice w = current_device();
+  if (w < 0) return CUDA_ERROR_INVALID_CONTEXT;
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    for (auto& o : g_ipc_open)
+      if (o.second.pid == (pid_t)ih.pid && o.second.tag == ih.tag && o.second.id == ih.id && o.second.dev == w) {
+        o.second.refs++;
+        *pdptr = o.first;
+        return CUDA_SUCCESS;
+      }
+  }
+  std::vector<int> fds;
+  std::vector<uint64_t> sizes;
+  uint64_t asize = 0;
+  bool got;
+  if ((pid_t)ih.pid == getpid() && g_server_pid == getpid() && ih.tag == g_server_tag) {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    got = fds_of(ih.id, fds, sizes, &asize);
+  } else {
+    got = fetch_fds((pid_t)ih.pid, ih.tag, ih.id, fds, sizes, &asize);  // without g_mu
+  }
+  if (!got) {
+    dbg("cuIpcOpenMemHandle: pid %u has no allocation %llu (exited or freed)", ih.pid, (unsigned long long)ih.id);
+    return CUDA_ERROR_INVALID_HANDLE;
+  }
+  std::lock_guard<std::recursive_mutex> lk(g_mu);
+  CUuuid u;
+  bool same = r_cuDeviceGetUuid(&u, w) == CUDA_SUCCESS && !memcmp(u.bytes, ih.uuid, 16);
+  if (!same && g_mode < 2) {  // the owner on another older Intel CPU socket: refused, as NVIDIA refuses it (across_intel_ioh)
+    int n = device_count_hint();
+    for (int d = 0; d < n; d++) {
+      CUuuid ud;
+      if (r_cuDeviceGetUuid(&ud, d) == CUDA_SUCCESS && !memcmp(ud.bytes, ih.uuid, 16) && across_intel_ioh(d, w)) {
+        for (int fd : fds) close(fd);
+        dbg("cuIpcOpenMemHandle: card %d's memory on card %d, two Intel CPU sockets: refused (VRAMSHARE_CUDA=2 takes it)", d, (int)w);
+        return CUDA_ERROR_PEER_ACCESS_UNSUPPORTED;
+      }
+    }
+  }
+  IpcOpen o;
+  o.pid = (pid_t)ih.pid; o.tag = ih.tag; o.id = ih.id; o.dev = w; o.asize = asize; o.refs = 1;
+  CUresult r = CUDA_SUCCESS;
+  size_t off = 0;
+  for (size_t k = 0; k < sizes.size(); k++) {
+    CUmemGenericAllocationHandle h = 0;
+    PeerImport pi;
+    if (same) {
+      OnDevice on(w);
+      r = on.ok ? r_cuMemImportFromShareableHandle(&h, (void*)(uintptr_t)fds[2 * k], CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR)
+                : CUDA_ERROR_INVALID_CONTEXT;
+    } else {
+      r = vs_import(fds[2 * k + 1], w, &h, &pi);
+    }
+    if (r != CUDA_SUCCESS) break;
+    o.spans.push_back(Span{off, (size_t)sizes[k], h});
+    o.imps.push_back(pi);
+    off += sizes[k];
+  }
+  for (int f : fds) if (f >= 0) close(f);
+  CUdeviceptr va = 0;
+  if (r != CUDA_SUCCESS) dbg("cuIpcOpenMemHandle: import on card %d failed (%d)", (int)w, (int)r);
+  else r = map_spans(o.spans, asize, w, &va);
+  if (r != CUDA_SUCCESS) {
+    for (const Span& x : o.spans) r_cuMemRelease(x.h);
+    for (PeerImport& pi : o.imps) vs_import_release(pi);
+    return r;
+  }
+  o.granted = 1ull << w;
+  g_ipc_open[va] = o;
+  *pdptr = va;
+  dbg("cuIpcOpenMemHandle: pid %u's allocation %llu on card %d at 0x%llx (%s)", ih.pid, (unsigned long long)ih.id, (int)w,
+      (unsigned long long)va, same ? "same card" : "through VRAMShare");
+  return CUDA_SUCCESS;
+}
+
+VS_EXPORT CUresult cuIpcCloseMemHandle(CUdeviceptr dptr) {
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    auto it = g_ipc_open.find(dptr);
+    if (it != g_ipc_open.end()) {
+      if (--it->second.refs > 0) return CUDA_SUCCESS;
+      IpcOpen o = it->second;
+      g_ipc_open.erase(it);
+      r_cuCtxSynchronize();
+      unmap_spans(dptr, o.spans, o.asize);
+      for (const Span& x : o.spans) r_cuMemRelease(x.h);
+      for (PeerImport& pi : o.imps) vs_import_release(pi);
+      dbg("cuIpcCloseMemHandle 0x%llx", (unsigned long long)dptr);
+      return CUDA_SUCCESS;
+    }
+  }
+  return r_cuIpcCloseMemHandle(dptr);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Stage 3: copies between cards through VRAMShare's mappings
+
+static bool capturing(CUstream s) {
+  CUstreamCaptureStatus st = CU_STREAM_CAPTURE_STATUS_NONE;
+  if (!r_isCapturing || r_isCapturing(s, &st) != CUDA_SUCCESS) return true;  // unsure: leave it to the driver
+  return st != CU_STREAM_CAPTURE_STATUS_NONE;
+}
+
+// The card a stream belongs to (the current one for the legacy and per-thread streams).
+// The stream's context first: NVIDIA's closed 580 answers cuStreamGetDevice on a stream being captured with
+// CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED and invalidates the capture (cuStreamGetCtx and cuStreamIsCapturing are fine;
+// 615 allows all three). So stage 3's copies captured into a graph failed there.
+static CUdevice stream_device(CUstream s) {
+  if (s == nullptr || s == CU_STREAM_LEGACY || s == CU_STREAM_PER_THREAD) return current_device();
+  CUcontext c = nullptr;
+  if (r_streamGetCtx && r_streamGetCtx(s, &c) == CUDA_SUCCESS && c) {
+    const CUdevice d = ctx_device(c);
+    if (d >= 0) return d;
+  }
+  CUdevice d = -1;
+  if (r_streamGetDevice && !capturing(s) && r_streamGetDevice(s, &d) == CUDA_SUCCESS) return d;
+  return current_device();
+}
+
+// A card on its own CPU root port: its PCI path in sysfs is the root port and the card, with no PCIe switch or chipset
+// between (a test machine: the V100 and the RTX 3090 on the split CPU slot have two levels, the RTX 2060 behind the B550
+// chipset four). Cached.
+static bool direct_port(CUdevice d) {
+  static std::map<int, bool> cache;
+  auto it = cache.find(d);
+  if (it != cache.end()) return it->second;
+  char bus[32] = {0}, link[96], path[PATH_MAX];
+  int levels = 0;
+  if (r_cuDeviceGetPCIBusId(bus, sizeof bus, d) == CUDA_SUCCESS) {
+    for (char* q = bus; *q; q++) *q = (char)tolower(*q);
+    snprintf(link, sizeof link, "/sys/bus/pci/devices/%s", bus);
+    if (realpath(link, path)) {
+      char* save = nullptr;
+      for (char* t = strtok_r(path, "/", &save); t; t = strtok_r(nullptr, "/", &save)) {
+        unsigned a, b, c, f;
+        char x;
+        if (sscanf(t, "%x:%x:%x.%x%c", &a, &b, &c, &f, &x) == 4) levels++;
+      }
+    }
+  }
+  const bool direct = levels > 0 && levels <= 2;
+  cache[d] = direct;
+  dbg("card %d (%s): %d PCI levels, %s", (int)d, bus, levels,
+      direct ? "on its own CPU root port" : "behind a PCIe switch or chipset (or unknown): its pairs push, never pull");
+  return direct;
+}
+
+// May the destination card read the source card's memory for a copy (a pull)?
+static bool may_pull(CUdevice sd, CUdevice dd) {
+  if (g_pull == 0) return false;
+  if (g_pull == 2) return true;
+  const bool a = direct_port(sd), b = direct_port(dd);  // both asked: each card's line once
+  return a && b;
+}
+
+// The layer's own stream and two events on a card (g_mu held while they are used).
+struct CardStream {
+  CUstream s = nullptr;
+  CUevent in = nullptr, out = nullptr;
+};
+static CardStream* card_stream(CUdevice d) {
+  static std::map<int, CardStream> m;
+  CardStream& c = m[d];
+  if (!c.s) {
+    OnDevice on(d);
+    if (!on.ok || r_streamCreate(&c.s, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS ||
+        r_eventCreate(&c.in, CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS ||
+        r_eventCreate(&c.out, CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS) {
+      c = CardStream{};
+      return nullptr;
+    }
+  }
+  return &c;
+}
+
+// How a copy between two cards runs through VRAMShare's mappings: which card's engine (exec), on which stream, and what
+// to add to the program's destination / source pointers there (the other card's allocation mapped on exec).
+struct PeerPlan {
+  CUdevice sd = -1, dd = -1, xd = -1, exec = -1;
+  bool push = false;
+  CUstream eff = nullptr;
+  CUdeviceptr dstShift = 0, srcShift = 0;  // modular: mapping base - allocation base
+};
+
+// A copy touching [dlo, dhi) on one card and [slo, shi) on another, one side the layer's memory (g_mu held). False: not
+// through VRAMShare (no layer memory, one card, past an allocation, a hand-off while capturing, no mapping).
+static bool plan_peer(CUdeviceptr dlo, CUdeviceptr dhi, CUdeviceptr slo, CUdeviceptr shi, CUstream stream, bool async,
+                      bool ptsz, PeerPlan* p) {
+  if (!g_ipc || !g_peercopy || dhi <= dlo || shi <= slo) return false;
+  auto di = malloc_at(dlo), si = malloc_at(slo);
+  const bool dl = di != g_malloc.end(), sl = si != g_malloc.end();
+  if (!dl && !sl) return false;
+  p->dd = dl ? di->second.dev : ptr_device(dlo);
+  p->sd = sl ? si->second.dev : ptr_device(slo);
+  if (p->dd < 0 || p->sd < 0 || p->dd == p->sd) return false;
+  // two cards on two older Intel CPU sockets: NVIDIA's copy through host memory is the faster one (across_intel_ioh)
+  if (g_mode < 2 && across_intel_ioh(p->sd, p->dd)) return false;
+  if (dl && dhi > di->first + di->second.size) return false;  // runs past the allocation: the driver's business
+  if (sl && shi > si->first + si->second.size) return false;
+  p->eff = ptsz && stream == nullptr ? CU_STREAM_PER_THREAD : stream;
+  p->xd = async ? stream_device(p->eff) : -1;
+  if (async && p->xd < 0) return false;
+  if (async && p->xd == p->sd && dl) p->push = true;
+  else if (async && p->xd == p->dd && sl && may_pull(p->sd, p->dd)) p->push = false;
+  else if (async && capturing(p->eff)) return false;  // a hand-off between cards cannot be captured
+  else p->push = dl;
+  p->exec = p->push ? p->sd : p->dd;
+  if (p->push) {
+    CUdeviceptr b = peer_map(di->second, p->sd);
+    if (!b) return false;
+    p->dstShift = b - di->first;
+  } else {
+    CUdeviceptr b = peer_map(si->second, p->dd);
+    if (!b) return false;
+    p->srcShift = b - si->first;
+  }
+  static std::map<std::tuple<int, int, int>, bool> told;
+  if (g_debug && !told[std::make_tuple((int)p->sd, (int)p->dd, (int)p->push)]) {
+    told[std::make_tuple((int)p->sd, (int)p->dd, (int)p->push)] = true;
+    dbg("copies card %d -> card %d: %s on card %d through VRAMShare%s", (int)p->sd, (int)p->dd,
+        p->push ? "pushed" : "pulled", (int)p->exec, async && p->xd != p->exec ? " (after a hand-off from the program's stream)" : "");
+  }
+  return true;
+}
+
+// Runs a planned copy: `issue(stream)` makes the copy (with the shifted pointers) on exec's stream. Async: on the
+// program's stream when it is exec's, else on the layer's stream on exec with events before and after; sync: ordered
+// against all work of both cards and the current one, as cudaMemcpyPeer is, and done on return (g_mu held).
+template <class F>
+static CUresult run_peer(const PeerPlan& p, bool async, F issue) {
+  CUresult r;
+  if (async && p.xd == p.exec) {
+    OnDevice on(p.exec);
+    if (!on.ok) return CUDA_ERROR_INVALID_CONTEXT;
+    if ((r = issue(p.eff)) != CUDA_SUCCESS)
+      dbg("copy card %d -> card %d on card %d's stream%s: %d", (int)p.sd, (int)p.dd, (int)p.exec,
+          capturing(p.eff) ? " (being captured)" : "", (int)r);
+    return r;
+  }
+  CardStream* cs = card_stream(p.exec);
+  if (!cs) return CUDA_ERROR_NOT_SUPPORTED;
+  if (async) {
+    CardStream* xs = card_stream(p.xd);
+    if (!xs) return CUDA_ERROR_NOT_SUPPORTED;
+    {
+      OnDevice on(p.xd);
+      if (!on.ok) return CUDA_ERROR_INVALID_CONTEXT;
+      if ((r = r_eventRecord(xs->in, p.eff)) != CUDA_SUCCESS) {
+        dbg("hand-off: event on card %d's stream %p failed (%d)", (int)p.xd, (void*)p.eff, (int)r);
+        return r;
+      }
+    }
+    {
+      OnDevice on(p.exec);
+      if (!on.ok) return CUDA_ERROR_INVALID_CONTEXT;
+      if ((r = r_streamWaitEvent(cs->s, xs->in, 0)) != CUDA_SUCCESS || (r = issue(cs->s)) != CUDA_SUCCESS ||
+          (r = r_eventRecord(cs->out, cs->s)) != CUDA_SUCCESS) {
+        dbg("hand-off: the copy on card %d failed (%d)", (int)p.exec, (int)r);
+        return r;
+      }
+    }
+    OnDevice back(p.xd);
+    if (!back.ok) return CUDA_ERROR_INVALID_CONTEXT;
+    if ((r = r_streamWaitEvent(p.eff, cs->out, 0)) != CUDA_SUCCESS)
+      dbg("hand-off: card %d's stream waiting for the copy failed (%d)", (int)p.xd, (int)r);
+    return r;
+  }
+  CUdevice cur = current_device();
+  if (cur >= 0 && cur != p.sd && cur != p.dd) sync_card(cur);
+  sync_card(p.sd);
+  sync_card(p.dd);
+  OnDevice on(p.exec);
+  if (!on.ok) return CUDA_ERROR_INVALID_CONTEXT;
+  if ((r = issue(cs->s)) != CUDA_SUCCESS) return r;
+  return r_streamSync(cs->s);
+}
+
+// n bytes from src to dst on two different cards, one of them the layer's memory, through VRAMShare's mappings: on
+// `stream` for an async copy (ptsz: a 0 stream is the per-thread one), complete on return for a sync one. False: not
+// done (the caller stages it through the driver).
+static bool peer_copy(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream stream, bool async, bool ptsz) {
+  if (!g_ipc || !g_peercopy || n == 0) return false;
+  std::lock_guard<std::recursive_mutex> lk(g_mu);
+  PeerPlan p;
+  if (!plan_peer(dst, dst + n, src, src + n, stream, async, ptsz, &p)) return false;
+  const CUdeviceptr to = dst + p.dstShift, from = src + p.srcShift;
+  return run_peer(p, async, [&](CUstream s) { return r_dtodA(to, from, n, s); }) == CUDA_SUCCESS;
+}
+
+// Copies between cards with the layer's memory on one side: stage 3, else the driver's staged peer copy (stage 2).
+VS_EXPORT CUresult cuMemcpyDtoD_v2(CUdeviceptr dst, CUdeviceptr src, size_t n) {
+  CUcontext dc, sc;
+  if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
+    return peer_copy(dst, src, n, nullptr, false, false) ? CUDA_SUCCESS : r_peer(dst, dc, src, sc, n);
+  return r_dtod(dst, src, n);
+}
+VS_EXPORT CUresult cuMemcpyDtoD_v2_ptds(CUdeviceptr dst, CUdeviceptr src, size_t n) {
+  CUcontext dc, sc;
+  if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
+    return peer_copy(dst, src, n, nullptr, false, true) ? CUDA_SUCCESS : r_peer_ptds(dst, dc, src, sc, n);
+  return r_dtod_ptds(dst, src, n);
+}
+VS_EXPORT CUresult cuMemcpy(CUdeviceptr dst, CUdeviceptr src, size_t n) {
+  CUcontext dc, sc;
+  if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
+    return peer_copy(dst, src, n, nullptr, false, false) ? CUDA_SUCCESS : r_peer(dst, dc, src, sc, n);
+  return r_cpy(dst, src, n);
+}
+VS_EXPORT CUresult cuMemcpy_ptds(CUdeviceptr dst, CUdeviceptr src, size_t n) {
+  CUcontext dc, sc;
+  if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
+    return peer_copy(dst, src, n, nullptr, false, true) ? CUDA_SUCCESS : r_peer_ptds(dst, dc, src, sc, n);
+  return r_cpy_ptds(dst, src, n);
+}
+VS_EXPORT CUresult cuMemcpyDtoDAsync_v2(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream s) {
+  CUcontext dc, sc;
+  if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
+    return peer_copy(dst, src, n, s, true, false) ? CUDA_SUCCESS : r_peerA(dst, dc, src, sc, n, s);
+  return r_dtodA(dst, src, n, s);
+}
+VS_EXPORT CUresult cuMemcpyDtoDAsync_v2_ptsz(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream s) {
+  CUcontext dc, sc;
+  if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
+    return peer_copy(dst, src, n, s, true, true) ? CUDA_SUCCESS : r_peerA_ptsz(dst, dc, src, sc, n, s);
+  return r_dtodA_ptsz(dst, src, n, s);
+}
+VS_EXPORT CUresult cuMemcpyAsync(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream s) {
+  CUcontext dc, sc;
+  if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
+    return peer_copy(dst, src, n, s, true, false) ? CUDA_SUCCESS : r_peerA(dst, dc, src, sc, n, s);
+  return r_cpyA(dst, src, n, s);
+}
+VS_EXPORT CUresult cuMemcpyAsync_ptsz(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream s) {
+  CUcontext dc, sc;
+  if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
+    return peer_copy(dst, src, n, s, true, true) ? CUDA_SUCCESS : r_peerA_ptsz(dst, dc, src, sc, n, s);
+  return r_cpyA_ptsz(dst, src, n, s);
+}
+// CUDA's peer copy itself (cudaMemcpyPeer(Async): PyTorch's copy between cards without peer access)
+VS_EXPORT CUresult cuMemcpyPeer(CUdeviceptr dst, CUcontext dc, CUdeviceptr src, CUcontext sc, size_t n) {
+  if (g_copyhook && peer_copy(dst, src, n, nullptr, false, false)) return CUDA_SUCCESS;
+  return r_peer(dst, dc, src, sc, n);
+}
+VS_EXPORT CUresult cuMemcpyPeer_ptds(CUdeviceptr dst, CUcontext dc, CUdeviceptr src, CUcontext sc, size_t n) {
+  if (g_copyhook && peer_copy(dst, src, n, nullptr, false, true)) return CUDA_SUCCESS;
+  return r_peer_ptds(dst, dc, src, sc, n);
+}
+VS_EXPORT CUresult cuMemcpyPeerAsync(CUdeviceptr dst, CUcontext dc, CUdeviceptr src, CUcontext sc, size_t n, CUstream s) {
+  if (g_copyhook && peer_copy(dst, src, n, s, true, false)) return CUDA_SUCCESS;
+  return r_peerA(dst, dc, src, sc, n, s);
+}
+VS_EXPORT CUresult cuMemcpyPeerAsync_ptsz(CUdeviceptr dst, CUcontext dc, CUdeviceptr src, CUcontext sc, size_t n,
+                                          CUstream s) {
+  if (g_copyhook && peer_copy(dst, src, n, s, true, true)) return CUDA_SUCCESS;
+  return r_peerA_ptsz(dst, dc, src, sc, n, s);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 2D / 3D / batched copies between cards: through stage 3's mappings; where that cannot be, a 2D / 3D copy
+// goes to the driver's 3D peer copy (staged), which takes VMM memory between cards as cuMemcpyPeer does.
+
+static bool dev_type(CUmemorytype t) { return t == CU_MEMORYTYPE_DEVICE || t == CU_MEMORYTYPE_UNIFIED; }
+// The bytes a pitched copy touches: [*lo, *hi).
+static void span3(CUdeviceptr base, size_t x, size_t y, size_t z, size_t pitch, size_t height, size_t w, size_t h,
+                  size_t d, CUdeviceptr* lo, CUdeviceptr* hi) {
+  if (d > 1 && height == 0) height = h;
+  *lo = base + (z * height + y) * pitch + x;
+  *hi = *lo + ((d ? d - 1 : 0) * height + (h ? h - 1 : 0)) * pitch + w;
+}
+// Is this a copy between two cards with the layer's memory on one side (the driver refuses those as plain copies)?
+static bool cross_layer(CUdeviceptr dst, CUdeviceptr src, CUcontext* dc, CUcontext* sc) {
+  return g_copyhook && needs_peer_copy(dst, src, dc, sc);
+}
+
+// One 3D description for 2D, 3D and 3D peer copies between device pointers.
+static CUresult copy3d_common(CUDA_MEMCPY3D t, CUstream stream, bool async, bool ptsz, bool* handled) {
+  *handled = false;
+  if (!g_copyhook || !dev_type(t.srcMemoryType) || !dev_type(t.dstMemoryType) || !t.WidthInBytes || !t.Height) return CUDA_SUCCESS;
+  if (t.Depth == 0) t.Depth = 1;
+  CUdeviceptr dlo, dhi, slo, shi;
+  span3(t.dstDevice, t.dstXInBytes, t.dstY, t.dstZ, t.dstPitch, t.dstHeight, t.WidthInBytes, t.Height, t.Depth, &dlo, &dhi);
+  span3(t.srcDevice, t.srcXInBytes, t.srcY, t.srcZ, t.srcPitch, t.srcHeight, t.WidthInBytes, t.Height, t.Depth, &slo, &shi);
+  CUcontext dc = nullptr, sc = nullptr;
+  if (!cross_layer(dlo, slo, &dc, &sc)) return CUDA_SUCCESS;  // not ours: the caller passes it on
+  *handled = true;
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    PeerPlan p;
+    if (plan_peer(dlo, dhi, slo, shi, stream, async, ptsz, &p)) {
+      CUDA_MEMCPY3D x = t;
+      x.dstDevice += p.dstShift;
+      x.srcDevice += p.srcShift;
+      x.dstMemoryType = x.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+      if (x.dstHeight == 0) x.dstHeight = x.Height;
+      if (x.srcHeight == 0) x.srcHeight = x.Height;
+      CUresult r = run_peer(p, async, [&](CUstream st) { return r_3dA(&x, st); });
+      if (r == CUDA_SUCCESS) return r;
+      dbg("3D copy through VRAMShare failed (%d): staged by the driver", (int)r);
+    }
+  }
+  CUDA_MEMCPY3D_PEER q;
+  memset(&q, 0, sizeof q);
+  q.srcXInBytes = t.srcXInBytes; q.srcY = t.srcY; q.srcZ = t.srcZ; q.srcLOD = t.srcLOD;
+  q.srcMemoryType = CU_MEMORYTYPE_DEVICE; q.srcDevice = t.srcDevice; q.srcContext = sc;
+  q.srcPitch = t.srcPitch; q.srcHeight = t.srcHeight ? t.srcHeight : t.Height;
+  q.dstXInBytes = t.dstXInBytes; q.dstY = t.dstY; q.dstZ = t.dstZ; q.dstLOD = t.dstLOD;
+  q.dstMemoryType = CU_MEMORYTYPE_DEVICE; q.dstDevice = t.dstDevice; q.dstContext = dc;
+  q.dstPitch = t.dstPitch; q.dstHeight = t.dstHeight ? t.dstHeight : t.Height;
+  q.WidthInBytes = t.WidthInBytes; q.Height = t.Height; q.Depth = t.Depth;
+  if (async) return ptsz ? r_3dpA_ptsz(&q, stream) : r_3dpA(&q, stream);
+  return ptsz ? r_3dp_ptds(&q) : r_3dp(&q);
+}
+static CUDA_MEMCPY3D from2d(const CUDA_MEMCPY2D* c) {
+  CUDA_MEMCPY3D t;
+  memset(&t, 0, sizeof t);
+  t.srcXInBytes = c->srcXInBytes; t.srcY = c->srcY; t.srcMemoryType = c->srcMemoryType; t.srcHost = c->srcHost;
+  t.srcDevice = c->srcDevice; t.srcArray = c->srcArray; t.srcPitch = c->srcPitch;
+  t.dstXInBytes = c->dstXInBytes; t.dstY = c->dstY; t.dstMemoryType = c->dstMemoryType; t.dstHost = c->dstHost;
+  t.dstDevice = c->dstDevice; t.dstArray = c->dstArray; t.dstPitch = c->dstPitch;
+  t.WidthInBytes = c->WidthInBytes; t.Height = c->Height; t.Depth = 1;
+  return t;
+}
+static CUDA_MEMCPY3D from3dpeer(const CUDA_MEMCPY3D_PEER* c) {
+  CUDA_MEMCPY3D t;
+  memset(&t, 0, sizeof t);
+  t.srcXInBytes = c->srcXInBytes; t.srcY = c->srcY; t.srcZ = c->srcZ; t.srcLOD = c->srcLOD;
+  t.srcMemoryType = c->srcMemoryType; t.srcHost = c->srcHost; t.srcDevice = c->srcDevice; t.srcArray = c->srcArray;
+  t.srcPitch = c->srcPitch; t.srcHeight = c->srcHeight;
+  t.dstXInBytes = c->dstXInBytes; t.dstY = c->dstY; t.dstZ = c->dstZ; t.dstLOD = c->dstLOD;
+  t.dstMemoryType = c->dstMemoryType; t.dstHost = c->dstHost; t.dstDevice = c->dstDevice; t.dstArray = c->dstArray;
+  t.dstPitch = c->dstPitch; t.dstHeight = c->dstHeight;
+  t.WidthInBytes = c->WidthInBytes; t.Height = c->Height; t.Depth = c->Depth;
+  return t;
+}
+
+static CUresult copy2d(const CUDA_MEMCPY2D* c, CUstream s, bool async, bool ptsz, bool* h) {
+  *h = false;
+  return c ? copy3d_common(from2d(c), s, async, ptsz, h) : CUDA_SUCCESS;
+}
+VS_EXPORT CUresult cuMemcpy2D_v2(const CUDA_MEMCPY2D* c) {
+  bool h; CUresult r = copy2d(c, nullptr, false, false, &h); return h ? r : r_2d(c);
+}
+VS_EXPORT CUresult cuMemcpy2D_v2_ptds(const CUDA_MEMCPY2D* c) {
+  bool h; CUresult r = copy2d(c, nullptr, false, true, &h); return h ? r : r_2d_ptds(c);
+}
+VS_EXPORT CUresult cuMemcpy2DUnaligned_v2(const CUDA_MEMCPY2D* c) {
+  bool h; CUresult r = copy2d(c, nullptr, false, false, &h); return h ? r : r_2du(c);
+}
+VS_EXPORT CUresult cuMemcpy2DUnaligned_v2_ptds(const CUDA_MEMCPY2D* c) {
+  bool h; CUresult r = copy2d(c, nullptr, false, true, &h); return h ? r : r_2du_ptds(c);
+}
+VS_EXPORT CUresult cuMemcpy2DAsync_v2(const CUDA_MEMCPY2D* c, CUstream s) {
+  bool h; CUresult r = copy2d(c, s, true, false, &h); return h ? r : r_2dA(c, s);
+}
+VS_EXPORT CUresult cuMemcpy2DAsync_v2_ptsz(const CUDA_MEMCPY2D* c, CUstream s) {
+  bool h; CUresult r = copy2d(c, s, true, true, &h); return h ? r : r_2dA_ptsz(c, s);
+}
+
+VS_EXPORT CUresult cuMemcpy3D_v2(const CUDA_MEMCPY3D* c) {
+  bool h = false;
+  if (c) { CUresult r = copy3d_common(*c, nullptr, false, false, &h); if (h) return r; }
+  return r_3d(c);
+}
+VS_EXPORT CUresult cuMemcpy3D_v2_ptds(const CUDA_MEMCPY3D* c) {
+  bool h = false;
+  if (c) { CUresult r = copy3d_common(*c, nullptr, false, true, &h); if (h) return r; }
+  return r_3d_ptds(c);
+}
+VS_EXPORT CUresult cuMemcpy3DAsync_v2(const CUDA_MEMCPY3D* c, CUstream s) {
+  bool h = false;
+  if (c) { CUresult r = copy3d_common(*c, s, true, false, &h); if (h) return r; }
+  return r_3dA(c, s);
+}
+VS_EXPORT CUresult cuMemcpy3DAsync_v2_ptsz(const CUDA_MEMCPY3D* c, CUstream s) {
+  bool h = false;
+  if (c) { CUresult r = copy3d_common(*c, s, true, true, &h); if (h) return r; }
+  return r_3dA_ptsz(c, s);
+}
+// 3D peer copies: through the mappings when possible, else NVIDIA's (it stages them itself)
+static CUresult peer3d(const CUDA_MEMCPY3D_PEER* c, CUstream s, bool async, bool ptsz, bool* handled) {
+  *handled = false;
+  if (!c || !g_copyhook || !dev_type(c->srcMemoryType) || !dev_type(c->dstMemoryType) || !c->WidthInBytes || !c->Height)
+    return CUDA_SUCCESS;
+  CUDA_MEMCPY3D t = from3dpeer(c);
+  if (t.Depth == 0) t.Depth = 1;
+  CUdeviceptr dlo, dhi, slo, shi;
+  span3(t.dstDevice, t.dstXInBytes, t.dstY, t.dstZ, t.dstPitch, t.dstHeight, t.WidthInBytes, t.Height, t.Depth, &dlo, &dhi);
+  span3(t.srcDevice, t.srcXInBytes, t.srcY, t.srcZ, t.srcPitch, t.srcHeight, t.WidthInBytes, t.Height, t.Depth, &slo, &shi);
+  std::lock_guard<std::recursive_mutex> lk(g_mu);
+  PeerPlan p;
+  if (!plan_peer(dlo, dhi, slo, shi, s, async, ptsz, &p)) return CUDA_SUCCESS;
+  t.dstDevice += p.dstShift;
+  t.srcDevice += p.srcShift;
+  t.dstMemoryType = t.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+  if (t.dstHeight == 0) t.dstHeight = t.Height;
+  if (t.srcHeight == 0) t.srcHeight = t.Height;
+  CUresult r = run_peer(p, async, [&](CUstream st) { return r_3dA(&t, st); });
+  if (r == CUDA_SUCCESS) *handled = true;
+  return r;
+}
+VS_EXPORT CUresult cuMemcpy3DPeer(const CUDA_MEMCPY3D_PEER* c) {
+  bool h; CUresult r = peer3d(c, nullptr, false, false, &h); return h ? r : r_3dp(c);
+}
+VS_EXPORT CUresult cuMemcpy3DPeer_ptds(const CUDA_MEMCPY3D_PEER* c) {
+  bool h; CUresult r = peer3d(c, nullptr, false, true, &h); return h ? r : r_3dp_ptds(c);
+}
+VS_EXPORT CUresult cuMemcpy3DPeerAsync(const CUDA_MEMCPY3D_PEER* c, CUstream s) {
+  bool h; CUresult r = peer3d(c, s, true, false, &h); return h ? r : r_3dpA(c, s);
+}
+VS_EXPORT CUresult cuMemcpy3DPeerAsync_ptsz(const CUDA_MEMCPY3D_PEER* c, CUstream s) {
+  bool h; CUresult r = peer3d(c, s, true, true, &h); return h ? r : r_3dpA_ptsz(c, s);
+}
+
+// Batched copies: an item between cards with the layer's memory on one side is shifted in place when it can run on the
+// stream's own card; else it is made on its own before the batch (a batch's copies are not ordered among themselves).
+// The batch passed on keeps the other items, with the attribute ranges renumbered. *map: new index -> old index.
+static CUresult batch_prepare(CUdeviceptr* dsts, CUdeviceptr* srcs, size_t* sizes, size_t count, size_t* attrsIdxs,
+                              size_t numAttrs, CUstream stream, bool ptsz, std::vector<CUdeviceptr>& d,
+                              std::vector<CUdeviceptr>& sv, std::vector<size_t>& n, std::vector<size_t>& idx,
+                              std::vector<size_t>& map, bool* changed) {
+  *changed = false;
+  if (!g_copyhook || !dsts || !srcs || !sizes) return CUDA_SUCCESS;
+  std::vector<char> keep(count, 1);
+  std::lock_guard<std::recursive_mutex> lk(g_mu);
+  for (size_t i = 0; i < count; i++) {
+    CUcontext dc, sc;
+    if (!sizes[i] || !needs_peer_copy(dsts[i], srcs[i], &dc, &sc)) continue;
+    PeerPlan p;
+    if (!plan_peer(dsts[i], dsts[i] + sizes[i], srcs[i], srcs[i] + sizes[i], stream, true, ptsz, &p)) {
+      CUresult r = (ptsz ? r_peerA_ptsz : r_peerA)(dsts[i], dc, srcs[i], sc, sizes[i], stream);  // staged
+      if (r != CUDA_SUCCESS) return r;
+      keep[i] = 0;
+      *changed = true;
+      continue;
+    }
+    if (p.xd == p.exec) {  // stays in the batch, shifted
+      if (!*changed) { d.assign(dsts, dsts + count); sv.assign(srcs, srcs + count); }
+      *changed = true;
+      d[i] = dsts[i] + p.dstShift;
+      sv[i] = srcs[i] + p.srcShift;
+      continue;
+    }
+    const CUdeviceptr to = dsts[i] + p.dstShift, from = srcs[i] + p.srcShift;
+    const size_t len = sizes[i];
+    CUresult r = run_peer(p, true, [&](CUstream st) { return r_dtodA(to, from, len, st); });
+    if (r != CUDA_SUCCESS) {
+      dbg("batch item %zu: card %d -> %d on card %d after a hand-off from card %d failed (%d)", i, (int)p.sd, (int)p.dd,
+          (int)p.exec, (int)p.xd, (int)r);
+      return r;
+    }
+    keep[i] = 0;
+    *changed = true;
+  }
+  if (!*changed) return CUDA_SUCCESS;
+  if (d.empty()) { d.assign(dsts, dsts + count); sv.assign(srcs, srcs + count); }
+  std::vector<CUdeviceptr> d2, s2;
+  std::vector<size_t> before(count + 1, 0);
+  for (size_t i = 0; i < count; i++) {
+    before[i + 1] = before[i] + keep[i];
+    if (keep[i]) { d2.push_back(d[i]); s2.push_back(sv[i]); n.push_back(sizes[i]); map.push_back(i); }
+  }
+  d.swap(d2);
+  sv.swap(s2);
+  for (size_t k = 0; k < numAttrs && attrsIdxs; k++) idx.push_back(before[attrsIdxs[k] < count ? attrsIdxs[k] : count]);
+  return CUDA_SUCCESS;
+}
+static CUresult batch_v2(BatchV2Fn real, CUdeviceptr* dsts, CUdeviceptr* srcs, size_t* sizes, size_t count,
+                         CUmemcpyAttributes* attrs, size_t* attrsIdxs, size_t numAttrs, CUstream s, bool ptsz) {
+  std::vector<CUdeviceptr> d, sv;
+  std::vector<size_t> n, idx, map;
+  bool changed = false;
+  CUresult r = batch_prepare(dsts, srcs, sizes, count, attrsIdxs, numAttrs, s, ptsz, d, sv, n, idx, map, &changed);
+  if (r != CUDA_SUCCESS) {
+    dbg("batch of %zu: preparing failed (%d)", count, (int)r);
+    return r;
+  }
+  if (!changed) return real(dsts, srcs, sizes, count, attrs, attrsIdxs, numAttrs, s);
+  if (d.empty()) {
+    dbg("batch of %zu: every copy made through VRAMShare", count);
+    return CUDA_SUCCESS;
+  }
+  r = real(d.data(), sv.data(), n.data(), d.size(), attrs, idx.empty() ? attrsIdxs : idx.data(), numAttrs, s);
+  dbg("batch of %zu: %zu passed on to NVIDIA (%d)", count, d.size(), (int)r);
+  return r;
+}
+static CUresult batch_v1(BatchV1Fn real, CUdeviceptr* dsts, CUdeviceptr* srcs, size_t* sizes, size_t count,
+                         CUmemcpyAttributes* attrs, size_t* attrsIdxs, size_t numAttrs, size_t* failIdx, CUstream s,
+                         bool ptsz) {
+  std::vector<CUdeviceptr> d, sv;
+  std::vector<size_t> n, idx, map;
+  bool changed = false;
+  CUresult r = batch_prepare(dsts, srcs, sizes, count, attrsIdxs, numAttrs, s, ptsz, d, sv, n, idx, map, &changed);
+  if (r != CUDA_SUCCESS) return r;
+  if (!changed) return real(dsts, srcs, sizes, count, attrs, attrsIdxs, numAttrs, failIdx, s);
+  if (d.empty()) { if (failIdx) *failIdx = SIZE_MAX; return CUDA_SUCCESS; }
+  size_t f = SIZE_MAX;
+  r = real(d.data(), sv.data(), n.data(), d.size(), attrs, idx.empty() ? attrsIdxs : idx.data(), numAttrs, &f, s);
+  if (failIdx) *failIdx = f < map.size() ? map[f] : f;
+  return r;
+}
+VS_EXPORT CUresult cuMemcpyBatchAsync_v2(CUdeviceptr* d, CUdeviceptr* sr, size_t* n, size_t c, CUmemcpyAttributes* a,
+                                         size_t* ai, size_t na, CUstream s) {
+  return batch_v2(r_batch2, d, sr, n, c, a, ai, na, s, false);
+}
+VS_EXPORT CUresult cuMemcpyBatchAsync_v2_ptsz(CUdeviceptr* d, CUdeviceptr* sr, size_t* n, size_t c, CUmemcpyAttributes* a,
+                                              size_t* ai, size_t na, CUstream s) {
+  return batch_v2(r_batch2_ptsz, d, sr, n, c, a, ai, na, s, true);
+}
+// The first versions (CUDA 12.8-12.9, with failIdx) under their own names (cuda.h maps the plain names to _v2).
+extern "C" __attribute__((visibility("default"), noinline)) CUresult vs_batch1(
+    CUdeviceptr* d, CUdeviceptr* sr, size_t* n, size_t c, CUmemcpyAttributes* a, size_t* ai, size_t na, size_t* f,
+    CUstream s) __asm__("cuMemcpyBatchAsync");
+CUresult vs_batch1(CUdeviceptr* d, CUdeviceptr* sr, size_t* n, size_t c, CUmemcpyAttributes* a, size_t* ai, size_t na,
+                   size_t* f, CUstream s) {
+  return batch_v1(r_batch1, d, sr, n, c, a, ai, na, f, s, false);
+}
+extern "C" __attribute__((visibility("default"), noinline)) CUresult vs_batch1_ptsz(
+    CUdeviceptr* d, CUdeviceptr* sr, size_t* n, size_t c, CUmemcpyAttributes* a, size_t* ai, size_t na, size_t* f,
+    CUstream s) __asm__("cuMemcpyBatchAsync_ptsz");
+CUresult vs_batch1_ptsz(CUdeviceptr* d, CUdeviceptr* sr, size_t* n, size_t c, CUmemcpyAttributes* a, size_t* ai,
+                        size_t na, size_t* f, CUstream s) {
+  return batch_v1(r_batch1_ptsz, d, sr, n, c, a, ai, na, f, s, true);
+}
+
+// 3D batches: pointer-to-pointer items between cards as above (rowLength / layerHeight in bytes; 0: the extent's)
+static CUresult b3d_prepare(size_t numOps, CUDA_MEMCPY3D_BATCH_OP* ops, CUstream stream, bool ptsz,
+                            std::vector<CUDA_MEMCPY3D_BATCH_OP>& kept, std::vector<size_t>& map, bool* changed) {
+  *changed = false;
+  if (!g_copyhook || !ops) return CUDA_SUCCESS;
+  std::lock_guard<std::recursive_mutex> lk(g_mu);
+  std::vector<CUDA_MEMCPY3D_BATCH_OP> v(ops, ops + numOps);
+  std::vector<char> keep(numOps, 1);
+  for (size_t i = 0; i < numOps; i++) {
+    CUDA_MEMCPY3D_BATCH_OP& o = v[i];
+    if (o.src.type != CU_MEMCPY_OPERAND_TYPE_POINTER || o.dst.type != CU_MEMCPY_OPERAND_TYPE_POINTER) continue;
+    const size_t w = o.extent.width, h = o.extent.height ? o.extent.height : 1, dep = o.extent.depth ? o.extent.depth : 1;
+    const size_t sp = o.src.op.ptr.rowLength ? o.src.op.ptr.rowLength : w, dp = o.dst.op.ptr.rowLength ? o.dst.op.ptr.rowLength : w;
+    const size_t sh = o.src.op.ptr.layerHeight ? o.src.op.ptr.layerHeight : h, dh = o.dst.op.ptr.layerHeight ? o.dst.op.ptr.layerHeight : h;
+    CUdeviceptr dlo, dhi, slo, shi;
+    span3(o.dst.op.ptr.ptr, 0, 0, 0, dp, dh, w, h, dep, &dlo, &dhi);
+    span3(o.src.op.ptr.ptr, 0, 0, 0, sp, sh, w, h, dep, &slo, &shi);
+    CUcontext dc, sc;
+    if (!w || !needs_peer_copy(dlo, slo, &dc, &sc)) continue;
+    PeerPlan p;
+    if (!plan_peer(dlo, dhi, slo, shi, stream, true, ptsz, &p)) {  // the driver's staged 3D peer copy, on its own
+      CUDA_MEMCPY3D_PEER q;
+      memset(&q, 0, sizeof q);
+      q.srcMemoryType = q.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+      q.srcDevice = o.src.op.ptr.ptr; q.srcContext = sc; q.srcPitch = sp; q.srcHeight = sh;
+      q.dstDevice = o.dst.op.ptr.ptr; q.dstContext = dc; q.dstPitch = dp; q.dstHeight = dh;
+      q.WidthInBytes = w; q.Height = h; q.Depth = dep;
+      CUresult r = ptsz ? r_3dpA_ptsz(&q, stream) : r_3dpA(&q, stream);
+      if (r != CUDA_SUCCESS) return r;
+      keep[i] = 0;
+      *changed = true;
+      continue;
+    }
+    if (p.xd == p.exec) {
+      o.dst.op.ptr.ptr += p.dstShift;
+      o.src.op.ptr.ptr += p.srcShift;
+      *changed = true;
+      continue;
+    }
+    CUDA_MEMCPY3D t;
+    memset(&t, 0, sizeof t);
+    t.srcMemoryType = t.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+    t.srcDevice = o.src.op.ptr.ptr + p.srcShift; t.srcPitch = sp; t.srcHeight = sh;
+    t.dstDevice = o.dst.op.ptr.ptr + p.dstShift; t.dstPitch = dp; t.dstHeight = dh;
+    t.WidthInBytes = w; t.Height = h; t.Depth = dep;
+    CUresult r = run_peer(p, true, [&](CUstream st) { return r_3dA(&t, st); });
+    if (r != CUDA_SUCCESS) return r;
+    keep[i] = 0;
+    *changed = true;
+  }
+  if (!*changed) return CUDA_SUCCESS;
+  for (size_t i = 0; i < numOps; i++)
+    if (keep[i]) { kept.push_back(v[i]); map.push_back(i); }
+  return CUDA_SUCCESS;
+}
+VS_EXPORT CUresult cuMemcpy3DBatchAsync_v2(size_t numOps, CUDA_MEMCPY3D_BATCH_OP* ops, unsigned long long flags, CUstream s) {
+  std::vector<CUDA_MEMCPY3D_BATCH_OP> k; std::vector<size_t> m; bool ch = false;
+  CUresult r = b3d_prepare(numOps, ops, s, false, k, m, &ch);
+  if (r != CUDA_SUCCESS) return r;
+  if (!ch) return r_b3d2(numOps, ops, flags, s);
+  return k.empty() ? CUDA_SUCCESS : r_b3d2(k.size(), k.data(), flags, s);
+}
+VS_EXPORT CUresult cuMemcpy3DBatchAsync_v2_ptsz(size_t numOps, CUDA_MEMCPY3D_BATCH_OP* ops, unsigned long long flags, CUstream s) {
+  std::vector<CUDA_MEMCPY3D_BATCH_OP> k; std::vector<size_t> m; bool ch = false;
+  CUresult r = b3d_prepare(numOps, ops, s, true, k, m, &ch);
+  if (r != CUDA_SUCCESS) return r;
+  if (!ch) return r_b3d2_ptsz(numOps, ops, flags, s);
+  return k.empty() ? CUDA_SUCCESS : r_b3d2_ptsz(k.size(), k.data(), flags, s);
+}
+extern "C" __attribute__((visibility("default"), noinline)) CUresult vs_b3d1(
+    size_t numOps, CUDA_MEMCPY3D_BATCH_OP* ops, size_t* f, unsigned long long flags, CUstream s) __asm__("cuMemcpy3DBatchAsync");
+CUresult vs_b3d1(size_t numOps, CUDA_MEMCPY3D_BATCH_OP* ops, size_t* f, unsigned long long flags, CUstream s) {
+  std::vector<CUDA_MEMCPY3D_BATCH_OP> k; std::vector<size_t> m; bool ch = false;
+  CUresult r = b3d_prepare(numOps, ops, s, false, k, m, &ch);
+  if (r != CUDA_SUCCESS) return r;
+  if (!ch) return r_b3d1(numOps, ops, f, flags, s);
+  if (k.empty()) { if (f) *f = SIZE_MAX; return CUDA_SUCCESS; }
+  size_t x = SIZE_MAX;
+  r = r_b3d1(k.size(), k.data(), &x, flags, s);
+  if (f) *f = x < m.size() ? m[x] : x;
+  return r;
+}
+extern "C" __attribute__((visibility("default"), noinline)) CUresult vs_b3d1_ptsz(
+    size_t numOps, CUDA_MEMCPY3D_BATCH_OP* ops, size_t* f, unsigned long long flags, CUstream s) __asm__("cuMemcpy3DBatchAsync_ptsz");
+CUresult vs_b3d1_ptsz(size_t numOps, CUDA_MEMCPY3D_BATCH_OP* ops, size_t* f, unsigned long long flags, CUstream s) {
+  std::vector<CUDA_MEMCPY3D_BATCH_OP> k; std::vector<size_t> m; bool ch = false;
+  CUresult r = b3d_prepare(numOps, ops, s, true, k, m, &ch);
+  if (r != CUDA_SUCCESS) return r;
+  if (!ch) return r_b3d1_ptsz(numOps, ops, f, flags, s);
+  if (k.empty()) { if (f) *f = SIZE_MAX; return CUDA_SUCCESS; }
+  size_t x = SIZE_MAX;
+  r = r_b3d1_ptsz(k.size(), k.data(), &x, flags, s);
+  if (f) *f = x < m.size() ? m[x] : x;
+  return r;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// cuGetProcAddress: the layer's calls for their names, NVIDIA's for every other
+
+namespace {
+// A returned function is replaced only when it is the very version the layer wraps (another version of the same name,
+// should a driver add one, passes through untouched).
+struct Hook { void* real; void* fn; };
+void* hook_for(void* realFn);
+}  // namespace
+
+VS_EXPORT CUresult cuGetProcAddress_v2(const char* symbol, void** pfn, int cudaVersion, cuuint64_t flags,
+                                       CUdriverProcAddressQueryResult* symbolStatus) {
+  CUresult r = r_getProcV2(symbol, pfn, cudaVersion, flags, symbolStatus);
+  if (r == CUDA_SUCCESS && pfn && *pfn) {
+    void* h = hook_for(*pfn);
+    if (g_debug && symbol && (strstr(symbol, "Peer") || strstr(symbol, "Ipc") || strstr(symbol, "MemAlloc")))
+      dbg("cuGetProcAddress_v2(%s, %d, 0x%llx): %p, %s", symbol, cudaVersion, (unsigned long long)flags, *pfn,
+          h ? "the layer's" : "NVIDIA's");
+    if (h) *pfn = h;
+  }
+  return r;
+}
+
+VS_EXPORT CUresult cuGetProcAddress(const char* symbol, void** pfn, int cudaVersion, cuuint64_t flags) {
+  CUresult r = r_getProcV1(symbol, pfn, cudaVersion, flags);
+  if (r == CUDA_SUCCESS && pfn && *pfn) {
+    void* h = hook_for(*pfn);
+    if (g_debug && symbol && (strstr(symbol, "Peer") || strstr(symbol, "Ipc") || strstr(symbol, "MemAlloc")))
+      dbg("cuGetProcAddress(%s, %d, 0x%llx): %p, %s", symbol, cudaVersion, (unsigned long long)flags, *pfn,
+          h ? "the layer's" : "NVIDIA's");
+    if (h) *pfn = h;
+  }
+  return r;
+}
+
+namespace {
+void* hook_for(void* realFn) {
+  const Hook hooks[] = {
+    {(void*)r_getProcV2, (void*)&cuGetProcAddress_v2},
+    {(void*)r_getProcV1, (void*)&cuGetProcAddress},
+    {(void*)r_cuDeviceCanAccessPeer, (void*)&cuDeviceCanAccessPeer},
+    {(void*)r_cuDeviceGetP2PAttribute, (void*)&cuDeviceGetP2PAttribute},
+    {(void*)r_cuCtxEnablePeerAccess, (void*)&cuCtxEnablePeerAccess},
+    {(void*)r_cuCtxDisablePeerAccess, (void*)&cuCtxDisablePeerAccess},
+    {(void*)r_cuMemCreate, (void*)&cuMemCreate},
+    {(void*)r_cuMemRetainAllocationHandle, (void*)&cuMemRetainAllocationHandle},
+    {(void*)r_cuMemRelease, (void*)&cuMemRelease},
+    {(void*)r_cuMemExportToShareableHandle, (void*)&cuMemExportToShareableHandle},
+    {(void*)r_cuMemImportFromShareableHandle, (void*)&cuMemImportFromShareableHandle},
+    {(void*)r_cuMemMap, (void*)&cuMemMap},
+    {(void*)r_cuMemUnmap, (void*)&cuMemUnmap},
+    {(void*)r_cuMemSetAccess, (void*)&cuMemSetAccess},
+    {(void*)r_cuMemGetAllocationPropertiesFromHandle, (void*)&cuMemGetAllocationPropertiesFromHandle},
+    {(void*)r_cuMemAlloc_v2, (void*)&cuMemAlloc_v2},
+    {(void*)r_cuMemFree_v2, (void*)&cuMemFree_v2},
+    {(void*)r_cuMemGetAddressRange_v2, (void*)&cuMemGetAddressRange_v2},
+    {(void*)r_cuIpcGetMemHandle, (void*)&cuIpcGetMemHandle},
+    {(void*)r_cuIpcOpenMemHandle_v2, (void*)&cuIpcOpenMemHandle_v2},
+    {r_ipcOpenV1, (void*)&cuIpcOpenMemHandle_v2},
+    {(void*)r_cuIpcCloseMemHandle, (void*)&cuIpcCloseMemHandle},
+    {(void*)r_dtod, (void*)&cuMemcpyDtoD_v2},
+    {(void*)r_dtod_ptds, (void*)&cuMemcpyDtoD_v2_ptds},
+    {(void*)r_cpy, (void*)&cuMemcpy},
+    {(void*)r_cpy_ptds, (void*)&cuMemcpy_ptds},
+    {(void*)r_dtodA, (void*)&cuMemcpyDtoDAsync_v2},
+    {(void*)r_dtodA_ptsz, (void*)&cuMemcpyDtoDAsync_v2_ptsz},
+    {(void*)r_cpyA, (void*)&cuMemcpyAsync},
+    {(void*)r_cpyA_ptsz, (void*)&cuMemcpyAsync_ptsz},
+    {(void*)r_allocA, (void*)&cuMemAllocAsync},
+    {(void*)r_allocA_ptsz, (void*)&cuMemAllocAsync_ptsz},
+    {(void*)r_allocP, (void*)&cuMemAllocFromPoolAsync},
+    {(void*)r_allocP_ptsz, (void*)&cuMemAllocFromPoolAsync_ptsz},
+    {(void*)r_freeA, (void*)&cuMemFreeAsync},
+    {(void*)r_freeA_ptsz, (void*)&cuMemFreeAsync_ptsz},
+    {(void*)r_poolSetAccess, (void*)&cuMemPoolSetAccess},
+    {(void*)r_poolTrimTo, (void*)&cuMemPoolTrimTo},
+    {(void*)r_peer, (void*)&cuMemcpyPeer},
+    {(void*)r_peer_ptds, (void*)&cuMemcpyPeer_ptds},
+    {(void*)r_peerA, (void*)&cuMemcpyPeerAsync},
+    {(void*)r_peerA_ptsz, (void*)&cuMemcpyPeerAsync_ptsz},
+    {(void*)r_2d, (void*)&cuMemcpy2D_v2},
+    {(void*)r_2d_ptds, (void*)&cuMemcpy2D_v2_ptds},
+    {(void*)r_2du, (void*)&cuMemcpy2DUnaligned_v2},
+    {(void*)r_2du_ptds, (void*)&cuMemcpy2DUnaligned_v2_ptds},
+    {(void*)r_2dA, (void*)&cuMemcpy2DAsync_v2},
+    {(void*)r_2dA_ptsz, (void*)&cuMemcpy2DAsync_v2_ptsz},
+    {(void*)r_3d, (void*)&cuMemcpy3D_v2},
+    {(void*)r_3d_ptds, (void*)&cuMemcpy3D_v2_ptds},
+    {(void*)r_3dA, (void*)&cuMemcpy3DAsync_v2},
+    {(void*)r_3dA_ptsz, (void*)&cuMemcpy3DAsync_v2_ptsz},
+    {(void*)r_3dp, (void*)&cuMemcpy3DPeer},
+    {(void*)r_3dp_ptds, (void*)&cuMemcpy3DPeer_ptds},
+    {(void*)r_3dpA, (void*)&cuMemcpy3DPeerAsync},
+    {(void*)r_3dpA_ptsz, (void*)&cuMemcpy3DPeerAsync_ptsz},
+    {(void*)r_batch2, (void*)&cuMemcpyBatchAsync_v2},
+    {(void*)r_batch2_ptsz, (void*)&cuMemcpyBatchAsync_v2_ptsz},
+    {(void*)r_batch1, (void*)&vs_batch1},
+    {(void*)r_batch1_ptsz, (void*)&vs_batch1_ptsz},
+    {(void*)r_b3d2, (void*)&cuMemcpy3DBatchAsync_v2},
+    {(void*)r_b3d2_ptsz, (void*)&cuMemcpy3DBatchAsync_v2_ptsz},
+    {(void*)r_b3d1, (void*)&vs_b3d1},
+    {(void*)r_b3d1_ptsz, (void*)&vs_b3d1_ptsz},
+  };
+  for (const Hook& h : hooks)
+    if (h.real && h.real == realFn) return h.fn;
+  return nullptr;
+}
+}  // namespace

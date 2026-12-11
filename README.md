@@ -44,6 +44,11 @@ The answers stay the same: in the fork's default mode every checked result match
 card to card than through system RAM, and an RX 6800 XT worked with every mix of three NVIDIA cards. Everything else,
 with whose gain each number is: [docs/amd.md](docs/amd.md).
 
+**Without swapping NCCL:** [the CUDA layer](docs/cuda-layer.md) lets programs keep NVIDIA's own NCCL and still go card
+to card. On three RTX 3090s with NVIDIA's stock driver, GPT training ran 30 % faster, vLLM 10-39 % and llama.cpp's
+prompts 26 %; vLLM and llama.cpp were as fast as with real CUDA P2P on the same cards. It is newer than the rest and
+was tested on two machines.
+
 The slot sets the ceiling, not the method: every route between two cards is capped by the slower card's link.
 
 **The data exchange itself**, for those who want the numbers behind the table:
@@ -132,7 +137,8 @@ If the script or the picture names CUDA P2P for your cards (two RTX 3090s, say),
 - **At the machine**: [the guide](docs/guide.md). Every detail of a step, for a machine that differs:
   [machine setup](docs/machine-setup.md), [driver 580](docs/volta-dmabuf.md) (Tesla V100, Pascal, Maxwell),
   [driver 615](docs/dmabuf-615.md) (Turing and newer), [other drivers](docs/dmabuf-drivers.md),
-  [every boot](docs/boot-install.md), [the NCCL fork](docs/nccl.md) and [its settings](docs/nccl-reference.md).
+  [every boot](docs/boot-install.md), [the NCCL fork](docs/nccl.md) and [its settings](docs/nccl-reference.md),
+  [the CUDA layer](docs/cuda-layer.md) (NVIDIA's own NCCL, no fork).
 - **When something goes wrong**: [troubleshooting](docs/troubleshooting.md), by what you see on the screen.
 - **Machines like yours**: [every measurement](docs/results/README.md), successes and failures, with the files in
   [tools](tools/README.md) and [scripts](scripts/README.md) that made them.
@@ -148,6 +154,8 @@ patched `libcuda`.
 - **Vulkan programs** use it directly, such as llama.cpp's Vulkan backend with a small change.
 - **CUDA programs that talk through NCCL** use it through an NCCL fork, a drop-in `libnccl.so.2`: llama.cpp's CUDA
   backend, PyTorch DDP and vLLM, unchanged.
+- **Or with NVIDIA's own NCCL**, through the CUDA layer: a library in front of NVIDIA's `libcuda` that answers the
+  calls for sharing memory through VRAMShare and passes every other call on ([docs/cuda-layer.md](docs/cuda-layer.md)).
 
 It is memory sharing, not CUDA P2P: CUDA itself still sees no peer access ([how it works](docs/how-it-works.md)).
 

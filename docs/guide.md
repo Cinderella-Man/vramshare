@@ -214,6 +214,10 @@ export NCCL_DIR=$PWD/$A                              # lib/libnccl.so.2, include
 With a Maxwell, Pascal or Volta card in the machine, keep the CUDA 12 build: CUDA 13 dropped them. With Turing or
 newer cards only, either build works.
 
+**Or keep NVIDIA's own NCCL** and use [the CUDA layer](cuda-layer.md) instead of the fork: one library put first in
+`LD_LIBRARY_PATH`, nothing swapped. It is the simpler route for PyTorch and vLLM, and the only one that turns vLLM's own
+all-reduce on. The fork stays faster for llama.cpp's prompts on slow slots. That page has its own steps and checks.
+
 Every program that uses the fork must be able to open the cards' render nodes. Add your user to the `render` group,
 then log in again:
 
