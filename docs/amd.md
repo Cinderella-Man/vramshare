@@ -39,6 +39,7 @@ an RX 400/500's values, and the RX 6000 page gives its own.
 |---|---|---|---|---|
 | Radeon RX 470, 480, 570, 580 (also RX 460, 550, 560, 590: AMD's chip code `gfx803`) | yes: Linux's `amdgpu` and Vulkan | our ROCm build: AMD no longer ships one | an RX 470 4 GB beside an RTX 3080, five reports; beside an RX 6800 XT, a Tesla V100 and an RTX 3080, one | [RX 400/500](amd/rx-400-500.md) |
 | Radeon RX 6800, 6800 XT, 6900 XT (`gfx1030`) | yes: `amdgpu` and Vulkan | PyTorch: AMD's own ROCm image; vLLM: our build, one command | an RX 6800 XT 16 GB beside an RTX 3080; with every mix of an RTX 2060, a Tesla V100 and an RTX 3080; beside an RX 470; three reports | [RX 6000](amd/rx-6000.md) |
+| Radeon RX 9060 XT, 9070, 9070 XT, Radeon AI PRO R9700 (`gfx1200`, `gfx1201`) | storage: yes, in a reader's report; llama.cpp not tested | HIP: AMD's own ROCm; PyTorch and vLLM not tested | a reader's Radeon AI PRO R9700 32 GB beside an RTX 3090 Ti, one report | [report](results/amd.md#r9700-rtx-3090-ti) |
 | Other Radeon cards from the RX 400 series on | should | as far as AMD's ROCm supports the card | not tested | |
 
 Tested another pair? [Open an issue](https://github.com/Cinderella-Man/vramshare/issues) with what you ran: every tested
@@ -120,8 +121,8 @@ These steps load the module until the next reboot and run the storage test. Noth
    sudo dmesg | tail -4
    ```
    Expected: `amdgpu_nv_peer: NVIDIA importers of amdgpu dma-bufs get VRAM (peer2peer) where amdgpu allows P2P` and
-   `imports of NVIDIA VRAM mapped uncached (gmc_v10_0_get_vm_pte)`. If it says `built without BTF (pahole)`, an RX 400/500
-   is fine; an RX 6000 or newer needs `pahole` and a rebuild.
+   `imports of NVIDIA VRAM mapped uncached (gmc_v10_0_get_vm_pte)`, the same for `gmc_v11_0` and `gmc_v12_0`. If it
+   says `built without BTF (pahole)`, an RX 400/500 is fine; an RX 6000 or newer needs `pahole` and a rebuild.
    If `insmod` says `Key was rejected by service`, Secure Boot is on and the module must be signed first
    ([Secure Boot, MOK](glossary.md#secure-boot-mok)). If the log says `cannot probe amdgpu_dma_buf_attach`, see
    [the limits](#limits).
@@ -204,7 +205,7 @@ on the NVIDIA card alone (860). Every option with its numbers: [on the RX 400/50
 
 1. **Build llama.cpp with CUDA and Vulkan.**
    ```bash
-   sudo apt install -y build-essential cmake libvulkan-dev glslc nvidia-cuda-toolkit
+   sudo apt install -y build-essential cmake libvulkan-dev libegl1 glslc nvidia-cuda-toolkit
    git clone --depth 1 https://github.com/ggml-org/llama.cpp ~/llama.cpp
    cmake -S ~/llama.cpp -B ~/llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_VULKAN=ON
    cmake --build ~/llama.cpp/build -j8 --target llama-server llama-bench

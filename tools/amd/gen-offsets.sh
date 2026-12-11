@@ -4,7 +4,7 @@
 # Without BTF or pahole it writes -1: the module then builds without the uncached mapping (an RX 400/500 card does
 # not need it) and says so when it loads.
 B=/sys/kernel/btf/amdgpu
-none() { echo "gen-offsets.sh: $1; building without the uncached mapping of NVIDIA VRAM (needed for RX 6000/7000)" >&2
+none() { echo "gen-offsets.sh: $1; building without the uncached mapping of NVIDIA VRAM (needed for RX 6000 and newer)" >&2
   printf '/* made by gen-offsets.sh for %s: %s */\n#define AMDGPU_BO_TBO_OFFSET -1\n' "$(uname -r)" "$1"; exit 0; }
 [ -r $B ] || none "$B missing (amdgpu not loaded, or the kernel has no BTF)"
 command -v pahole >/dev/null || none "pahole missing (sudo apt install dwarves)"

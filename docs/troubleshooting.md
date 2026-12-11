@@ -16,6 +16,7 @@
 | Two cards on two CPU sockets of a server (an X99, X79 or ProLiant with two Xeons): slower with VRAMShare than without it | [Two cards on two CPU sockets](#two-cards-on-two-cpu-sockets-slower-than-system-ram) |
 | The whole machine freezes and resets; the next boot logs `data fabric sync flood` | [The machine resets](#the-machine-resets-data-fabric-sync-flood) |
 | A card on an x1 riser falls off the bus when the driver starts: `Xid 79`, `GPU has fallen off the bus`, `RmInitAdapter failed` | [A card on a PCIe x1 riser](#a-card-on-a-pcie-x1-riser-falls-off-the-bus-xid-79-when-the-driver-starts-it) |
+| A Vulkan program finds no NVIDIA card, or `VK_ERROR_INITIALIZATION_FAILED`, on a machine with no desktop | [Vulkan finds no NVIDIA card](#vulkan-finds-no-nvidia-card-on-a-machine-with-no-desktop) |
 | The kernel log fills with `dmaAllocMapping_GM107` lines while a model loads, or `VK_ERROR_OUT_OF_DEVICE_MEMORY` | [Static BAR1](#vulkan-the-kernel-log-fills-with-dmaallocmapping_gm107-cant-alloc-va-space) |
 | `peer_vidmem_dmabuf` is missing after a reboot with the boot install: `No such file or directory`, `unknown parameter 'peer_vidmem_dmabuf' ignored`, `no common memory type` | [Boot install](#boot-install-after-a-reboot-peer_vidmem_dmabuf-is-missing) |
 | `nvidia-drm is already loaded (from the initramfs?)` | [Boot install](#boot-install-after-a-reboot-peer_vidmem_dmabuf-is-missing) |
@@ -336,6 +337,27 @@ the card: raised later, it is not used):
 
 At 5 GT/s the link keeps resending damaged packets, which PCIe does by itself, so the data still arrives right, but
 there is no margin left; 2.5 GT/s is the safe setting for this riser.
+
+## Vulkan finds no NVIDIA card on a machine with no desktop
+
+**You see:** a Vulkan program (the copy test `p2p_dmabuf`, `xv_dmabuf`, llama.cpp's Vulkan backend) finds no NVIDIA
+card, or the Vulkan loader says `vk_icdNegotiateLoaderICDInterfaceVersion` returned `VK_ERROR_INITIALIZATION_FAILED`.
+The machine runs without a desktop.
+
+**What it means:** NVIDIA's Vulkan driver needs `libegl1`. A desktop brings it along; NVIDIA's `libnvidia-gl` package
+does not, so a machine without a desktop may lack it.
+
+**What to do:**
+
+```bash
+sudo apt install libegl1
+```
+
+Expected: the program finds the NVIDIA card. The same holds in a container ([NCCL](nccl.md), "In a container").
+
+**How it was found:** a reader's Radeon AI PRO R9700 + RTX 3090 Ti on Ubuntu 26.04 with driver 620 and no desktop,
+2026-12-11: NVIDIA's Vulkan driver failed until `libegl1` was installed; `libnvidia-gl-620` does not pull it in
+([report](results/amd.md#r9700-rtx-3090-ti)).
 
 ## Vulkan: the kernel log fills with `dmaAllocMapping_GM107: can't alloc VA space`
 
@@ -853,12 +875,14 @@ sudo rmmod amdgpu_nv_peer; sudo insmod tools/amd/amdgpu_nv_peer.ko
 sudo dmesg | grep amdgpu_nv_peer | tail -3
 ```
 
-Expected: `imports of NVIDIA VRAM mapped uncached (gmc_v10_0_get_vm_pte)` (or `gmc_v11_0`, or `gmc_v12_0` on an RX 9000 or Radeon AI PRO R9700). Then the test passes on
-every route.
+Expected: `imports of NVIDIA VRAM mapped uncached (gmc_v10_0_get_vm_pte)` (or `gmc_v11_0`, or `gmc_v12_0` on an RX 9000
+or Radeon AI PRO R9700). Then the test passes on every route.
 
 **How it was found:** a Radeon RX 6800 XT with an RTX 3080, 2026-12-09: 61 to 189 of the test's 1,106 checks failed on
 `vram` and `vram2`, 0 on `host`; with the uncached mapping 0 on every route
 ([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)). An RX 400/500 does not need it.
+A reader's Radeon AI PRO R9700 (RX 9000 family) showed the same until the module covered that family too
+(2026-12-11, [report](results/amd.md#r9700-rtx-3090-ti)).
 
 ## PyTorch 2.15 beside an older PyTorch: both sides wait at the start
 

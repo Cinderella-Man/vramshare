@@ -7,6 +7,12 @@
 
 ## 2026-12-11
 
+- `amdgpu_nv_peer` maps the NVIDIA card's memory uncached on RDNA 4 cards too (Radeon RX 9000, Radeon AI PRO
+  R9700), so their writes into it arrive in order; before, it did so on RX 6000 and 7000 cards only. From a reader's
+  pull request ([#3](https://github.com/Cinderella-Man/vramshare/pull/3)), with their R9700 + RTX 3090 Ti as a new
+  report ([results](docs/results/amd.md#r9700-rtx-3090-ti)).
+- The Vulkan steps install `libegl1`: NVIDIA's Vulkan driver needs it, and a machine without a desktop may lack it
+  ([troubleshooting](docs/troubleshooting.md#vulkan-finds-no-nvidia-card-on-a-machine-with-no-desktop)).
 - `tools/which-setup.py` judges "VRAMShare's option at every boot" by what the next boot loads (the `nvidia-drm` that
   modprobe resolves, and the option in modprobe's configuration), so the P2P guide's boot install with VRAMShare's
   change counts; before, it said "loaded by hand (gone after a reboot)" there. Run as a normal user it says that the

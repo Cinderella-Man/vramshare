@@ -32,6 +32,7 @@ already works, so this table lists every pair from this repository and from the 
 | [Radeon RX 470 + RTX 3080 12 GB](#radeon-rx-470--rtx-3080-12-gb) | AMD Polaris + NVIDIA Ampere | not possible (two vendors) | **works**: each card reads and writes the other's memory; PyTorch and vLLM run across both; the AMD card on CPU lanes, in a slot not split |
 | [Radeon RX 6800 XT + RTX 3080 12 GB](#radeon-rx-6800-xt--rtx-3080-12-gb) | AMD RDNA 2 + NVIDIA Ampere | not possible (two vendors) | **works**: each card reads and writes the other's memory; PyTorch across both, DDP 20 % faster with VRAMShare; the AMD card kept awake with a big model on it |
 | [Radeon RX 6800 XT + RTX 3080 + Tesla V100 + RTX 2060](#radeon-rx-6800-xt--rtx-3080--tesla-v100--rtx-2060) | AMD RDNA 2 + NVIDIA Ampere, Volta, Turing | not possible (two vendors) | **works with limits**: PyTorch training across all four with identical weights; a fine-tune too big for the V100 alone as a pipeline; llama.cpp a 42 GB model; vLLM across all four (the V100 through volta-forever) with swap beside the 8 GB of RAM |
+| [Radeon AI PRO R9700 + RTX 3090 Ti](#radeon-ai-pro-r9700--rtx-3090-ti) | AMD RDNA 4 + NVIDIA Ampere | not possible (two vendors) | **works** (a reader's report): each card reads and writes the other's memory at 13-14 GB/s; needs `amdgpu_nv_peer` from 2026-12-11 on |
 | [RTX 3080 12 GB + RTX 3080 10 GB](#pairs-vramshare-has-not-run-on) | Ampere | works | not tested |
 | [RTX 2060 + GTX 1650 SUPER](#pairs-vramshare-has-not-run-on) | Turing | works | not tested |
 | [Two P106-090s](#pairs-vramshare-has-not-run-on) | Pascal | works | not tested |
@@ -317,6 +318,19 @@ splitter (2026-12-10).
   ([results](results/amd.md#rtx-2060-gtx-1650-super-rx-6800-xt-rx-470)).
 - **An RTX 3060 and an RTX 3090 beside both AMD cards: works.** All nine mixes of the four passed the same checks,
   vLLM across every card of each ([results](results/amd.md#rtx-3060-rtx-3090-rx-6800-xt-rx-470)).
+
+### Radeon AI PRO R9700 + RTX 3090 Ti
+
+A reader's machine: a Ryzen 9 9950X with both cards on CPU lanes, the R9700 at PCIe 5.0 x16 and the RTX 3090 Ti at
+PCIe 4.0 x8; Ubuntu 26.04, NVIDIA's driver 620 open, Secure Boot on (2026-12-11).
+
+- **VRAMShare: works.** Each card reads and writes the other's memory, every word checked, at 13-14 GB/s, the RTX
+  3090 Ti's x8 slot being the limit; only the R9700's copy engine reads the RTX 3090 Ti's memory slowly (1.8 GB/s; its
+  kernels read at 13). As storage for the RTX 3090 Ti's random reads the R9700's memory was as fast as system RAM.
+  An RDNA 4 card needs `amdgpu_nv_peer` from 2026-12-11 on, which maps the NVIDIA card's memory uncached for it
+  ([results](results/amd.md#r9700-rtx-3090-ti)).
+- **Not tested:** PyTorch, vLLM and llama.cpp across the pair.
+- **CUDA P2P: not possible.** CUDA does not run on AMD cards.
 
 ## Not tested yet
 

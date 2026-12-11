@@ -182,12 +182,15 @@ This is the proof that data really crosses between your two cards. The test shar
 copies both ways and checks every word:
 
 ```bash
-sudo apt install -y libvulkan-dev
+sudo apt install -y libvulkan-dev libegl1
 cd ~/vramshare/tools
 g++ -O2 -std=c++17 p2p_dmabuf.cpp -o p2p_dmabuf -lvulkan
 ./p2p_dmabuf 0 1 64
 ./p2p_dmabuf 1 0 64
 ```
+
+`libegl1` is for NVIDIA's Vulkan driver, which a machine without a desktop may lack
+([troubleshooting](troubleshooting.md#vulkan-finds-no-nvidia-card-on-a-machine-with-no-desktop)).
 
 The GPU numbers are `nvidia-smi`'s. The first card owns the memory and the second copies into it.
 
