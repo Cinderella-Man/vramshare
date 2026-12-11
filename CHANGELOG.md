@@ -10,6 +10,9 @@
 - **A license**: VRAMShare is under the MIT license ([LICENSE](LICENSE)). `tools/amd/amdgpu_nv_peer.c` stays under the
   GPL, version 2 ([LICENSES/GPL-2.0.txt](LICENSES/GPL-2.0.txt)). The changes to NVIDIA's driver sources are MIT, like
   the files they change ([README](README.md#license)).
+- `tools/which-setup.py` warns about a Tesla V100 (or another Volta card) behind the chipset beside other cards: it
+  can freeze when another card reads its memory ([troubleshooting](docs/troubleshooting.md#a-tesla-v100-in-a-chipset-slot-freezes-xid-62-while-another-card-reads-its-memory)).
+  The same change as the P2P guide's copy of the script.
 
 ## 2026-12-10
 

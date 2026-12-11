@@ -947,6 +947,13 @@ def main():
     if len(chip) == 1:
         notes.append(f'{chip[0].label} is behind the chipset: fine on its own, but a second card behind the same '
                      f'chipset could not reach it (with P2P or with VRAMShare): put more cards on CPU lanes.')
+    for g in gpus:
+        if g.arch == 'Volta' and g.place == 'chipset' and len(gpus) > 1:
+            notes.append(f'{g.label} ({g.name}) is a Volta card behind the chipset: a Tesla V100 there can freeze '
+                         f'(Xid 62) when another card reads its memory through VRAMShare while a program starts or stops '
+                         f'on it. Put it in a CPU slot, or let the other cards only write into it '
+                         f'({VRAMSHARE}/blob/main/docs/troubleshooting.md'
+                         f'#a-tesla-v100-in-a-chipset-slot-freezes-xid-62-while-another-card-reads-its-memory).')
     if any(g.bar1 and g.bar1 < 256 << 20 for g in gpus):
         notes.append('A BAR1 window below 256 MiB: check Above 4G Decoding in the BIOS.')
     if notes:
