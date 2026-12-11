@@ -176,22 +176,22 @@ layer acting on every pair (as on the stock driver above), outputs bit for bit t
 
 | Clip | Blocks in system RAM | Second card, real P2P | **Second card, the layer** | The layer with `backend:native` |
 |---|---|---|---|---|
-| 720p, 33 frames | 8.9 | 10.8 | **12.4** | **10.8** |
-| 1080p, 33 frames | 17.8 | 20.0 | **21.1** | **19.9** |
-| 720p, 99 frames | 26.2 | 25.6 | **29.6** | **25.5** |
+| 720p, 33 frames | 8.3 | 10.8 | **12.4** | **10.8** |
+| 1080p, 33 frames | 17.2 | 20.0 | **21.1** | **19.9** |
+| 720p, 99 frames | 24.4 | 25.5 | **29.6** | **25.5** |
 
 - **With the patch, start SeedVR2 with `PYTORCH_CUDA_ALLOC_CONF=backend:native` through the layer.** Its copies then
   go straight into the layer's memory, as fast as over real P2P. With SeedVR2's own choice, `cudaMallocAsync`, they
   take the layer's detour for NVIDIA's own memory, which costs 15 %.
 - **On a machine with RAM to spare, system RAM is then as good as the second card**: faster for one batch, because the
-  second card first has to receive the whole model, and about 15 % slower per further batch. The second card is for a
+  second card first has to receive the whole model, and about 10 % slower per further batch. The second card is for a
   machine whose RAM cannot hold the model.
 
 **With the model loaded while the VAE encodes, and the VAE on all the cards (later that evening).** Two more patches
 in the same place: the model goes to the second card while SeedVR2 encodes the frames, so the upscaling no longer
 starts with a wait; and the VAE's tiles are shared with the other cards. Through the layer with `backend:native`, at
 720p: the upscaling 7.4 s (10.8 with the first patch alone, 13.4 as released), the whole run 39 s, the output the
-same. The second card is ahead of system RAM again (8.8 s). Sharing the VAE's tiles was measured over real P2P only
+same. The second card is ahead of system RAM again (8.4 s). Sharing the VAE's tiles was measured over real P2P only
 (720p 41 → 31 s, 1080p 91 → 61 s, outputs the same as one card with the same tiles); through the layer it is not
 tested.
 

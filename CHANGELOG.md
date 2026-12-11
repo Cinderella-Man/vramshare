@@ -7,10 +7,13 @@
 
 ## 2026-12-11
 
+- Correction: the first version of the RTX 3060 + RX 6800 XT report had the Radeon at 32 % less time than the NVMe.
+  Our own SeedVR2 patch had slowed the NVMe row; measured again with it fixed, the two tie (19.3 against 20.0 s). The
+  report says how it happened.
 - `tools/amd/park`: a spare AMD card holds a model's weights for the NVIDIA card that runs it, and writes each part
   into the NVIDIA card when it is needed ([amd.md](docs/amd.md#park-a-models-weights-on-the-amd-card)). Results:
   [SeedVR2's 7B model on an RTX 3060 + RX 6800 XT with 8 GB of RAM](docs/results/amd.md#rtx-3060-rx-6800-xt-seedvr2),
-  upscaling 19.3 s per batch against 28.5 from the NVMe.
+  upscaling 19.3 s per batch, the card's own speed, as streamed from a fast NVMe (20.0).
 - Results: SeedVR2 with two more patches (the model loaded while the VAE encodes; the VAE's tiles shared with the
   other cards): through the CUDA layer the upscaling at 720p in 7.4 s, 13.4 as released
   ([cuda-layer results](docs/results/cuda-layer.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works)).

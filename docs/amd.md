@@ -30,7 +30,7 @@ uses it yet: a program needs a few lines of code for it ([how](#for-program-auth
 
 **A spare AMD card holding a model's weights.** A program that keeps part of a model off the NVIDIA card can keep it
 on the AMD card instead of in system RAM: an RTX 3060 12 GB with 8 GB of RAM upscaled video with SeedVR2's 7B model
-(15.6 GB of weights) in 19 s per batch with them on a Radeon RX 6800 XT, against 28.5 s streaming them from the NVMe
+(15.6 GB of weights) in 19 s per batch with them on a Radeon RX 6800 XT, as fast as streaming them from a fast NVMe
 ([how](#park-a-models-weights-on-the-amd-card)).
 
 <a id="which-amd-card"></a>
@@ -530,8 +530,10 @@ the rest.
 - **What you get:** a model too big for your NVIDIA card, and for your RAM, keeps the part that does not fit in the
   AMD card's memory. The NVIDIA card computes; before each part is needed, the AMD card writes it into the NVIDIA
   card. Measured with SeedVR2, ComfyUI's video upscaler: an RTX 3060 12 GB and a Radeon RX 6800 XT 16 GB, 8 GB of
-  RAM, the 7B model (15.6 GB). The upscaling took 19.3 s per batch, against 28.5 s with the weights read from the NVMe
-  and 29.3 s with them on an RTX 3090 on NVIDIA's own driver ([the report](results/amd.md#rtx-3060-rx-6800-xt-seedvr2)).
+  RAM, the 7B model (15.6 GB). The upscaling took 19.3 s per batch, the RTX 3060's own speed: 20.0 s with the weights
+  streamed from a PCIe 4.0 NVMe, 29.2 s with them on an RTX 3090 on NVIDIA's own driver
+  ([the report](results/amd.md#rtx-3060-rx-6800-xt-seedvr2)). The AMD card pays where no fast NVMe streams the model:
+  a SATA SSD reads about 0.5 GB/s, and this model needs 0.8 per second of computing (reasoned, not measured).
 - **Who it is for:** you run a program that swaps a model's blocks in and out (SeedVR2's BlockSwap now; anything in
   PyTorch can use the same library), and you have a spare AMD card.
 - **What you need first:** [Try it](#try-it) steps 1 to 4 done (the module for AMD's driver loaded, the AMD card
