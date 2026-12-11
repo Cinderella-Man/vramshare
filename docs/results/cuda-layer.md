@@ -60,6 +60,13 @@ Three hours of load ended with every answer the same and nothing leaked.
   memory leaves the other running and the memory comes back; twelve processes sharing at once; inside one container
   and in two containers at once: all right.
 
+**Checked again on 2026-12-11**, the layer built from this repository's source on the same machine and driver (PyTorch
+2.14 and 2.15, vLLM 0.34, NVIDIA's NCCL 2.32.7): every result the same as on 2026-12-03. Copies between cards 13.17
+and 6.60 GB/s (0 wrong in 1.5 GB per pair); GPT training 431 -> 392 ms per step on two cards and 685-694 -> 531-534 on
+three; the deterministic run's final weights bit for bit the same with and without the layer, and the same hash as on
+2026-12-03; vLLM 273 / 4,611 / 7,185 / 9,094 tokens/s without the layer and 300 / 6,074 / 9,857 / 11,884 with it at 1
+/ 32 / 64 / 128 streams. 0 driver errors.
+
 **On the way:** llama.cpp crashed at start through the first build: the layer and its NVML stand-in shared one table
 of addresses. Fixed before any number above. Two containers on the host network clashed on one name; fixed and
 checked. A cross-card copy inside `torch.cuda.graph` fails to capture, as it does over real P2P.
