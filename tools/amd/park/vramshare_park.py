@@ -1,0 +1,118 @@
+"""vramshare_park: PyTorch tensors on an NVIDIA card whose memory is an AMD card's video memory.
+
+A program that parks data it copies in when needed (a model's weights, block by block) can park it on a spare AMD card
+instead of in system RAM: the NVIDIA card's copy engines read it across PCIe. Needs libvramshare_park.so (built next
+to this file, see vramshare_park.cpp) and amdgpu_nv_peer loaded (docs/amd.md).
+
+    park = Park(torch.device("cuda:0"))     # the NVIDIA card; the first AMD card (VRAMSHARE_PARK_AMD=<n> another)
+    p = park.park(t)                        # a copy of t on the AMD card: a CUDA tensor of cuda:0
+    park.copy_(w, p, stream)                # w <- p on `stream` with a copy engine (beside the card's kernels)
+    park.enable_push()                      # from then on, park.fetch([w...], [p...], stream): the AMD card writes
+                                            # into the NVIDIA card (faster where reads cross a chipset)
+
+Parked memory is kept until reset() or the end of the process (there is no single free): park what stays, such as
+weights, and reset() once nothing parked is used any more.
+"""
+import ctypes
+import os
+
+import torch
+
+_LIB = None
+
+
+def _lib():
+    global _LIB
+    if _LIB is None:
+        path = os.environ.get("VRAMSHARE_PARK_LIB") or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                     "libvramshare_park.so")
+        lib = ctypes.CDLL(path)
+        lib.vsp_init.argtypes = [ctypes.c_int, ctypes.c_int]
+        lib.vsp_alloc.restype = ctypes.c_ulonglong
+        lib.vsp_alloc.argtypes = [ctypes.c_ulonglong]
+        lib.vsp_copy.argtypes = [ctypes.c_ulonglong] * 4
+        lib.vsp_reserved.restype = ctypes.c_ulonglong
+        if hasattr(lib, "vsp_push_init"):  # a library built before push has neither
+            lib.vsp_push_init.argtypes = [ctypes.c_int]
+            ull_p = ctypes.POINTER(ctypes.c_ulonglong)
+            lib.vsp_fetch.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
+        lib.vsp_card.restype = ctypes.c_char_p
+        lib.vsp_error.restype = ctypes.c_char_p
+        _LIB = lib
+    return _LIB
+
+
+class _Memory:
+    """A range of parked memory, seen by torch.as_tensor through __cuda_array_interface__."""
+
+    def __init__(self, ptr, nbytes):
+        self.__cuda_array_interface__ = {"shape": (nbytes,), "typestr": "|u1", "data": (ptr, False), "version": 3,
+                                         "strides": None}
+
+
+class Park:
+    def __init__(self, device, amd_index=None):
+        self.device = torch.device(device)
+        if self.device.type != "cuda":
+            raise ValueError("vramshare_park: the parking card is read by a CUDA device")
+        torch.cuda.init()
+        torch.empty(1, device=self.device)  # the card's primary context exists before the library imports into it
+        index = int(os.environ.get("VRAMSHARE_PARK_AMD", "0")) if amd_index is None else amd_index
+        lib = _lib()
+        if lib.vsp_init(self.device.index if self.device.index is not None else torch.cuda.current_device(), index):
+            raise RuntimeError("vramshare_park: " + lib.vsp_error().decode())
+        self.card = lib.vsp_card().decode()
+        self.push = False
+
+    def empty_like(self, t):
+        nbytes = t.numel() * t.element_size()
+        ptr = _lib().vsp_alloc(max(nbytes, 1))
+        if not ptr:
+            raise torch.cuda.OutOfMemoryError(f"vramshare_park: {self.card} has no room for {nbytes} bytes "
+                                              f"({_lib().vsp_error().decode()})")
+        raw = torch.as_tensor(_Memory(ptr, max(nbytes, 1)), device=self.device)[:nbytes]
+        return raw.view(t.dtype).view(t.shape)
+
+    def park(self, t):
+        """A copy of t in the AMD card's memory (contiguous), as a CUDA tensor of the parking device."""
+        p = self.empty_like(t)
+        p.copy_(t.contiguous())
+        return p
+
+    def copy_(self, dst, src, stream=None):
+        """dst <- src (same size, contiguous, on the parking device) on `stream`, preferring a copy engine."""
+        s = stream if stream is not None else torch.cuda.current_stream(self.device)
+        nbytes = src.numel() * src.element_size()
+        r = _lib().vsp_copy(dst.data_ptr(), src.data_ptr(), nbytes, s.cuda_stream)
+        if r:
+            raise RuntimeError(f"vramshare_park: copy failed ({r})")
+        return dst
+
+    def enable_push(self, slot_mib=64):
+        """The AMD card writes each copy into a landing buffer on the NVIDIA card (needs VRAMShare's nvidia-drm with
+        peer_vidmem_dmabuf=1); fetch() then works. Raises if it cannot be set up."""
+        if not hasattr(_lib(), "vsp_push_init"):
+            raise RuntimeError("vramshare_park: this libvramshare_park.so has no push (rebuild it)")
+        if _lib().vsp_push_init(slot_mib):
+            raise RuntimeError("vramshare_park: push: " + _lib().vsp_error().decode())
+        self.push = True
+
+    def fetch(self, dsts, srcs, stream):
+        """dsts[i] <- srcs[i] (parked), pushed by the AMD card; returns once the last copy is queued on `stream` (the
+        NVIDIA card's), so an event recorded on `stream` afterwards marks them done. Blocks while the AMD card copies:
+        call it from a worker thread."""
+        n = len(srcs)
+        arr = ctypes.c_ulonglong * n
+        d = arr(*[t.data_ptr() for t in dsts])
+        s = arr(*[t.data_ptr() for t in srcs])
+        z = arr(*[t.numel() * t.element_size() for t in srcs])
+        if _lib().vsp_fetch(n, d, s, z, stream.cuda_stream):
+            raise RuntimeError("vramshare_park: fetch: " + _lib().vsp_error().decode())
+
+    def reset(self):
+        """Give back everything parked; every tensor from park() or empty_like() is invalid afterwards."""
+        torch.cuda.synchronize(self.device)
+        _lib().vsp_reset()
+
+    def reserved(self):
+        return _lib().vsp_reserved()

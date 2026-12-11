@@ -1,0 +1,555 @@
+// vramshare_park: an AMD card's video memory as CUDA memory on an NVIDIA card, for a program that parks data there
+// (a model's weights it copies in when it needs them) instead of in system RAM. The AMD card's memory is allocated
+// through Vulkan (RADV) in pieces, exported as dma-bufs and imported by the NVIDIA card's CUDA (vramshare_cuda.h's
+// route: nvidia-drm imports the dma-buf, CUDA maps it). The NVIDIA card's copy engines then read and write it across
+// PCIe. Needs amdgpu_nv_peer loaded (docs/amd.md), or amdgpu hands the import system RAM instead.
+//
+// A C interface, for ctypes (vramshare_park.py):
+//   vsp_init(cuda_ordinal, vk_index)  the NVIDIA card (CUDA ordinal) and the AMD card (its index among Vulkan's AMD
+//                                     devices, 0 the first); 0 or -1 (vsp_error says why)
+//   vsp_alloc(bytes)                  a CUDA device pointer on the NVIDIA card into the AMD card's memory, 0 if none
+//                                     left; 256-byte aligned; kept until vsp_shutdown (no single free)
+//   vsp_copy(dst, src, bytes, stream) a copy on the NVIDIA card's `stream` that asks CUDA for a copy engine (CUDA 13),
+//                                     so it runs beside the program's kernels instead of waiting for them
+//   vsp_reset()                       gives back every piece (the pointers vsp_alloc returned are invalid after it)
+//   vsp_push_init(slot_mib)           the AMD card writes instead of the NVIDIA card reading (below); 0 or -1
+//   vsp_fetch(n, dst, src, size, s)   n copies from parked memory into the NVIDIA card's dst pointers, pushed by the
+//                                     AMD card; returns once the last one is queued on the NVIDIA card's stream s
+//   vsp_reserved(), vsp_card(), vsp_error(), vsp_shutdown()
+// Pieces: 1 GiB (VRAMSHARE_PARK_PIECE_MIB, under 4096: NVIDIA's driver imports only dma-bufs under 4 GiB); a larger
+// request gets a piece of its own.
+//
+// Push: an NVIDIA card reads another card's memory slowly where reads cross a chipset (an RTX 3060 read an RX 6800 XT
+// behind the chipset at 0.6-1.0 GiB/s, while writes into it ran at 2.8). With vsp_push_init the AMD card's own copy
+// queue writes each chunk into a landing buffer on the NVIDIA card (two slots; NVIDIA Vulkan memory, imported by the
+// AMD card as a dma-buf and by CUDA), and the NVIDIA card copies it on locally. Needs VRAMShare's nvidia-drm with
+// peer_vidmem_dmabuf=1 (NVIDIA's memory exported to the AMD card).
+//
+// Build: g++ -O2 -std=c++17 -fPIC -shared vramshare_park.cpp -o libvramshare_park.so -I$CUDA/include -lcuda -lvulkan
+#include <cuda.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include <vulkan/vulkan.h>
+
+#include <cctype>
+#include <cerrno>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct PrimeHandle { uint32_t handle, flags; int32_t fd; };
+struct GemClose { uint32_t handle, pad; };
+struct ExportDmabufMemory { uint32_t handle, pad; uint64_t nvkms_params_ptr, nvkms_params_size; };
+struct NvKmsExportMemory { int memFd; };
+#define VSP_IOCTL_PRIME_FD_TO_HANDLE _IOWR('d', 0x2e, PrimeHandle)
+#define VSP_IOCTL_GEM_CLOSE _IOW('d', 0x09, GemClose)
+#define VSP_IOCTL_NV_EXPORT_DMABUF_MEMORY _IOWR('d', 0x40 + 0x0d, ExportDmabufMemory)
+
+struct Piece {
+  VkBuffer buf = VK_NULL_HANDLE;
+  VkDeviceMemory mem = VK_NULL_HANDLE;
+  int renderFd = -1;
+  uint32_t gem = 0;
+  CUexternalMemory ext = nullptr;
+  CUdeviceptr ptr = 0;
+  size_t size = 0, used = 0;
+};
+
+std::mutex g_mu;
+std::string g_err, g_name;
+CUdevice g_dev = -1;
+CUcontext g_ctx = nullptr;
+VkInstance g_inst = VK_NULL_HANDLE;
+VkPhysicalDevice g_pd = VK_NULL_HANDLE;
+VkDevice g_vk = VK_NULL_HANDLE;
+VkPhysicalDeviceMemoryProperties g_mp{};
+PFN_vkGetMemoryFdKHR g_getFd = nullptr;
+std::vector<Piece> g_pieces;
+size_t g_piece = 1ull << 30;
+std::string g_node;
+// push: the NVIDIA card's Vulkan device and the landing buffer, seen by CUDA (landing) and the AMD card (amdLanding)
+VkPhysicalDevice g_nvpd = VK_NULL_HANDLE;
+VkDevice g_nv = VK_NULL_HANDLE;
+VkBuffer g_nvBuf = VK_NULL_HANDLE, g_amdBuf = VK_NULL_HANDLE;
+VkDeviceMemory g_nvMem = VK_NULL_HANDLE, g_amdMem = VK_NULL_HANDLE;
+CUexternalMemory g_landExt = nullptr;
+CUdeviceptr g_landing = 0;
+size_t g_slot = 64ull << 20;
+CUevent g_slotEv[2] = {};
+VkQueue g_q = VK_NULL_HANDLE;
+VkCommandPool g_pool = VK_NULL_HANDLE;
+VkCommandBuffer g_cb = VK_NULL_HANDLE;
+VkFence g_fence = VK_NULL_HANDLE;
+bool g_push = false;
+std::mutex g_fetchMu;
+#if CUDA_VERSION >= 13000
+CUresult (*g_batch)(CUdeviceptr*, CUdeviceptr*, size_t*, size_t, CUmemcpyAttributes*, size_t*, size_t, CUstream) = nullptr;
+#endif
+
+int fail(const std::string& e) { g_err = e; return -1; }
+
+struct Push {  // the NVIDIA card's primary context current for the call
+  bool ok = false;
+  Push() { ok = g_ctx && cuCtxPushCurrent(g_ctx) == CUDA_SUCCESS; }
+  ~Push() { CUcontext c; if (ok) cuCtxPopCurrent(&c); }
+};
+
+std::string render_node(CUdevice dev) {
+  char bus[32] = {0};
+  if (cuDeviceGetPCIBusId(bus, sizeof bus, dev) != CUDA_SUCCESS) return "";
+  for (char* p = bus; *p; p++) *p = (char)tolower(*p);
+  DIR* d = opendir("/sys/class/drm");
+  if (!d) return "";
+  std::string found;
+  while (dirent* e = readdir(d)) {
+    if (strncmp(e->d_name, "renderD", 7)) continue;
+    char link[PATH_MAX], real[PATH_MAX];
+    snprintf(link, sizeof link, "/sys/class/drm/%s/device", e->d_name);
+    if (!realpath(link, real)) continue;
+    const char* base = strrchr(real, '/');
+    if (base && !strcmp(base + 1, bus)) found = std::string("/dev/dri/") + e->d_name;
+  }
+  closedir(d);
+  return found;
+}
+
+void release(Piece& p) {
+  {
+    Push on;
+    if (p.ptr) cuMemFree(p.ptr);
+    if (p.ext) cuDestroyExternalMemory(p.ext);
+  }
+  if (p.gem) { GemClose gc{p.gem, 0}; ioctl(p.renderFd, VSP_IOCTL_GEM_CLOSE, &gc); }
+  if (p.renderFd >= 0) close(p.renderFd);
+  if (p.mem) vkFreeMemory(g_vk, p.mem, nullptr);
+  if (p.buf) vkDestroyBuffer(g_vk, p.buf, nullptr);
+  p = Piece{};
+}
+
+// A new piece of `size` bytes of the AMD card's video memory, mapped into the NVIDIA card's CUDA.
+bool new_piece(size_t size, Piece& p) {
+  p = Piece{};
+  VkExternalMemoryBufferCreateInfo eb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+  eb.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bi.pNext = &eb;
+  bi.size = size;
+  bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  if (vkCreateBuffer(g_vk, &bi, nullptr, &p.buf) != VK_SUCCESS) { g_err = "vkCreateBuffer"; return false; }
+  VkMemoryRequirements req;
+  vkGetBufferMemoryRequirements(g_vk, p.buf, &req);
+  // device-local memory the CPU cannot map first (the card's whole memory), then any device-local
+  uint32_t type = UINT32_MAX;
+  for (int pass = 0; pass < 2 && type == UINT32_MAX; pass++)
+    for (uint32_t i = 0; i < g_mp.memoryTypeCount; i++) {
+      VkMemoryPropertyFlags f = g_mp.memoryTypes[i].propertyFlags;
+      if (!(req.memoryTypeBits & (1u << i)) || !(f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) continue;
+      if (pass == 0 && (f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) continue;
+      type = i;
+      break;
+    }
+  if (type == UINT32_MAX) { g_err = "no device-local memory type"; release(p); return false; }
+  VkMemoryDedicatedAllocateInfo ded{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+  ded.buffer = p.buf;
+  VkExportMemoryAllocateInfo ex{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
+  ex.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  ex.pNext = &ded;
+  VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  mai.pNext = &ex;
+  mai.allocationSize = req.size;
+  mai.memoryTypeIndex = type;
+  if (vkAllocateMemory(g_vk, &mai, nullptr, &p.mem) != VK_SUCCESS) { g_err = "the AMD card has no room for another piece"; release(p); return false; }
+  vkBindBufferMemory(g_vk, p.buf, p.mem, 0);
+  VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
+  gi.memory = p.mem;
+  gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  int dmabuf = -1;
+  if (g_getFd(g_vk, &gi, &dmabuf) != VK_SUCCESS || dmabuf < 0) { g_err = "vkGetMemoryFdKHR"; release(p); return false; }
+  p.size = (size_t)lseek(dmabuf, 0, SEEK_END);
+  if (p.size >= (4ull << 30)) { close(dmabuf); g_err = "a piece of 4 GiB or more (NVIDIA imports only smaller dma-bufs)"; release(p); return false; }
+  p.renderFd = open(g_node.c_str(), O_RDWR | O_CLOEXEC);
+  PrimeHandle ph{0, 0, dmabuf};
+  if (p.renderFd < 0 || ioctl(p.renderFd, VSP_IOCTL_PRIME_FD_TO_HANDLE, &ph) < 0) {
+    close(dmabuf);
+    g_err = "the NVIDIA card's nvidia-drm did not import the dma-buf (" + g_node + ": " + strerror(errno) + ")";
+    release(p);
+    return false;
+  }
+  close(dmabuf);
+  p.gem = ph.handle;
+  int xfd = open("/dev/nvidiactl", O_RDWR | O_CLOEXEC);
+  NvKmsExportMemory kp{xfd};
+  ExportDmabufMemory ep{ph.handle, 0, (uint64_t)(uintptr_t)&kp, sizeof kp};
+  if (xfd < 0 || ioctl(p.renderFd, VSP_IOCTL_NV_EXPORT_DMABUF_MEMORY, &ep) < 0) {
+    if (xfd >= 0) close(xfd);
+    g_err = std::string("NVIDIA_GEM_EXPORT_DMABUF_MEMORY: ") + strerror(errno);
+    release(p);
+    return false;
+  }
+  Push on;
+  CUDA_EXTERNAL_MEMORY_HANDLE_DESC d;
+  memset(&d, 0, sizeof d);
+  d.type = CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD;
+  d.handle.fd = xfd;  // CUDA's on success
+  d.size = p.size;
+  CUresult r = on.ok ? cuImportExternalMemory(&p.ext, &d) : CUDA_ERROR_INVALID_CONTEXT;
+  if (r != CUDA_SUCCESS) { close(xfd); g_err = "cuImportExternalMemory " + std::to_string((int)r); release(p); return false; }
+  CUDA_EXTERNAL_MEMORY_BUFFER_DESC bd;
+  memset(&bd, 0, sizeof bd);
+  bd.size = p.size;
+  r = cuExternalMemoryGetMappedBuffer(&p.ptr, p.ext, &bd);
+  if (r != CUDA_SUCCESS) { g_err = "cuExternalMemoryGetMappedBuffer " + std::to_string((int)r); release(p); return false; }
+  return true;
+}
+
+
+// The landing buffer: `bytes` of the NVIDIA card's memory through its Vulkan driver, exported as an opaque fd (for its
+// CUDA) and a dma-buf (for the AMD card).
+bool push_setup(size_t bytes) {
+  CUuuid u;
+  if (cuDeviceGetUuid(&u, g_dev) != CUDA_SUCCESS) { g_err = "cuDeviceGetUuid"; return false; }
+  uint32_t n = 0;
+  vkEnumeratePhysicalDevices(g_inst, &n, nullptr);
+  std::vector<VkPhysicalDevice> all(n);
+  vkEnumeratePhysicalDevices(g_inst, &n, all.data());
+  for (auto pd : all) {
+    VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    p2.pNext = &id;
+    vkGetPhysicalDeviceProperties2(pd, &p2);
+    if (!memcmp(id.deviceUUID, u.bytes, 16)) g_nvpd = pd;
+  }
+  if (!g_nvpd) { g_err = "no Vulkan device for the NVIDIA card"; return false; }
+  float prio = 1;
+  VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+  qi.queueFamilyIndex = 0;
+  qi.queueCount = 1;
+  qi.pQueuePriorities = &prio;
+  const char* ext[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME};
+  VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+  di.queueCreateInfoCount = 1;
+  di.pQueueCreateInfos = &qi;
+  di.enabledExtensionCount = 2;
+  di.ppEnabledExtensionNames = ext;
+  if (vkCreateDevice(g_nvpd, &di, nullptr, &g_nv) != VK_SUCCESS) { g_err = "vkCreateDevice on the NVIDIA card"; return false; }
+  auto nvGetFd = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(g_nv, "vkGetMemoryFdKHR");
+  VkPhysicalDeviceMemoryProperties nmp;
+  vkGetPhysicalDeviceMemoryProperties(g_nvpd, &nmp);
+  const VkExternalMemoryHandleTypeFlags types =
+      VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT | VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  VkExternalMemoryBufferCreateInfo eb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+  eb.handleTypes = types;
+  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bi.pNext = &eb;
+  bi.size = bytes;
+  bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  if (vkCreateBuffer(g_nv, &bi, nullptr, &g_nvBuf) != VK_SUCCESS) { g_err = "vkCreateBuffer (NVIDIA)"; return false; }
+  VkMemoryRequirements req;
+  vkGetBufferMemoryRequirements(g_nv, g_nvBuf, &req);
+  uint32_t type = UINT32_MAX;
+  for (int pass = 0; pass < 2 && type == UINT32_MAX; pass++)
+    for (uint32_t i = 0; i < nmp.memoryTypeCount; i++) {
+      VkMemoryPropertyFlags f = nmp.memoryTypes[i].propertyFlags;
+      if (!(req.memoryTypeBits & (1u << i)) || !(f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) continue;
+      if (pass == 0 && (f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) continue;
+      type = i;
+      break;
+    }
+  if (type == UINT32_MAX) { g_err = "no device-local memory type on the NVIDIA card"; return false; }
+  VkMemoryDedicatedAllocateInfo ded{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+  ded.buffer = g_nvBuf;
+  VkExportMemoryAllocateInfo ex{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
+  ex.handleTypes = types;
+  ex.pNext = &ded;
+  VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  mai.pNext = &ex;
+  mai.allocationSize = req.size;
+  mai.memoryTypeIndex = type;
+  if (vkAllocateMemory(g_nv, &mai, nullptr, &g_nvMem) != VK_SUCCESS) { g_err = "vkAllocateMemory (NVIDIA landing)"; return false; }
+  vkBindBufferMemory(g_nv, g_nvBuf, g_nvMem, 0);
+  VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
+  gi.memory = g_nvMem;
+  gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+  int opaque = -1, dmabuf = -1;
+  if (nvGetFd(g_nv, &gi, &opaque) != VK_SUCCESS) { g_err = "opaque fd of the landing buffer"; return false; }
+  gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  if (nvGetFd(g_nv, &gi, &dmabuf) != VK_SUCCESS) {
+    close(opaque);
+    g_err = "dma-buf of the landing buffer (VRAMShare's nvidia-drm with peer_vidmem_dmabuf=1 loaded?)";
+    return false;
+  }
+  {  // CUDA's view
+    Push on;
+    CUDA_EXTERNAL_MEMORY_HANDLE_DESC d;
+    memset(&d, 0, sizeof d);
+    d.type = CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD;
+    d.handle.fd = opaque;
+    d.size = req.size;
+    d.flags = CUDA_EXTERNAL_MEMORY_DEDICATED;
+    CUresult r = on.ok ? cuImportExternalMemory(&g_landExt, &d) : CUDA_ERROR_INVALID_CONTEXT;
+    if (r != CUDA_SUCCESS) { close(opaque); close(dmabuf); g_err = "CUDA import of the landing buffer " + std::to_string((int)r); return false; }
+    CUDA_EXTERNAL_MEMORY_BUFFER_DESC bd;
+    memset(&bd, 0, sizeof bd);
+    bd.size = bytes;
+    if (cuExternalMemoryGetMappedBuffer(&g_landing, g_landExt, &bd) != CUDA_SUCCESS) { close(dmabuf); g_err = "map of the landing buffer"; return false; }
+    for (CUevent& e : g_slotEv)
+      if (cuEventCreate(&e, CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS) { close(dmabuf); g_err = "cuEventCreate"; return false; }
+  }
+  // the AMD card's view
+  auto getProps = (PFN_vkGetMemoryFdPropertiesKHR)vkGetDeviceProcAddr(g_vk, "vkGetMemoryFdPropertiesKHR");
+  VkMemoryFdPropertiesKHR fp{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+  if (!getProps || getProps(g_vk, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, dmabuf, &fp) != VK_SUCCESS) {
+    close(dmabuf); g_err = "the AMD card does not take the landing buffer's dma-buf"; return false;
+  }
+  VkExternalMemoryBufferCreateInfo aeb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+  aeb.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  VkBufferCreateInfo abi = bi;
+  abi.pNext = &aeb;
+  if (vkCreateBuffer(g_vk, &abi, nullptr, &g_amdBuf) != VK_SUCCESS) { close(dmabuf); g_err = "vkCreateBuffer (AMD view)"; return false; }
+  VkMemoryRequirements areq;
+  vkGetBufferMemoryRequirements(g_vk, g_amdBuf, &areq);
+  uint32_t atype = UINT32_MAX;
+  for (uint32_t i = 0; i < g_mp.memoryTypeCount; i++)
+    if ((fp.memoryTypeBits & areq.memoryTypeBits) & (1u << i)) { atype = i; break; }
+  if (atype == UINT32_MAX) { close(dmabuf); g_err = "no AMD memory type for the landing buffer"; return false; }
+  VkImportMemoryFdInfoKHR imp{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
+  imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  imp.fd = dmabuf;  // the AMD driver's on success
+  VkMemoryAllocateInfo ami{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  ami.pNext = &imp;
+  ami.allocationSize = areq.size > req.size ? areq.size : req.size;
+  ami.memoryTypeIndex = atype;
+  if (vkAllocateMemory(g_vk, &ami, nullptr, &g_amdMem) != VK_SUCCESS) { close(dmabuf); g_err = "the AMD card's import of the landing buffer"; return false; }
+  vkBindBufferMemory(g_vk, g_amdBuf, g_amdMem, 0);
+  vkGetDeviceQueue(g_vk, 0, 0, &g_q);
+  VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+  pci.queueFamilyIndex = 0;
+  if (vkCreateCommandPool(g_vk, &pci, nullptr, &g_pool) != VK_SUCCESS) { g_err = "vkCreateCommandPool"; return false; }
+  VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  cai.commandPool = g_pool;
+  cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  cai.commandBufferCount = 1;
+  if (vkAllocateCommandBuffers(g_vk, &cai, &g_cb) != VK_SUCCESS) { g_err = "vkAllocateCommandBuffers"; return false; }
+  VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  if (vkCreateFence(g_vk, &fci, nullptr, &g_fence) != VK_SUCCESS) { g_err = "vkCreateFence"; return false; }
+  return true;
+}
+
+// The parked piece holding `src` and the offset in it.
+Piece* piece_of(CUdeviceptr src, size_t n, size_t* off) {
+  for (auto& p : g_pieces)
+    if (src >= p.ptr && src + n <= p.ptr + p.size) { *off = (size_t)(src - p.ptr); return &p; }
+  return nullptr;
+}
+
+// The AMD card copies [src, src + n) of a piece into landing slot k, and the call returns when it is there.
+bool amd_copy(Piece* p, size_t off, size_t n, int k) {
+  vkResetCommandBuffer(g_cb, 0);
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  vkBeginCommandBuffer(g_cb, &bi);
+  VkBufferCopy r{off, (VkDeviceSize)k * g_slot, n};
+  vkCmdCopyBuffer(g_cb, p->buf, g_amdBuf, 1, &r);
+  VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};  // the writes done and visible before the fence signals
+  mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+  vkCmdPipelineBarrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+  vkEndCommandBuffer(g_cb);
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &g_cb;
+  if (vkQueueSubmit(g_q, 1, &si, g_fence) != VK_SUCCESS) return false;
+  VkResult w = vkWaitForFences(g_vk, 1, &g_fence, VK_TRUE, 10ull * 1000000000ull);
+  vkResetFences(g_vk, 1, &g_fence);
+  return w == VK_SUCCESS;
+}
+
+}  // namespace
+
+extern "C" {
+
+int vsp_init(int cuda_ordinal, int vk_index) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  if (g_vk) return 0;
+  const char* pm = getenv("VRAMSHARE_PARK_PIECE_MIB");
+  if (pm && atoi(pm) >= 64 && atoi(pm) < 4096) g_piece = (size_t)atoi(pm) << 20;
+  if (cuInit(0) != CUDA_SUCCESS || cuDeviceGet(&g_dev, cuda_ordinal) != CUDA_SUCCESS) return fail("no CUDA device " + std::to_string(cuda_ordinal));
+  if (cuDevicePrimaryCtxRetain(&g_ctx, g_dev) != CUDA_SUCCESS) return fail("no primary context on the NVIDIA card");
+  g_node = render_node(g_dev);
+  if (g_node.empty()) return fail("no render node for the NVIDIA card (nvidia-drm loaded?)");
+#if CUDA_VERSION >= 13000
+  cuGetProcAddress("cuMemcpyBatchAsync", (void**)&g_batch, 13000, CU_GET_PROC_ADDRESS_DEFAULT, nullptr);
+#endif
+  VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  ai.pApplicationName = "vramshare-park";
+  ai.apiVersion = VK_API_VERSION_1_2;
+  VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  ci.pApplicationInfo = &ai;
+  if (vkCreateInstance(&ci, nullptr, &g_inst) != VK_SUCCESS) return fail("no Vulkan instance");
+  uint32_t n = 0;
+  vkEnumeratePhysicalDevices(g_inst, &n, nullptr);
+  std::vector<VkPhysicalDevice> all(n);
+  vkEnumeratePhysicalDevices(g_inst, &n, all.data());
+  int seen = 0;
+  for (auto pd : all) {
+    VkPhysicalDeviceProperties p;
+    vkGetPhysicalDeviceProperties(pd, &p);
+    if (p.vendorID != 0x1002 || p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
+    if (seen++ == (vk_index < 0 ? 0 : vk_index)) { g_pd = pd; g_name = p.deviceName; break; }
+  }
+  if (!g_pd) return fail("no AMD Vulkan device " + std::to_string(vk_index < 0 ? 0 : vk_index));
+  vkGetPhysicalDeviceMemoryProperties(g_pd, &g_mp);
+  uint32_t nq = 0;
+  vkGetPhysicalDeviceQueueFamilyProperties(g_pd, &nq, nullptr);
+  float prio = 1;
+  VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+  qi.queueFamilyIndex = 0;
+  qi.queueCount = 1;
+  qi.pQueuePriorities = &prio;
+  const char* ext[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME};
+  VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+  di.queueCreateInfoCount = 1;
+  di.pQueueCreateInfos = &qi;
+  di.enabledExtensionCount = 2;
+  di.ppEnabledExtensionNames = ext;
+  if (vkCreateDevice(g_pd, &di, nullptr, &g_vk) != VK_SUCCESS) return fail("vkCreateDevice on " + g_name);
+  g_getFd = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(g_vk, "vkGetMemoryFdKHR");
+  if (!g_getFd) return fail("no vkGetMemoryFdKHR on " + g_name);
+  return 0;
+}
+
+unsigned long long vsp_alloc(unsigned long long bytes) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  if (!g_vk || bytes == 0) return 0;
+  const size_t want = ((size_t)bytes + 255) & ~(size_t)255;
+  if (want > g_piece) {  // a piece of its own
+    Piece p;
+    if (!new_piece(want, p)) return 0;
+    p.used = p.size;
+    g_pieces.push_back(p);
+    return (unsigned long long)p.ptr;
+  }
+  for (auto& p : g_pieces)
+    if (p.size - p.used >= want && p.size <= g_piece) {
+      CUdeviceptr r = p.ptr + p.used;
+      p.used += want;
+      return (unsigned long long)r;
+    }
+  Piece p;
+  if (!new_piece(g_piece, p)) return 0;
+  p.used = want;
+  g_pieces.push_back(p);
+  return (unsigned long long)p.ptr;
+}
+
+int vsp_copy(unsigned long long dst, unsigned long long src, unsigned long long bytes, unsigned long long stream) {
+  CUdeviceptr d = (CUdeviceptr)dst, s = (CUdeviceptr)src;
+  size_t n = (size_t)bytes;
+  Push on;
+  if (!on.ok) return (int)CUDA_ERROR_INVALID_CONTEXT;
+#if CUDA_VERSION >= 13000
+  if (g_batch) {
+    CUmemcpyAttributes a;
+    memset(&a, 0, sizeof a);
+    a.srcAccessOrder = CU_MEMCPY_SRC_ACCESS_ORDER_STREAM;
+    a.flags = CU_MEMCPY_FLAG_PREFER_OVERLAP_WITH_COMPUTE;
+    size_t idx = 0;
+    if (g_batch(&d, &s, &n, 1, &a, &idx, 1, (CUstream)stream) == CUDA_SUCCESS) return 0;
+  }
+#endif
+  return (int)cuMemcpyAsync(d, s, n, (CUstream)stream);
+}
+
+void vsp_reset(void) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  for (auto& p : g_pieces) release(p);
+  g_pieces.clear();
+}
+
+int vsp_push_init(int slot_mib) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  if (g_push) return 0;
+  if (!g_vk) return fail("vsp_init first");
+  if (slot_mib >= 4 && slot_mib <= 1024) g_slot = (size_t)slot_mib << 20;
+  if (!push_setup(2 * g_slot)) return -1;
+  g_push = true;
+  return 0;
+}
+
+int vsp_fetch(int n, const unsigned long long* dst, const unsigned long long* src, const unsigned long long* size,
+              unsigned long long stream) {
+  if (!g_push) return fail("push not set up");
+  std::lock_guard<std::mutex> lk(g_fetchMu);  // one fetch at a time: the landing slots and the AMD queue are shared
+  Push on;
+  if (!on.ok) return fail("no CUDA context");
+  int k = 0;
+  for (int i = 0; i < n; i++) {
+    size_t off = 0;
+    Piece* p;
+    {
+      std::lock_guard<std::mutex> lk2(g_mu);
+      p = piece_of((CUdeviceptr)src[i], (size_t)size[i], &off);
+    }
+    if (!p) return fail("a source outside the parked memory");
+    for (size_t done = 0; done < size[i]; done += g_slot, k ^= 1) {
+      const size_t len = size[i] - done < g_slot ? size[i] - done : g_slot;
+      if (cuEventSynchronize(g_slotEv[k]) != CUDA_SUCCESS) return fail("cuEventSynchronize");  // slot k read out
+      if (!amd_copy(p, off + done, len, k)) return fail("the AMD card's copy into the landing buffer");
+      if (cuMemcpyAsync((CUdeviceptr)dst[i] + done, g_landing + (CUdeviceptr)k * g_slot, len, (CUstream)stream) != CUDA_SUCCESS ||
+          cuEventRecord(g_slotEv[k], (CUstream)stream) != CUDA_SUCCESS)
+        return fail("the NVIDIA card's copy out of the landing buffer");
+    }
+  }
+  return 0;
+}
+
+unsigned long long vsp_reserved(void) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  size_t t = 0;
+  for (auto& p : g_pieces) t += p.size;
+  return t;
+}
+
+const char* vsp_card(void) { return g_name.c_str(); }
+const char* vsp_error(void) { return g_err.c_str(); }
+
+void vsp_shutdown(void) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  for (auto& p : g_pieces) release(p);
+  g_pieces.clear();
+  if (g_push || g_nv) {
+    {
+      Push on;
+      for (CUevent& e : g_slotEv) if (e) cuEventDestroy(e);
+      if (g_landing) cuMemFree(g_landing);
+      if (g_landExt) cuDestroyExternalMemory(g_landExt);
+    }
+    if (g_fence) vkDestroyFence(g_vk, g_fence, nullptr);
+    if (g_pool) vkDestroyCommandPool(g_vk, g_pool, nullptr);
+    if (g_amdBuf) vkDestroyBuffer(g_vk, g_amdBuf, nullptr);
+    if (g_amdMem) vkFreeMemory(g_vk, g_amdMem, nullptr);
+    if (g_nvBuf) vkDestroyBuffer(g_nv, g_nvBuf, nullptr);
+    if (g_nvMem) vkFreeMemory(g_nv, g_nvMem, nullptr);
+    if (g_nv) vkDestroyDevice(g_nv, nullptr);
+    g_push = false;
+    g_nv = VK_NULL_HANDLE;
+  }
+  if (g_vk) vkDestroyDevice(g_vk, nullptr);
+  if (g_inst) vkDestroyInstance(g_inst, nullptr);
+  g_vk = VK_NULL_HANDLE;
+  g_inst = VK_NULL_HANDLE;
+  if (g_ctx) cuDevicePrimaryCtxRelease(g_dev);
+  g_ctx = nullptr;
+}
+
+}  // extern "C"
