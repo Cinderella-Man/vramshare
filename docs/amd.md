@@ -568,9 +568,10 @@ each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it
 <a id="limits"></a>
 ## Limits
 
-- **One pair tested so far:** a Radeon RX 470 4 GB and an RTX 3080 12 GB, on one AMD B550 board, kernel 7.0, NVIDIA's
-  closed driver 580 ([which AMD card](#which-amd-card)). Other AMD cards, other boards and other drivers are not
-  tested.
+- **Two AMD cards tested so far:** a Radeon RX 470 4 GB and a Radeon RX 6800 XT 16 GB, beside NVIDIA cards from a
+  GTX 750 Ti to an RTX 3090, all on one AMD B550 board, kernel 7.0, NVIDIA's closed driver 580
+  ([which AMD card](#which-amd-card), [every mix](results/amd.md)). Other AMD cards, other boards and other drivers
+  are not tested.
 - **No lookup program uses it yet.** The storage numbers come from the test programs above. llama.cpp's tensor parallel
   uses it ([one model across both cards](#one-model-across-both-cards)).
 - **The module hooks one function of `amdgpu` by name.** A future kernel that renames that function, or changes what
