@@ -7,6 +7,10 @@
 
 ## 2026-12-11
 
+- **Driver 580**: the manual build of `nvidia-drm` ([guide](docs/guide.md#6-build-vramshares-nvidia-drm) step 6,
+  [volta-dmabuf.md](docs/volta-dmabuf.md#v2-build-nvidia-drm-with-the-option) V2) applies VRAMShare's change as a
+  patch to a copy of the installed source, as the 620 route and `vramshare-boot` do, instead of copying three files
+  written for 580.178.04. Ubuntu's archive now has 580.196.07; the change fits it as it is.
 - `amdgpu_nv_peer` maps the NVIDIA card's memory uncached on RDNA 4 cards too (Radeon RX 9000, Radeon AI PRO
   R9700), so their writes into it arrive in order; before, it did so on RX 6000 and 7000 cards only. From a reader's
   pull request ([#3](https://github.com/Cinderella-Man/vramshare/pull/3)), with their R9700 + RTX 3090 Ti as a new

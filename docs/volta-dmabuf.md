@@ -62,9 +62,9 @@ sudo reboot
 
 Expected, after the reboot:
 
-- `nvidia-smi` lists both cards with driver 580.178.04.
+- `nvidia-smi` lists both cards with driver 580 (580.196.07 when this was written).
 - `nvidia-smi topo -p2p r` says `NS` for the pair.
-- `/usr/src/nvidia-580.178.04` exists.
+- `ls -d /usr/src/nvidia-$(modinfo -F version nvidia)` prints the folder of its source.
 
 The way back to the driver you had is in [Undo](#undo). The P2P guide makes the same switch for Pascal
 ([pascal-and-volta.md](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/pascal-and-volta.md#the-software-path-on-ubuntu-2604-verified)).
@@ -73,16 +73,15 @@ Its `ForceP2P` section is not needed here.
 ## V2. Build nvidia-drm with the option
 
 This gives you one file, `nvidia-drm.ko`: one [module of the driver](glossary.md#kernel-module-nvidia-drm), with
-VRAMShare's option in it. The commands take a copy of the installed driver's source and put the three changed files of
-the pinned commit into it. The installed driver stays as it is.
+VRAMShare's option in it. The commands take a copy of the installed driver's source and apply VRAMShare's change to it
+as a patch. The installed driver stays as it is.
 
 ```bash
-cd ~/vramshare   # this repository
-git submodule update --init --depth 1 tools/open-gpu-kernel-modules-580
-cp -a /usr/src/nvidia-580.178.04 ~/nv580-src
-cp tools/open-gpu-kernel-modules-580/kernel-open/nvidia-drm/{nvidia-drm-gem.c,nvidia-drm-gem-nvkms-memory.c,nvidia-drm-gem-nvkms-memory.h} ~/nv580-src/nvidia-drm/
-make -C ~/nv580-src -j"$(nproc)" SYSSRC=/lib/modules/$(uname -r)/build modules
-modinfo -F parm ~/nv580-src/nvidia-drm.ko | grep peer
+cp -a /usr/src/nvidia-$(modinfo -F version nvidia) ~/nv580-src
+cd ~/nv580-src
+patch -p2 < ~/vramshare/scripts/boot/peer-vidmem-dmabuf-580.diff
+make -j"$(nproc)" SYSSRC=/lib/modules/$(uname -r)/build modules
+modinfo -F parm nvidia-drm.ko | grep peer
 ```
 
 Expected: about 30 seconds of build, and
@@ -90,8 +89,8 @@ Expected: about 30 seconds of build, and
 
 What goes into the build:
 
-- NVIDIA's open `580.178.04` `nvidia-drm` is the closed package's, file for file, except one line
-  (`MODULE_LICENSE`, "Dual MIT/GPL" against "MIT"). The three files are not that one.
+- The change touches three files of `nvidia-drm`. NVIDIA's open `nvidia-drm` is the closed package's, file for file,
+  except one line (`MODULE_LICENSE`, "Dual MIT/GPL" against "MIT"), which the change leaves alone.
 - The build links NVIDIA's binary parts exactly as shipped, as a normal driver install does.
 - Only `nvidia-drm.ko` is used.
 

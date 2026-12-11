@@ -143,7 +143,7 @@ working on; never mark a step `done` without its check in `check`.
     {"step": "3", "status": "done", "by": "owner", "check": "/proc/cmdline has iommu=pt"},
     {"step": "5", "status": "waiting for reboot", "by": "owner", "check": ""}
   ],
-  "next": "after the reboot: step 5's check (nvidia-smi shows 580.178.04 on both cards), then step 6"
+  "next": "after the reboot: step 5's check (nvidia-smi shows driver 580 on both cards), then step 6"
 }
 ```
 

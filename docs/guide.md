@@ -103,7 +103,8 @@ sudo apt-mark hold $(dpkg -l | awk '/^(ii|hi)/ && /-580/ {print $2}')
 sudo reboot
 ```
 
-Check: `nvidia-smi` lists both cards with driver 580.178.04, and `/usr/src/nvidia-580.178.04` exists.
+Check: `nvidia-smi` lists both cards with driver 580 (580.196.07 when this was written), and
+`ls -d /usr/src/nvidia-$(modinfo -F version nvidia)` prints the folder of its source.
 
 **Only Turing or newer cards:** Ubuntu's open driver 620 (the one `ubuntu-drivers` recommends). Install it by name:
 
@@ -128,18 +129,17 @@ no longer has 615.71.09, which this guide used before: `nvidia-driver-615-open` 
 ## 6. Build VRAMShare's nvidia-drm
 
 This builds the one driver module that VRAMShare replaces, [`nvidia-drm`](glossary.md#kernel-module-nvidia-drm), with
-the sharing option in it. It copies the driver's own source and puts VRAMShare's three changed files into it. Only
+the sharing option in it. It copies the driver's own source and applies VRAMShare's change to it as a patch. Only
 `nvidia-drm.ko` is used. Nothing is installed yet.
 
-Driver 580:
+Driver 580 (Ubuntu's 580 source builds on kernel 7.0 as it is; the patch is VRAMShare's change):
 
 ```bash
-cd ~/vramshare   # this repository
-git submodule update --init --depth 1 tools/open-gpu-kernel-modules-580
-cp -a /usr/src/nvidia-580.178.04 ~/nv580-src
-cp tools/open-gpu-kernel-modules-580/kernel-open/nvidia-drm/{nvidia-drm-gem.c,nvidia-drm-gem-nvkms-memory.c,nvidia-drm-gem-nvkms-memory.h} ~/nv580-src/nvidia-drm/
-make -C ~/nv580-src -j"$(nproc)" SYSSRC=/lib/modules/$(uname -r)/build modules
-modinfo -F parm ~/nv580-src/nvidia-drm.ko | grep peer
+cp -a /usr/src/nvidia-$(modinfo -F version nvidia) ~/nv580-src
+cd ~/nv580-src
+patch -p2 < ~/vramshare/scripts/boot/peer-vidmem-dmabuf-580.diff
+make -j"$(nproc)" SYSSRC=/lib/modules/$(uname -r)/build modules
+modinfo -F parm nvidia-drm.ko | grep peer
 ```
 
 Driver 620 (the first patch is Ubuntu's own build fix for kernel 7.0, listed in the source's `dkms.conf`; the second is
