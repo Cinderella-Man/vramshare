@@ -7,6 +7,11 @@
 
 ## 2026-12-11
 
+- The CUDA layer's copies between cards no longer queue behind a program's computation on the receiving card: its copy
+  streams run at the highest priority, and its buffer for copies of NVIDIA's own memory has four slots used in turn.
+  A block of a model copied in while the card computes (SeedVR2 with a block-prefetch patch) arrives in about the
+  time it takes alone. Such a program is fastest through the layer with `PYTORCH_CUDA_ALLOC_CONF=backend:native`: its
+  copies then go straight into the layer's memory, as fast as over real P2P (SeedVR2: 10.8 s against 12.4).
 - Results: [SeedVR2's video upscaling through the CUDA layer](docs/results/cuda-layer.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works),
   on two RTX 3090s with the stock driver. With the model's blocks kept on the second card, the upscaling took
   12-34 % less time than with them in system RAM, as over real P2P; the whole clip finished 3-13 % sooner.

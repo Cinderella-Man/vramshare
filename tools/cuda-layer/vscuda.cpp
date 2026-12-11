@@ -146,6 +146,10 @@ bool g_pool = false;  // cudaMallocAsync from the default pool served from the l
                       // off: NVIDIA's pool, its copies between cards through the bounce (queue 318: as fast, no churn)
 bool g_peercopy = true;  // stage 3 (with stage 2): VRAMSHARE_CUDA_PEERCOPY=0 stages copies between cards as stage 2 did
 bool g_bounce = true;    // copies between cards with no side the layer's memory, through a layer buffer: VRAMSHARE_CUDA_BOUNCE=0 off
+size_t g_bounce_slot = 32ull << 20;  // tests: VRAMSHARE_CUDA_BOUNCE_MIB (the size of each of the bounce buffer's slots)
+int g_bounce_slots = 4;              // tests: VRAMSHARE_CUDA_BOUNCE_SLOTS (2-16)
+bool g_copyprio = true;  // the layer's copy streams at the highest priority (VRAMSHARE_CUDA_COPYPRIO=0: normal)
+bool g_cecopy = false;   // tests: VRAMSHARE_CUDA_CECOPY=1, the bounce's asynchronous copy on the destination card through a copy engine
 int g_pull = 1;  // pulls: 1 only between cards on their own CPU root ports, 0 never (push after a hand-off), 2 any pair
 std::recursive_mutex g_mu;
 
@@ -247,6 +251,11 @@ CUresult (*r_ptrAttrs)(unsigned int, CUpointer_attribute*, void**, CUdeviceptr) 
 CUresult (*r_streamGetDevice)(CUstream, CUdevice*) = nullptr;  // CUDA 12.8 and newer drivers
 CUresult (*r_isCapturing)(CUstream, CUstreamCaptureStatus*) = nullptr;
 CUresult (*r_streamCreate)(CUstream*, unsigned int) = nullptr;
+CUresult (*r_streamCreatePrio)(CUstream*, unsigned int, int) = nullptr;
+CUresult (*r_ctxPrioRange)(int*, int*) = nullptr;
+#if CUDA_VERSION >= 13000
+CUresult (*r_memcpyBatch)(CUdeviceptr*, CUdeviceptr*, size_t*, size_t, CUmemcpyAttributes*, size_t*, size_t, CUstream) = nullptr;
+#endif
 CUresult (*r_streamSync)(CUstream) = nullptr;
 CUresult (*r_eventCreate)(CUevent*, unsigned int) = nullptr;
 CUresult (*r_eventRecord)(CUevent, CUstream) = nullptr;
@@ -285,6 +294,14 @@ __attribute__((constructor)) void vs_init() {
   g_peercopy = !(pc && *pc && atoi(pc) == 0);
   const char* bo = getenv("VRAMSHARE_CUDA_BOUNCE");
   g_bounce = !(bo && *bo && atoi(bo) == 0);
+  const char* bm = getenv("VRAMSHARE_CUDA_BOUNCE_MIB");
+  if (bm && atoi(bm) >= 1 && atoi(bm) <= 1024) g_bounce_slot = (size_t)atoi(bm) << 20;
+  const char* bs = getenv("VRAMSHARE_CUDA_BOUNCE_SLOTS");
+  if (bs && atoi(bs) >= 2 && atoi(bs) <= 16) g_bounce_slots = atoi(bs);
+  const char* cp = getenv("VRAMSHARE_CUDA_COPYPRIO");
+  g_copyprio = !(cp && *cp && atoi(cp) == 0);
+  const char* ce = getenv("VRAMSHARE_CUDA_CECOPY");
+  g_cecopy = ce && *ce && atoi(ce) != 0;
   const char* pl = getenv("VRAMSHARE_CUDA_PULL");
   if (pl && *pl) g_pull = atoi(pl);
   const char* ch = getenv("VRAMSHARE_CUDA_COPYHOOK");
@@ -405,6 +422,12 @@ __attribute__((constructor)) void vs_init() {
   r_streamGetDevice = (CUresult(*)(CUstream, CUdevice*))dlsym(g_real, "cuStreamGetDevice");
   r_isCapturing = (CUresult(*)(CUstream, CUstreamCaptureStatus*))real_sym("cuStreamIsCapturing");
   r_streamCreate = (CUresult(*)(CUstream*, unsigned int))real_sym("cuStreamCreate");
+  r_streamCreatePrio = (CUresult(*)(CUstream*, unsigned int, int))real_sym("cuStreamCreateWithPriority");
+  r_ctxPrioRange = (CUresult(*)(int*, int*))real_sym("cuCtxGetStreamPriorityRange");
+#if CUDA_VERSION >= 13000
+  r_memcpyBatch = (CUresult(*)(CUdeviceptr*, CUdeviceptr*, size_t*, size_t, CUmemcpyAttributes*, size_t*, size_t, CUstream))
+      real_sym("cuMemcpyBatchAsync_v2");
+#endif
   r_streamSync = (CUresult(*)(CUstream))real_sym("cuStreamSynchronize");
   r_eventCreate = (CUresult(*)(CUevent*, unsigned int))real_sym("cuEventCreate");
   r_eventRecord = (CUresult(*)(CUevent, CUstream))real_sym("cuEventRecord");
@@ -2241,7 +2264,13 @@ static CardStream* card_stream(CUdevice d) {
   CardStream& c = m[d];
   if (!c.s) {
     OnDevice on(d);
-    if (!on.ok || r_streamCreate(&c.s, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS ||
+    // the highest priority: when a copy runs as a kernel on a card that computes (the bounce's second copy), it goes
+    // before the program's kernels instead of after them (queue 319: a block's copies under matmuls 54 ms, not 244)
+    int least = 0, greatest = 0;
+    const bool prio = g_copyprio && r_streamCreatePrio && r_ctxPrioRange && on.ok &&
+                      r_ctxPrioRange(&least, &greatest) == CUDA_SUCCESS;
+    if (!on.ok || (prio ? r_streamCreatePrio(&c.s, CU_STREAM_NON_BLOCKING, greatest)
+                        : r_streamCreate(&c.s, CU_STREAM_NON_BLOCKING)) != CUDA_SUCCESS ||
         r_eventCreate(&c.in, CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS ||
         r_eventCreate(&c.out, CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS) {
       c = CardStream{};
@@ -2357,14 +2386,41 @@ static CUresult run_peer(const PeerPlan& p, bool async, F issue) {
 // from NVIDIA's pool, or anything the layer did not allocate), which the driver would stage through system RAM. The
 // source card's engine pushes each chunk through VRAMShare into a buffer of the layer's on the destination card, whose
 // engine copies it on into the destination: one more copy on the destination card (hundreds of GB/s) for the hop between
-// the cards at VRAMShare's speed. Two slots per pair of cards, so the push of one chunk overlaps the copy of the last.
+// the cards at VRAMShare's speed. The buffer has 4 slots of 32 MiB (128 MiB on the destination card per direction),
+// used in turn across copies, so a copy of many tensors one after another (a model's block) does not wait for the
+// destination's copy of the last tensor before pushing the next. Through the bounce SeedVR2's prefetched blocks still
+// came 15 % later than over real P2P (queue 319; 2, 4 and 8 slots alike); with PyTorch's native allocator the copies
+// go straight into the layer's memory and match real P2P.
 struct Bounce {
-  CUdeviceptr local = 0, mapped = 0;     // the buffer on the destination card; it mapped on the source card
-  CUevent filled[2] = {}, freed[2] = {};  // filled: recorded on the source card; freed: on the destination card
+  CUdeviceptr local = 0, mapped = 0;    // the buffer on the destination card; it mapped on the source card
+  std::vector<CUevent> filled, freed;   // per slot: filled recorded on the source card, freed on the destination card
+  int next = 0;                         // the slot the next chunk takes
   bool ok = false;
 };
-static const size_t kBounceSlot = 32ull << 20;
 static const size_t kBounceMin = 32ull << 10;  // smaller copies: the driver's staging is a few microseconds quicker
+// A copy within one card on `st`. CUDA runs those as a kernel, which waits for the program's kernels on that card (a
+// long attention kernel holds every SM): asked to overlap with computation (cuMemcpyBatchAsync's flag, CUDA 13), the
+// driver uses a copy engine instead (queue 319). Off by default (VRAMSHARE_CUDA_CECOPY=1): SeedVR2's prefetched blocks
+// came 3 % sooner with it, but PyTorch's blocking copies also arrive here as asynchronous ones, and the copy engine
+// copies 3-25 % slower on a card that waits for the copy. Only for asynchronous copies (`overlap`); the plain copy
+// where the driver has no such call.
+static CUresult local_copy(CUdeviceptr d, CUdeviceptr s, size_t n, CUstream st, bool overlap) {
+#if CUDA_VERSION >= 13000
+  static bool off = false;
+  if (overlap && g_cecopy && r_memcpyBatch && !off) {
+    CUmemcpyAttributes a;
+    memset(&a, 0, sizeof a);
+    a.srcAccessOrder = CU_MEMCPY_SRC_ACCESS_ORDER_STREAM;
+    a.flags = CU_MEMCPY_FLAG_PREFER_OVERLAP_WITH_COMPUTE;
+    size_t idx = 0;
+    CUresult r = r_memcpyBatch(&d, &s, &n, 1, &a, &idx, 1, st);
+    if (r == CUDA_SUCCESS) return r;
+    off = true;
+    dbg("cuMemcpyBatchAsync refused (%d): the bounce's copies on the destination card as plain copies", (int)r);
+  }
+#endif
+  return r_dtodA(d, s, n, st);
+}
 static Bounce* bounce_for(CUdevice sd, CUdevice dd) {  // made on first use, kept for the process's life (g_mu held)
   static std::map<std::pair<int, int>, Bounce> m;
   const auto key = std::make_pair((int)sd, (int)dd);
@@ -2372,7 +2428,9 @@ static Bounce* bounce_for(CUdevice sd, CUdevice dd) {  // made on first use, kep
   if (it != m.end()) return it->second.ok ? &it->second : nullptr;
   Bounce& b = m[key];  // a failed set-up stays failed: the driver's staging for this pair
   CardStream* ds = card_stream(dd);
-  if (!ds || s2_alloc(dd, 2 * kBounceSlot, &b.local) != CUDA_SUCCESS) return nullptr;
+  if (!ds || s2_alloc(dd, (size_t)g_bounce_slots * g_bounce_slot, &b.local) != CUDA_SUCCESS) return nullptr;
+  b.filled.assign(g_bounce_slots, nullptr);
+  b.freed.assign(g_bounce_slots, nullptr);
   auto mi = g_malloc.find(b.local);
   b.mapped = mi != g_malloc.end() ? peer_map(mi->second, sd) : 0;
   if (!b.mapped) return nullptr;
@@ -2390,7 +2448,7 @@ static Bounce* bounce_for(CUdevice sd, CUdevice dd) {  // made on first use, kep
   }
   b.ok = true;
   dbg("copies card %d -> card %d with no side the layer's memory: through a %zu MiB buffer on card %d (the bounce)",
-      (int)sd, (int)dd, (2 * kBounceSlot) >> 20, (int)dd);
+      (int)sd, (int)dd, ((size_t)g_bounce_slots * g_bounce_slot) >> 20, (int)dd);
   return &b;
 }
 // The bounce for n bytes (g_mu held). False: not done, nothing queued (the caller stages it through the driver); true:
@@ -2425,21 +2483,22 @@ static bool bounce_copy(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream str
     sync_card(sd);
     sync_card(dd);
   }
-  for (size_t off = 0, i = 0; off < n && r == CUDA_SUCCESS; off += kBounceSlot, i++) {
-    const size_t len = n - off < kBounceSlot ? n - off : kBounceSlot;
-    const int k = (int)(i & 1);
+  for (size_t off = 0, i = 0; off < n && r == CUDA_SUCCESS; off += g_bounce_slot, i++) {
+    const size_t len = n - off < g_bounce_slot ? n - off : g_bounce_slot;
+    const int k = b->next;
+    b->next = (b->next + 1) % (int)b->filled.size();
     {
       OnDevice on(sd);  // the slot once the destination card has copied it out, then the push into it
       if (!on.ok) { r = CUDA_ERROR_INVALID_CONTEXT; break; }
       if ((r = r_streamWaitEvent(ss->s, b->freed[k], 0)) != CUDA_SUCCESS ||
-          (r = r_dtodA(b->mapped + k * kBounceSlot, src + off, len, ss->s)) != CUDA_SUCCESS ||
+          (r = r_dtodA(b->mapped + k * g_bounce_slot, src + off, len, ss->s)) != CUDA_SUCCESS ||
           (r = r_eventRecord(b->filled[k], ss->s)) != CUDA_SUCCESS)
         break;
     }
     OnDevice on(dd);  // once the slot is filled, on into the destination
     if (!on.ok) { r = CUDA_ERROR_INVALID_CONTEXT; break; }
     if ((r = r_streamWaitEvent(ds->s, b->filled[k], 0)) != CUDA_SUCCESS ||
-        (r = r_dtodA(dst + off, b->local + k * kBounceSlot, len, ds->s)) != CUDA_SUCCESS ||
+        (r = local_copy(dst + off, b->local + k * g_bounce_slot, len, ds->s, async)) != CUDA_SUCCESS ||
         (r = r_eventRecord(b->freed[k], ds->s)) != CUDA_SUCCESS)
       break;
   }
