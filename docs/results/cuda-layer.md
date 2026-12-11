@@ -12,7 +12,7 @@
 | Cards | Driver | Result |
 |---|---|---|
 | [Three RTX 3090s, X570](#three-rtx-3090s-x570-nvidias-stock-driver-615-works) | NVIDIA's stock open 615 | **works**: real P2P's speed, three hours of load |
-| [Tesla V100 + RTX 3090, two RTX 2060s, B550](#tesla-v100--rtx-3090-and-rtx-2060s-b550-nvidias-closed-driver-580-works) | NVIDIA's closed 580 | **works**: 15-28 % faster than system RAM |
+| [Tesla V100, RTX 3090 and RTX 2060, B550](#tesla-v100-rtx-3090-and-rtx-2060-b550-nvidias-closed-driver-580-works) | NVIDIA's closed 580 | **works**: 15-28 % faster than system RAM |
 
 ## Three RTX 3090s, X570, NVIDIA's stock driver 615 (works)
 
@@ -66,7 +66,7 @@ checked. A cross-card copy inside `torch.cuda.graph` fails to capture, as it doe
 
 **Not tested:** more than three cards; an Intel CPU; RTX 40 and RTX 50 cards.
 
-## Tesla V100 + RTX 3090, and RTX 2060s, B550, NVIDIA's closed driver 580 (works)
+## Tesla V100, RTX 3090 and RTX 2060, B550, NVIDIA's closed driver 580 (works)
 
 **In short:** on the closed driver 580 no pair of these cards has peer access. The layer found every pair by itself,
 NVIDIA's own NCCL went card to card with every check right, and llama.cpp's prompts ran 13 % faster than through
@@ -90,7 +90,7 @@ system RAM. The NCCL fork's copy-engine route stays faster on prompts on these s
 | llama.cpp, Qwen3.8-27B UD-Q3_K_XL, prompts (pp512), tokens/s | 729 | **827** (+13 %) | 894 |
 | llama.cpp, generation (tg128), tokens/s | 44.4 | **47.1** (+6 %) | 47.9 |
 
-- **Checks**: NVIDIA's NCCL test suite on the V100 + RTX 3090, both RTX 2060 pairs and all three cards, one process
+- **Checks**: NVIDIA's NCCL test suite on the V100 + RTX 3090, the RTX 2060 with each of them, and all three cards, one process
   and one per card, CUDA graphs: 0 wrong (2.9 billion and 151 billion elements per run of the suite). `cudaIpc`
   across every pair, every copy kind, PyTorch's copies and DDP: 0 wrong. llama.cpp's perplexity the same to four
   decimals as through system RAM. 0 driver errors.

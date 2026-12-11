@@ -28,7 +28,8 @@ a stock driver real P2P's speed. Three cards need one NCCL setting for it ([step
 
 What does not get faster:
 
-- **A single llama.cpp chat stream on two cards** gains little: generation waits on the cards, not on the exchange.
+- **llama.cpp's generation gains less than its prompts** (8 % against 26 % on three RTX 3090s): generating a token
+  waits mostly on each card's own memory, not on the exchange.
 - **llama.cpp's prompts on slow slots**: on the V100 + RTX 3090, each in a PCIe 3.0 x4 slot, the
   [NCCL fork](nccl.md) is 8-9 % faster on prompts than the layer. Its own route uses the cards' copy engines.
 - **Small messages**: the NCCL fork's kernels finish 4-256 KiB all-reduces 24-45 % sooner than NCCL over real P2P.
@@ -38,8 +39,8 @@ What does not get faster:
 
 | Your situation | The layer |
 |---|---|
-| GeForce cards of one generation on NVIDIA's stock driver (RTX 3090s, RTX 3060s) | **works** (tested: three RTX 3090s, driver 615 open) |
-| Cards of different generations (a Tesla V100 with an RTX 3090 or an RTX 2060) | **works** (tested: NVIDIA's closed driver 580) |
+| GeForce cards of one generation on NVIDIA's stock driver | **works** on three RTX 3090s (driver 615 open); other GeForce cards of one generation should, not tested yet |
+| Cards of different generations | **works**: a Tesla V100, an RTX 3090 and an RTX 2060, every pair and all three (NVIDIA's closed driver 580) |
 | Cards that already have CUDA P2P (the P2P guide's patched driver, two Tesla V100s) | not needed: the layer leaves those pairs to NVIDIA |
 | An AMD Radeon card beside an NVIDIA card | not this page: [amd.md](amd.md) |
 | Two cards behind the same chipset, or behind a mining board's switches | **does not work**, as VRAMShare itself |
@@ -57,7 +58,8 @@ cd ~/vramshare/tools/cuda-layer
 bash build.sh
 ```
 
-CUDA's toolkit must be installed (`CUDA=` names its folder when it is not `/usr/local/cuda`). Expected:
+CUDA's toolkit, 12.8 or newer, must be installed (`CUDA=` names its folder when it is not `/usr/local/cuda`).
+Ubuntu's own `nvidia-cuda-toolkit` (12.4) is too old for the layer. Expected:
 
 ```
 built lib/libcuda.so.1: 736 functions exported, 0 other symbols
@@ -80,8 +82,8 @@ Expected, at the end: `VERDICT: the layer works on this machine`. For each pair 
 without the layer. With PyTorch it also runs NVIDIA's NCCL across all the cards and names the route NCCL took:
 `P2P/CUMEM` is the layer's, `SHM` is system RAM.
 
-With a Tesla V100, a Pascal or a Maxwell card, the check's test programs need CUDA 12 (Ubuntu's `nvidia-cuda-toolkit`:
-`CUDA=/usr`): CUDA 13 dropped those cards.
+With a Tesla V100, a Pascal or a Maxwell card, use CUDA 12.8 or 12.9: the check builds its test programs for your
+cards, and CUDA 13 dropped those.
 
 ## 3. Run your program through it
 
@@ -182,8 +184,8 @@ The fork also runs through the layer, with its own route off. Then it is as fast
   26.04, NVIDIA's stock open driver 615.71.09 with VRAMShare's option: NVIDIA's NCCL 2.32.7, PyTorch 2.14 and 2.15,
   vLLM 0.34, llama.cpp. Three hours of load: 64,320 vLLM requests with every answer the same, 4,000 training steps,
   2,000 steps with the weights bit for bit the same with and without the layer.
-- **Tesla V100 + RTX 3090, and two RTX 2060s**, on a B550 board, NVIDIA's closed driver 580: NVIDIA's NCCL on every
-  pair and on all three, PyTorch, llama.cpp's perplexity unchanged.
+- **Tesla V100, RTX 3090 and RTX 2060** on a B550 board, NVIDIA's closed driver 580: NVIDIA's NCCL on every pair
+  and on all three, PyTorch, llama.cpp's perplexity unchanged.
 
 Every number, with how it was measured: [results/cuda-layer.md](results/cuda-layer.md).
 

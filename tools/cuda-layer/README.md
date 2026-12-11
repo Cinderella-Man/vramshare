@@ -22,7 +22,8 @@ sudo apt install g++ libvulkan-dev
 bash build.sh                          # CUDA=<CUDA folder> (default /usr/local/cuda), VKINC=<Vulkan headers> (default /usr/include)
 ```
 
-It needs NVIDIA's driver installed: the stand-ins are generated from its `libcuda.so.1` and `libnvidia-ml.so.1`
+It needs CUDA's headers from 12.8 on (the layer handles the batched copies that came with 12.8) and NVIDIA's driver
+installed: the stand-ins are generated from its `libcuda.so.1` and `libnvidia-ml.so.1`
 (`VRAMSHARE_CUDA_REAL`, `VRAMSHARE_NVML_REAL` when they are elsewhere). Build again after a driver update. Only the
 API's names are exported (`cu*`, `nvml*`); build.sh prints "0 other symbols" when that holds.
 
