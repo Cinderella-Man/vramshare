@@ -142,8 +142,10 @@ unsigned g_vk_usage = 0;      // tests: VRAMSHARE_CUDA_VK_USAGE=<VkBufferUsageFl
 // Allocations above this are built from pieces of at most this size (VRAMShare's export maps a dma-buf as one
 // scatterlist entry, whose length is 32-bit, so it refuses 4 GiB and more). VRAMSHARE_CUDA_PIECE_MIB (tests: small pieces; under 4096).
 size_t g_piece = 2ull << 30;
-bool g_pool = true;  // cudaMallocAsync from the default pool served from the layer's memory (VRAMSHARE_CUDA_POOL=0 off)
+bool g_pool = false;  // cudaMallocAsync from the default pool served from the layer's memory (VRAMSHARE_CUDA_POOL=1 on);
+                      // off: NVIDIA's pool, its copies between cards through the bounce (queue 318: as fast, no churn)
 bool g_peercopy = true;  // stage 3 (with stage 2): VRAMSHARE_CUDA_PEERCOPY=0 stages copies between cards as stage 2 did
+bool g_bounce = true;    // copies between cards with no side the layer's memory, through a layer buffer: VRAMSHARE_CUDA_BOUNCE=0 off
 int g_pull = 1;  // pulls: 1 only between cards on their own CPU root ports, 0 never (push after a hand-off), 2 any pair
 std::recursive_mutex g_mu;
 
@@ -278,9 +280,11 @@ __attribute__((constructor)) void vs_init() {
   const char* pm = getenv("VRAMSHARE_CUDA_PIECE_MIB");
   if (pm && atoll(pm) > 0 && atoll(pm) < 4096) g_piece = (size_t)atoll(pm) << 20;  // under 4 GiB: see g_piece
   const char* po = getenv("VRAMSHARE_CUDA_POOL");
-  g_pool = !(po && *po && atoi(po) == 0);
+  g_pool = po && *po && atoi(po) != 0;
   const char* pc = getenv("VRAMSHARE_CUDA_PEERCOPY");
   g_peercopy = !(pc && *pc && atoi(pc) == 0);
+  const char* bo = getenv("VRAMSHARE_CUDA_BOUNCE");
+  g_bounce = !(bo && *bo && atoi(bo) == 0);
   const char* pl = getenv("VRAMSHARE_CUDA_PULL");
   if (pl && *pl) g_pull = atoi(pl);
   const char* ch = getenv("VRAMSHARE_CUDA_COPYHOOK");
@@ -1748,6 +1752,8 @@ static bool s2_free(CUdeviceptr dptr) {
 // A freed block waits for an event on its stream before it is handed out again; when Vulkan has no room, finished frees
 // are taken back and empty chunks given back, once.
 // During graph capture, and for explicit pools, NVIDIA's own (its pool access between cards needs real P2P).
+// Off by default since queue 318 (VRAMSHARE_CUDA_POOL=1 turns it on): NVIDIA's pool with the bounce for its copies
+// between cards was as fast in SeedVR2's copies and kept its VAE at full speed, which this pool slowed by 45 %.
 struct PoolState {
   std::vector<CUdeviceptr> chunks;
   std::map<CUdeviceptr, std::map<size_t, size_t>> freel;  // chunk base -> offset -> size
@@ -2347,6 +2353,116 @@ static CUresult run_peer(const PeerPlan& p, bool async, F issue) {
   return r_streamSync(cs->s);
 }
 
+// The bounce (queue 318): a copy between two cards with neither side the layer's memory (NVIDIA's own: cudaMallocAsync
+// from NVIDIA's pool, or anything the layer did not allocate), which the driver would stage through system RAM. The
+// source card's engine pushes each chunk through VRAMShare into a buffer of the layer's on the destination card, whose
+// engine copies it on into the destination: one more copy on the destination card (hundreds of GB/s) for the hop between
+// the cards at VRAMShare's speed. Two slots per pair of cards, so the push of one chunk overlaps the copy of the last.
+struct Bounce {
+  CUdeviceptr local = 0, mapped = 0;     // the buffer on the destination card; it mapped on the source card
+  CUevent filled[2] = {}, freed[2] = {};  // filled: recorded on the source card; freed: on the destination card
+  bool ok = false;
+};
+static const size_t kBounceSlot = 32ull << 20;
+static const size_t kBounceMin = 32ull << 10;  // smaller copies: the driver's staging is a few microseconds quicker
+static Bounce* bounce_for(CUdevice sd, CUdevice dd) {  // made on first use, kept for the process's life (g_mu held)
+  static std::map<std::pair<int, int>, Bounce> m;
+  const auto key = std::make_pair((int)sd, (int)dd);
+  auto it = m.find(key);
+  if (it != m.end()) return it->second.ok ? &it->second : nullptr;
+  Bounce& b = m[key];  // a failed set-up stays failed: the driver's staging for this pair
+  CardStream* ds = card_stream(dd);
+  if (!ds || s2_alloc(dd, 2 * kBounceSlot, &b.local) != CUDA_SUCCESS) return nullptr;
+  auto mi = g_malloc.find(b.local);
+  b.mapped = mi != g_malloc.end() ? peer_map(mi->second, sd) : 0;
+  if (!b.mapped) return nullptr;
+  {
+    OnDevice on(sd);
+    if (!on.ok) return nullptr;
+    for (CUevent& e : b.filled)
+      if (r_eventCreate(&e, CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS) return nullptr;
+  }
+  {
+    OnDevice on(dd);
+    if (!on.ok) return nullptr;
+    for (CUevent& e : b.freed)
+      if (r_eventCreate(&e, CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS || r_eventRecord(e, ds->s) != CUDA_SUCCESS) return nullptr;
+  }
+  b.ok = true;
+  dbg("copies card %d -> card %d with no side the layer's memory: through a %zu MiB buffer on card %d (the bounce)",
+      (int)sd, (int)dd, (2 * kBounceSlot) >> 20, (int)dd);
+  return &b;
+}
+// The bounce for n bytes (g_mu held). False: not done, nothing queued (the caller stages it through the driver); true:
+// done, or failed with *res (work queued before a failure is waited for, so a staged retry cannot race it).
+static bool bounce_copy(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream stream, bool async, bool ptsz, CUresult* res) {
+  if (!g_ipc || !g_peercopy || !g_bounce || n < kBounceMin) return false;
+  CUdevice t;
+  uint64_t g;
+  if (layer_mem(dst, &t, &g) || layer_mem(src, &t, &g)) return false;  // plan_peer's case, or past an allocation
+  const CUdevice dd = ptr_device(dst), sd = ptr_device(src);
+  if (dd < 0 || sd < 0 || dd == sd || !s2_pair(sd, dd)) return false;
+  if (g_mode < 2 && across_intel_ioh(sd, dd)) return false;  // system RAM is the faster route there
+  const CUstream eff = ptsz && stream == nullptr ? CU_STREAM_PER_THREAD : stream;
+  CUdevice xd = -1;
+  if (async && ((xd = stream_device(eff)) < 0 || capturing(eff))) return false;
+  Bounce* b = bounce_for(sd, dd);
+  CardStream* ss = card_stream(sd);
+  CardStream* ds = card_stream(dd);
+  CardStream* xs = async ? card_stream(xd) : nullptr;
+  if (!b || !ss || !ds || (async && !xs)) return false;
+  CUresult r = CUDA_SUCCESS;
+  if (async) {  // the program's stream first: its earlier work done before the copy starts
+    {
+      OnDevice on(xd);
+      if (!on.ok || r_eventRecord(xs->in, eff) != CUDA_SUCCESS) return false;
+    }
+    OnDevice on(sd);
+    if (!on.ok || r_streamWaitEvent(ss->s, xs->in, 0) != CUDA_SUCCESS) return false;
+  } else {      // as cudaMemcpyPeer: after all work of both cards and the current one
+    CUdevice cur = current_device();
+    if (cur >= 0 && cur != sd && cur != dd) sync_card(cur);
+    sync_card(sd);
+    sync_card(dd);
+  }
+  for (size_t off = 0, i = 0; off < n && r == CUDA_SUCCESS; off += kBounceSlot, i++) {
+    const size_t len = n - off < kBounceSlot ? n - off : kBounceSlot;
+    const int k = (int)(i & 1);
+    {
+      OnDevice on(sd);  // the slot once the destination card has copied it out, then the push into it
+      if (!on.ok) { r = CUDA_ERROR_INVALID_CONTEXT; break; }
+      if ((r = r_streamWaitEvent(ss->s, b->freed[k], 0)) != CUDA_SUCCESS ||
+          (r = r_dtodA(b->mapped + k * kBounceSlot, src + off, len, ss->s)) != CUDA_SUCCESS ||
+          (r = r_eventRecord(b->filled[k], ss->s)) != CUDA_SUCCESS)
+        break;
+    }
+    OnDevice on(dd);  // once the slot is filled, on into the destination
+    if (!on.ok) { r = CUDA_ERROR_INVALID_CONTEXT; break; }
+    if ((r = r_streamWaitEvent(ds->s, b->filled[k], 0)) != CUDA_SUCCESS ||
+        (r = r_dtodA(dst + off, b->local + k * kBounceSlot, len, ds->s)) != CUDA_SUCCESS ||
+        (r = r_eventRecord(b->freed[k], ds->s)) != CUDA_SUCCESS)
+      break;
+  }
+  if (r == CUDA_SUCCESS) {
+    OnDevice on(dd);
+    if (!on.ok) r = CUDA_ERROR_INVALID_CONTEXT;
+    else if (async) r = r_eventRecord(ds->out, ds->s);
+    else r = r_streamSync(ds->s);
+  }
+  if (r == CUDA_SUCCESS && async) {
+    OnDevice on(xd);
+    r = on.ok ? r_streamWaitEvent(eff, ds->out, 0) : CUDA_ERROR_INVALID_CONTEXT;
+  }
+  if (r != CUDA_SUCCESS) {
+    dbg("bounce card %d -> card %d failed (%d): waiting for both cards, then the driver's staging", (int)sd, (int)dd, (int)r);
+    sync_card(sd);
+    sync_card(dd);
+    return false;
+  }
+  *res = r;
+  return true;
+}
+
 // n bytes from src to dst on two different cards, one of them the layer's memory, through VRAMShare's mappings: on
 // `stream` for an async copy (ptsz: a 0 stream is the per-thread one), complete on return for a sync one. False: not
 // done (the caller stages it through the driver).
@@ -2354,7 +2470,10 @@ static bool peer_copy(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream strea
   if (!g_ipc || !g_peercopy || n == 0) return false;
   std::lock_guard<std::recursive_mutex> lk(g_mu);
   PeerPlan p;
-  if (!plan_peer(dst, dst + n, src, src + n, stream, async, ptsz, &p)) return false;
+  if (!plan_peer(dst, dst + n, src, src + n, stream, async, ptsz, &p)) {
+    CUresult br;
+    return bounce_copy(dst, src, n, stream, async, ptsz, &br) && br == CUDA_SUCCESS;  // neither side the layer's
+  }
   const CUdeviceptr to = dst + p.dstShift, from = src + p.srcShift;
   return run_peer(p, async, [&](CUstream s) { return r_dtodA(to, from, n, s); }) == CUDA_SUCCESS;
 }
