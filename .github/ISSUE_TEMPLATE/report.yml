@@ -1,0 +1,35 @@
+name: Report your machine
+description: How it went on your cards, working or not. Every report gets a row in the compatibility table.
+title: "Report: <your cards>, <your board>"
+labels: ["report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. A failure is as useful as a success: it saves the next owner of the same board an evening.
+        Run this on the machine (it changes nothing, installs nothing) and paste its whole output below:
+
+        ```
+        curl -sO https://raw.githubusercontent.com/Cinderella-Man/vramshare/main/tools/which-setup.py
+        python3 which-setup.py --test --report
+        ```
+  - type: textarea
+    id: which-setup
+    attributes:
+      label: The output of which-setup.py --test --report
+      description: All of it. It names your cards, slots, board, CPU and versions; nothing else about you.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: ran
+    attributes:
+      label: What you ran, and what you saw
+      description: The program (llama.cpp, vLLM, PyTorch, a Vulkan program), its command or settings, and its numbers (tokens per second, ms per step) with and without VRAMShare, or the error line.
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: What went wrong on the way, risers or splitters, BIOS settings, other cards in the machine.

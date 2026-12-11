@@ -13,6 +13,9 @@ already done, and the commands (Ubuntu's) for what is left. It prints the comman
   python3 which-setup.py --test                     also copies 64 MiB each way between every pair CUDA offers P2P
                                                     for (one direction at a time, as CUDA's own bandwidth test does)
                                                     and checks every byte: CUDA saying "OK" is not proof
+  python3 which-setup.py --test --report            at the end also prints a report of this machine in the shape the
+                                                    results pages use (cards, board, software, each pair): paste it
+                                                    into an issue and fill in the lines in [brackets]
 
 Linux, Python 3.8 or newer, nothing to install. CUDA's answers come from the driver's libcuda.so.1, no CUDA toolkit
 needed. GPU numbers are nvidia-smi's (PCI order); set CUDA_DEVICE_ORDER=PCI_BUS_ID to get the same numbers in CUDA
@@ -489,6 +492,8 @@ def main():
                                              'is left to install.')
     ap.add_argument('--test', action='store_true', help='copy 64 MiB each way between pairs CUDA offers P2P for and '
                     'check every byte (one direction at a time)')
+    ap.add_argument('--report', action='store_true', help='at the end, a report of this machine for an issue (the '
+                    'shape of the results pages); with --test it carries the copy checks')
     ap.add_argument('--python', action='append', default=[], metavar='PYTHON',
                     help='a Python (e.g. ~/venv/bin/python) whose PyTorch and vLLM to check; repeatable')
     args = ap.parse_args()
@@ -975,9 +980,56 @@ def main():
         for n in notes:
             print(f'  - {n}')
     print_cmds(cmds, ubuntu)
+    if args.report:
+        print_report(gpus, pairs, driver, open_modules, drv_cuda, vramshare, boot, args.test)
     print(f'\nThe same questions as a picture: {VRAMSHARE}#which-setup-for-your-cards. Something wrong with VRAMShare? '
           f'{VRAMSHARE}/issues, and plain NCCL through system RAM meanwhile: slower, never wrong.')
     return 1 if any(isinstance(p.test, dict) and any(w for w, _ in p.test.values()) for p in pairs) else 0
+
+
+def print_report(gpus, pairs, driver, open_modules, drv_cuda, vramshare, boot, tested):
+    """The machine as a report in the results pages' shape, for an issue. Only what the machine says about itself: card
+    models, slots, board model, CPU model, versions. No serial numbers, host names or user names."""
+    dmi = lambda f: sysread(f'/sys/class/dmi/id/{f}')
+    cpu = next((l.split(':', 1)[1].strip() for l in sysread('/proc/cpuinfo').splitlines() if l.startswith('model name')),
+               'CPU ?')
+    mem = re.search(r'MemTotal:\s+(\d+)', sysread('/proc/meminfo'))
+    osname = next((l.split('=', 1)[1].strip('"') for l in sysread('/etc/os-release').splitlines()
+                   if l.startswith('PRETTY_NAME=')), 'Linux')
+    board = ' '.join(x for x in (dmi('board_vendor'), dmi('board_name')) if x) or 'board ?'
+    bios = ' '.join(x for x in (dmi('bios_version'), dmi('bios_date')) if x)
+    cards = '; '.join(f'{g.label} {g.name} {mib(g.vram) if g.vram else ""}, {where(g)}'
+                      f'{", " + g.link if g.link else ""}' for g in gpus)
+    print('\nReport for an issue (paste everything below; fill in the lines in [brackets]):\n')
+    print(f'## {", ".join(sorted({g.name.replace("NVIDIA ", "") for g in gpus}))}, {board} '
+          f'([works | works with limits | does not work])\n')
+    print('**In short:** [what you ran, and what you saw: faster, slower, the same, an error]\n')
+    print('| | |\n|---|---|')
+    print(f'| Cards | {cards} |')
+    print(f'| Board | {board}{" (BIOS " + bios + ")" if bios else ""}, {cpu}, '
+          f'{round(int(mem.group(1)) / 1048576) if mem else "?"} GB RAM; IOMMU '
+          f'{", ".join(sorted({g.iommu for g in gpus}))} |')
+    print(f'| Software | {osname}, kernel {os.uname().release}, NVIDIA driver {driver or "not loaded"}'
+          f'{" (open kernel modules)" if open_modules else " (closed kernel modules)" if driver else ""}'
+          f'{", CUDA " + ver(drv_cuda) if drv_cuda else ""}; VRAMShare\'s option '
+          f'{"loaded" if vramshare else "not loaded"}{", installed for every boot" if boot else ""} |')
+    print(f'| Who, when | [your GitHub name, or "anonymous"], {time.strftime("%Y-%m-%d")} |\n')
+    print('**Result:**\n')
+    for p in pairs:
+        now = {True: 'yes', False: 'no', None: 'unknown'}[p.cuda]
+        line = f'- {p.a.label} + {p.b.label}: CUDA P2P now {now}' + (f' (nvidia-smi: {p.topo})' if p.topo else '')
+        if isinstance(p.test, dict):
+            line += '; copy check ' + ', '.join(
+                f'{"every byte right" if w == 0 else str(w) + " 4 KiB blocks WRONG"} at {gbs:.2f} GB/s'
+                for (w, gbs) in p.test.values())
+        elif isinstance(p.test, str):
+            line += f'; copy check failed to run: {p.test}'
+        elif not tested and p.cuda:
+            line += '; copy check not run (--test)'
+        print(line)
+    print('- [your program, its settings, and its numbers: tokens per second, ms per step]\n')
+    print('**On the way:** [what went wrong before it worked, with the error line]\n')
+    print('**Not tested:** [what you did not try]')
 
 
 def print_cmds(cmds, ubuntu):

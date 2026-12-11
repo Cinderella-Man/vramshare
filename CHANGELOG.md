@@ -7,6 +7,7 @@
 
 ## 2026-12-11
 
+- `tools/which-setup.py --test --report` prints a report of the machine in the shape the results pages use (cards, board, software, each pair), and the issue form "Report your machine" asks for it.
 - **The CUDA layer** ([docs/cuda-layer.md](docs/cuda-layer.md), [tools/cuda-layer](tools/cuda-layer/README.md)):
   programs keep NVIDIA's own NCCL and still go card to card, with no NCCL fork. A library in front of NVIDIA's
   `libcuda` answers the calls for sharing memory through VRAMShare and passes every other call on. On three RTX 3090s
