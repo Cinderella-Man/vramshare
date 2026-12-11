@@ -95,6 +95,10 @@ and lists the steps left. It changes nothing:
 curl -sO https://raw.githubusercontent.com/Cinderella-Man/vramshare/main/tools/which-setup.py && python3 which-setup.py
 ```
 
+With `--test` it also copies 64 MiB each way between every pair the driver offers CUDA P2P for and compares every
+byte. Some boards lose that data without an error, and NCCL uses P2P wherever the driver offers it: a pair that loses
+data gets a `WRONG` line and what to do.
+
 <a id="which-setup-for-your-cards"></a>
 ### Which setup for your cards, as a picture
 

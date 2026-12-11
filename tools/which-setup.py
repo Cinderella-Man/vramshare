@@ -740,6 +740,17 @@ def main():
         bad = isinstance(p.test, dict) and any(w for w, _ in p.test.values())
         if bad:
             p.route = 'ram'
+            print('    !! these two cards lose data between them, and nothing says so: NCCL takes CUDA P2P wherever the '
+                  'driver offers it, so a program split across them can give wrong results without an error. Until it '
+                  'is fixed, start such programs with NCCL_P2P_DISABLE=1 (through system RAM: slower, right).')
+            fixes = []
+            if any(g.iommu not in ('passthrough', 'off') for g in (a, b)):
+                fixes.append('the IOMMU in passthrough mode (iommu=pt, below; it fixed this on Tesla P40s)')
+            if p.link != 'cpu':
+                fixes.append('both cards in slots wired to the CPU (two cards behind one chipset lost every word on '
+                             'one board while nvidia-smi said OK)')
+            fixes.append('run --test again after each change; still wrong: open an issue with this output')
+            print('    What to do: ' + '; '.join(fixes) + '.')
         route = {
             'p2p': 'CUDA P2P (stock NCCL through VRAM)',
             'p2p-580': 'CUDA P2P on NVIDIA\'s driver 580 (two cards of one older generation)',

@@ -19,6 +19,8 @@
 - `tools/which-setup.py` warns about a Tesla V100 (or another Volta card) behind the chipset beside other cards: it
   can freeze when another card reads its memory ([troubleshooting](docs/troubleshooting.md#a-tesla-v100-in-a-chipset-slot-freezes-xid-62-while-another-card-reads-its-memory)).
   The same change as the P2P guide's copy of the script.
+- `tools/which-setup.py --test` says what to do when a pair loses data: `NCCL_P2P_DISABLE=1` until it is fixed, the
+  IOMMU in passthrough mode, both cards in CPU slots. The README names the command under "Ask your machine".
 
 ## 2026-12-10
 
