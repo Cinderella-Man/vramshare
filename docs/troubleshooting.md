@@ -29,6 +29,7 @@
 | An RX 470, 480, 570 or 580 works in Vulkan, but PyTorch, vLLM and `rocminfo` do not see it; the kernel log says `kfd kfd: skipped device 1002:67df, PCI rejects atomics` | [An RX 400/500 card is missing from PyTorch and ROCm](#an-rx-400500-card-is-missing-from-pytorch-and-rocm-pci-rejects-atomics) |
 | An NVIDIA card reads or writes an AMD card's memory at system-RAM speed, and the AMD card got slow on that buffer; `amdgpu_gem_info` says `GTT` | [The NVIDIA card's copies into an AMD card's memory run at system-RAM speed](#the-nvidia-cards-copies-into-an-amd-cards-memory-run-at-system-ram-speed) |
 | An AMD card imports an NVIDIA card's memory, then its first copy fails: `Not enough memory for command submission`, `VK_ERROR_DEVICE_LOST` | [An AMD card cannot use an NVIDIA card's memory](#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission) |
+| An AMD card's big copy into or out of an NVIDIA card ends with `VK_ERROR_DEVICE_LOST`; the kernel log says `ring gfx_0.0.0 timeout` and `device wedged, but recovered through reset` | [An AMD card's big copy](#an-amd-cards-big-copy-into-or-out-of-an-nvidia-card-ring-gfx-timeout-device-wedged) |
 | An NVIDIA card reads an AMD card's memory at about 0.5 GB/s, whatever the size | [Reading an AMD card behind the chipset](#reading-an-amd-card-behind-the-chipset-about-05-gbs) |
 | llama.cpp across an NVIDIA and an AMD card generates at a few tokens per second; the AMD card's `mem_info_gtt_used` grew | [llama.cpp with an AMD card: generation crawls](#llamacpp-with-an-amd-card-generation-crawls-at-about-5-tokens-a-second) |
 | llama.cpp `-sm tensor` with an AMD card generates at a third of its speed after a long prompt, and stays there | [llama.cpp tensor parallel with an AMD card: generation falls](#llamacpp-tensor-parallel-with-an-amd-card-generation-falls-to-a-third-after-a-long-prompt) |
@@ -743,11 +744,36 @@ its default 2,048-token batches, on an RTX 3080 + Radeon RX 6800 XT. The kernel 
 Failed to map NvKmsKapiMemory` many times. The cause is not found yet. Run it with `-b 512`: it then finishes, with the
 same perplexity as llama.cpp's own path. `llama-server`, `llama-bench` and `llama-batched-bench` did not hit it.
 
+**With VRAMShare's `nvidia-drm` loaded, more NVIDIA memory than the AMD card's GTT does it too.** amdgpu counts memory
+it imports from another card against its GTT, which Linux sizes from system RAM: `cat
+/sys/class/drm/card*/device/mem_info_gtt_total` (bytes; 3,670 MiB on a machine with 8 GB). One program can use about
+that much of the NVIDIA card's memory at once, a little less, since the AMD card's own work takes GTT too. Share less
+at a time, or use a machine with more RAM. `amdgpu.gttsize` raises the limit, but GTT also holds real system RAM:
+not on a small machine.
+
 **How it was found:** a Radeon RX 470 importing an RTX 3080's memory on NVIDIA's closed driver 580, 2026-12-07
 ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)); in llama.cpp the same day, after a reboot that brought
 NVIDIA's module back ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)). The
 `llama-perplexity` case: an RTX 3080 + Radeon RX 6800 XT, Qwen3.8-27B, 2026-12-10, on both the current patch and the
-older llama.cpp copy.
+older llama.cpp copy. The GTT case: a Radeon RX 6800 XT importing an RTX 3090's memory on a machine with 8 GB of RAM,
+2026-12-11: 3 GiB worked, 3.5 and 4 GiB did not.
+
+## An AMD card's big copy into or out of an NVIDIA card: `ring gfx timeout`, `device wedged`
+
+**You see:** an AMD card copies a large amount into or out of an NVIDIA card's memory, and the program ends with
+`VK_ERROR_DEVICE_LOST`. The kernel log says `amdgpu ...: ring gfx_0.0.0 timeout`, then `Ring gfx_0.0.0 reset succeeded`
+and `device wedged, but recovered through reset`.
+
+**What it means:** amdgpu resets any GPU job that runs longer than 10 seconds. Between two cards a copy can be slow (an
+AMD card behind the chipset, for one), so a single job of tens of gigabytes passes that limit.
+
+**What to do:** copy in smaller jobs: a few hundred megabytes each stays far below 10 seconds even at 1 GB/s.
+`tools/amd/xv_dmabuf` does so since 2026-12-11. The card works again after the reset.
+
+**How it was found:** a Radeon RX 6800 XT behind the chipset copying 2 GiB into an RTX 3090's memory eleven times in
+one job (`xv_dmabuf` before that change), 2026-12-11. An RX 470 froze the whole machine in a 1 GiB copy into an RTX
+3080 ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)): likely the same limit, not
+retried.
 
 ## Reading an AMD card behind the chipset: about 0.5 GB/s
 

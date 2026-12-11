@@ -10,6 +10,9 @@
 // Build: g++ -O2 -std=c++17 xv_dmabuf.cpp -o xv_dmabuf -lvulkan   (docs/amd.md; the NVIDIA-only version: p2p_dmabuf.cpp)
 // usage: xv_dmabuf <A> <B> [MiB]   A, B: indices from the list printed first (GPUs in PCI bus order, any vendor);
 //                                   A = u: a udmabuf (system RAM, memfd) as the exporter
+// Any size: memory is shared in pieces of PIECE_MIB (default 2048, at most 4094), one dma-buf each, because NVIDIA's
+// driver imports only dma-bufs under 4 GiB; B's copies cover every piece, and every word of every piece is checked.
+// Copies go in submissions of at most 256 MiB (amdgpu resets a GPU job that runs longer than 10 s).
 // Run as root for the debugfs lines.
 #include <fcntl.h>
 #include <linux/udmabuf.h>
@@ -217,37 +220,62 @@ static double timed(Gpu& g, int reps, F op) {
 
 static uint32_t pattern(uint64_t i, uint32_t seed) { return (uint32_t)(i * 2654435761u) ^ seed; }
 
-static Buf staging(Gpu& g, VkDeviceSize bytes) {
-  return alloc_buffer(g, bytes, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, false);
+static const VkDeviceSize kChunk = 256ull << 20;      // staging for upload and check: host memory stays small
+static const VkDeviceSize kImportMax = 4ull << 30;    // NVIDIA's driver imports only dma-bufs under 4 GiB
+
+static Buf staging(Gpu& g, VkDeviceSize bytes, bool readback = false) {
+  const VkMemoryPropertyFlags vc = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  // For reading back: CPU-cached memory where a type has it (reading GiBs from uncached memory takes minutes).
+  if (readback) {
+    VkBuffer t = make_buffer(g, bytes, false);
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(g.dev, t, &req);
+    vkDestroyBuffer(g.dev, t, nullptr);
+    if (pick_type(g, req.memoryTypeBits, vc | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0) != UINT32_MAX)
+      return alloc_buffer(g, bytes, vc | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0, false);
+  }
+  return alloc_buffer(g, bytes, vc, 0, false);
 }
 
-static void upload(Gpu& g, Buf& dst, VkDeviceSize bytes, uint32_t seed) {
-  Buf st = staging(g, bytes);
+static void free_buf(Gpu& g, Buf& b) {
+  vkDestroyBuffer(g.dev, b.b, nullptr);
+  vkFreeMemory(g.dev, b.m, nullptr);
+}
+
+// The pattern at word word0 + i, written into dst through a staging buffer of at most kChunk.
+static void upload(Gpu& g, Buf& dst, VkDeviceSize bytes, uint32_t seed, uint64_t word0 = 0) {
+  VkDeviceSize cs = std::min(bytes, kChunk);
+  Buf st = staging(g, cs);
   uint32_t* p;
-  VK(vkMapMemory(g.dev, st.m, 0, bytes, 0, (void**)&p));
-  for (uint64_t i = 0; i < bytes / 4; i++) p[i] = pattern(i, seed);
+  VK(vkMapMemory(g.dev, st.m, 0, cs, 0, (void**)&p));
+  for (VkDeviceSize off = 0; off < bytes; off += cs) {
+    VkDeviceSize n = std::min(cs, bytes - off);
+    for (uint64_t i = 0; i < n / 4; i++) p[i] = pattern(word0 + off / 4 + i, seed);
+    VkCommandBuffer cb = begin(g);
+    VkBufferCopy c{0, off, n};
+    vkCmdCopyBuffer(cb, st.b, dst.b, 1, &c);
+    finish(g, cb);
+  }
   vkUnmapMemory(g.dev, st.m);
-  VkCommandBuffer cb = begin(g);
-  VkBufferCopy c{0, 0, bytes};
-  vkCmdCopyBuffer(cb, st.b, dst.b, 1, &c);
-  finish(g, cb);
-  vkDestroyBuffer(g.dev, st.b, nullptr);
-  vkFreeMemory(g.dev, st.m, nullptr);
+  free_buf(g, st);
 }
 
-static uint64_t check(Gpu& g, Buf& src, VkDeviceSize bytes, uint32_t seed) {
-  Buf st = staging(g, bytes);
-  VkCommandBuffer cb = begin(g);
-  VkBufferCopy c{0, 0, bytes};
-  vkCmdCopyBuffer(cb, src.b, st.b, 1, &c);
-  finish(g, cb);
+static uint64_t check(Gpu& g, Buf& src, VkDeviceSize bytes, uint32_t seed, uint64_t word0 = 0) {
+  VkDeviceSize cs = std::min(bytes, kChunk);
+  Buf st = staging(g, cs, true);
   uint32_t* p;
-  VK(vkMapMemory(g.dev, st.m, 0, bytes, 0, (void**)&p));
+  VK(vkMapMemory(g.dev, st.m, 0, cs, 0, (void**)&p));
   uint64_t bad = 0;
-  for (uint64_t i = 0; i < bytes / 4; i++) bad += p[i] != pattern(i, seed);
+  for (VkDeviceSize off = 0; off < bytes; off += cs) {
+    VkDeviceSize n = std::min(cs, bytes - off);
+    VkCommandBuffer cb = begin(g);
+    VkBufferCopy c{off, 0, n};
+    vkCmdCopyBuffer(cb, src.b, st.b, 1, &c);
+    finish(g, cb);
+    for (uint64_t i = 0; i < n / 4; i++) bad += p[i] != pattern(word0 + off / 4 + i, seed);
+  }
   vkUnmapMemory(g.dev, st.m);
-  vkDestroyBuffer(g.dev, st.b, nullptr);
-  vkFreeMemory(g.dev, st.m, nullptr);
+  free_buf(g, st);
   return bad;
 }
 
@@ -295,18 +323,46 @@ static void show_amdgpu(VkDeviceSize bytes, const char* when) {
   }
 }
 
-// The exporter: a GPU's device-local memory, or system RAM through udmabuf.
+// One piece of the shared memory: its place in the whole, A's buffer (a GPU exporter), the dma-buf, B's import of it
+// and B's own buffer of the same size.
+struct Piece {
+  VkDeviceSize off = 0, size = 0;
+  Buf a, bi, bl;
+  int fd = -1;
+};
+
+static std::vector<Piece> split(VkDeviceSize bytes, VkDeviceSize piece) {
+  std::vector<Piece> ps;
+  for (VkDeviceSize off = 0; off < bytes; off += piece) {
+    Piece p;
+    p.off = off;
+    p.size = std::min(piece, bytes - off);
+    ps.push_back(p);
+  }
+  return ps;
+}
+
+// The exporter: a GPU's device-local memory, or system RAM through udmabuf (one memfd, a udmabuf per piece).
 struct Exporter {
   Gpu* gpu = nullptr;  // null: udmabuf
-  Buf buf;
   int memfd = -1;
   uint32_t* host = nullptr;
   VkDeviceSize bytes = 0;
 
-  int export_fd() {
+  bool open_host(const char* name) {
+    memfd = memfd_create(name, MFD_ALLOW_SEALING);
+    if (memfd < 0 || ftruncate(memfd, bytes) != 0 || fcntl(memfd, F_ADD_SEALS, F_SEAL_SHRINK) != 0) {
+      perror("memfd");
+      return false;
+    }
+    host = (uint32_t*)mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, 0);
+    if (host == MAP_FAILED) { perror("mmap"); return false; }
+    return true;
+  }
+  int export_fd(Piece& p) {
     if (gpu) {
       VkMemoryGetFdInfoKHR gfi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
-      gfi.memory = buf.m;
+      gfi.memory = p.a.m;
       gfi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
       int fd = -1;
       VK(gpu->getFd(gpu->dev, &gfi, &fd));
@@ -317,10 +373,13 @@ struct Exporter {
     struct udmabuf_create c{};
     c.memfd = memfd;
     c.flags = UDMABUF_FLAGS_CLOEXEC;
-    c.offset = 0;
-    c.size = bytes;
+    c.offset = p.off;
+    c.size = p.size;
     int fd = ioctl(dev, UDMABUF_CREATE, &c);
-    if (fd < 0) { perror("UDMABUF_CREATE"); exit(2); }
+    if (fd < 0) {
+      perror("UDMABUF_CREATE (a piece over udmabuf's size_limit_mb, 64 by default? PIECE_MIB=64 stays under it)");
+      exit(2);
+    }
     close(dev);
     return fd;
   }
@@ -330,72 +389,154 @@ struct Exporter {
     for (uint64_t off = 0; off < bytes; off += 64) __builtin_ia32_clflush((char*)host + off);
     __builtin_ia32_mfence();
   }
-  void write_pattern(uint32_t seed) {
-    if (gpu) { upload(*gpu, buf, bytes, seed); return; }
+  void write_pattern(std::vector<Piece>& ps, uint32_t seed) {
+    if (gpu) {
+      for (auto& p : ps) upload(*gpu, p.a, p.size, seed, p.off / 4);
+      return;
+    }
     for (uint64_t i = 0; i < bytes / 4; i++) host[i] = pattern(i, seed);
     flush_host();
   }
-  uint64_t count_wrong(uint32_t seed) {
-    if (gpu) return check(*gpu, buf, bytes, seed);
-    flush_host();
+  uint64_t count_wrong(std::vector<Piece>& ps, uint32_t seed) {
     uint64_t bad = 0;
+    if (gpu) {
+      for (auto& p : ps) bad += check(*gpu, p.a, p.size, seed, p.off / 4);
+      return bad;
+    }
+    flush_host();
     for (uint64_t i = 0; i < bytes / 4; i++) bad += host[i] != pattern(i, seed);
     return bad;
   }
-  double fill_gbs(int reps) {
+  double fill_gbs(std::vector<Piece>& ps, int reps) {
     if (!gpu) return 0;
-    double s = timed(*gpu, reps, [&](VkCommandBuffer cb) { vkCmdFillBuffer(cb, buf.b, 0, bytes, 0); });
+    double s = timed(*gpu, reps, [&](VkCommandBuffer cb) {
+      for (auto& p : ps) vkCmdFillBuffer(cb, p.a.b, 0, p.size, 0);
+    });
     return bytes / s / 1e9;
   }
 };
 
-// Imports a dma-buf fd (taken over on success) into `g` as a transfer buffer; exits on failure.
-static Buf import_dmabuf(Gpu& g, int fd, VkDeviceSize bytes) {
+// Imports a dma-buf fd (taken over on success) of `bytes` into `g` as a transfer buffer. false (with a FAIL line) if
+// the driver refuses it; never asks for one of 4 GiB or more.
+static bool import_dmabuf(Gpu& g, int fd, VkDeviceSize bytes, Buf& out, bool verbose) {
+  if (bytes >= kImportMax) {
+    fprintf(stderr, "refusing to import %llu bytes as one dma-buf: pieces stay under 4 GiB\n", (unsigned long long)bytes);
+    exit(2);
+  }
   VkMemoryFdPropertiesKHR fdp{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
-  VK(g.getFdProps(g.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fdp));
-  Buf bi;
-  bi.b = make_buffer(g, bytes, true);
+  VkResult pr = g.getFdProps(g.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fdp);
+  if (pr != VK_SUCCESS) {
+    printf("%s: vkGetMemoryFdPropertiesKHR failed: VkResult %d\nFAIL\n", g.name.c_str(), (int)pr);
+    return false;
+  }
+  out.b = make_buffer(g, bytes, true);
   VkMemoryRequirements req;
-  vkGetBufferMemoryRequirements(g.dev, bi.b, &req);
+  vkGetBufferMemoryRequirements(g.dev, out.b, &req);
   uint32_t bits = req.memoryTypeBits & fdp.memoryTypeBits;
-  if (!bits) { fprintf(stderr, "%s cannot import the dma-buf\n", g.name.c_str()); exit(2); }
-  bi.type = __builtin_ctz(bits);
+  if (verbose) {
+    printf("%s: import allowed in memory types 0x%x (buffer 0x%x, dma-buf 0x%x)\n", g.name.c_str(), bits,
+           req.memoryTypeBits, fdp.memoryTypeBits);
+    for (uint32_t i = 0; i < g.mp.memoryTypeCount; i++)
+      if (bits & (1u << i))
+        printf("%s:   type %u: %s heap %u\n", g.name.c_str(), i, flags_str(g.mp.memoryTypes[i].propertyFlags).c_str(),
+               g.mp.memoryTypes[i].heapIndex);
+  }
+  if (!bits) { printf("%s cannot import the dma-buf: no common memory type\nFAIL\n", g.name.c_str()); return false; }
+  out.type = getenv("IMPORT_TYPE") ? atoi(getenv("IMPORT_TYPE")) : __builtin_ctz(bits);
+  if (verbose)
+    printf("%s: importing into memory type %u (%s)\n", g.name.c_str(), out.type,
+           flags_str(g.mp.memoryTypes[out.type].propertyFlags).c_str());
   VkImportMemoryFdInfoKHR imp{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
   imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
   imp.fd = fd;
   VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
   mai.pNext = &imp;
   mai.allocationSize = std::max<VkDeviceSize>(req.size, bytes);
-  mai.memoryTypeIndex = bi.type;
-  VK(vkAllocateMemory(g.dev, &mai, nullptr, &bi.m));
-  VK(vkBindBufferMemory(g.dev, bi.b, bi.m, 0));
-  return bi;
+  mai.memoryTypeIndex = out.type;
+  VkResult ir = vkAllocateMemory(g.dev, &mai, nullptr, &out.m);
+  if (ir != VK_SUCCESS) {
+    printf("%s cannot import the dma-buf: VkResult %d\nFAIL\n", g.name.c_str(), (int)ir);
+    return false;
+  }
+  VK(vkBindBufferMemory(g.dev, out.b, out.m, 0));
+  return true;
 }
 
-// The route without sharing: S copies its VRAM into one system-RAM buffer (a udmabuf both GPUs import), D copies it
+// One submission copies at most this much. amdgpu resets a GPU job that runs longer than 10 s (its lockup_timeout),
+// and between two cards a copy can crawl (a slot behind the chipset, an idle card's link at Gen1): 256 MiB stays well
+// inside the limit even at 1 GB/s.
+static const VkDeviceSize kSubmit = 256ull << 20;
+
+struct Copy {
+  VkBuffer src, dst;
+  VkDeviceSize size;
+};
+
+static std::vector<Copy> copies(std::vector<Piece>& ps, Buf Piece::*from, Buf Piece::*to) {
+  std::vector<Copy> cs;
+  for (auto& p : ps) cs.push_back({(p.*from).b, (p.*to).b, p.size});
+  return cs;
+}
+
+// GPU seconds per repetition for copying every region, in submissions of at most kSubmit bytes, each between two
+// timestamps; one repetition first as a warm-up, not counted.
+static double timed_copies(Gpu& g, int reps, const std::vector<Copy>& cs) {
+  VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+  qp.queryType = VK_QUERY_TYPE_TIMESTAMP;
+  qp.queryCount = 2;
+  VkQueryPool pool;
+  VK(vkCreateQueryPool(g.dev, &qp, nullptr, &pool));
+  double total = 0;
+  for (int r = -1; r < reps; r++)
+    for (auto& c : cs)
+      for (VkDeviceSize off = 0; off < c.size; off += kSubmit) {
+        VkBufferCopy bc{off, off, std::min(kSubmit, c.size - off)};
+        VkCommandBuffer cb = begin(g);
+        vkCmdResetQueryPool(cb, pool, 0, 2);
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pool, 0);
+        vkCmdCopyBuffer(cb, c.src, c.dst, 1, &bc);
+        barrier(cb);  // RADV can write the timestamp before a CP DMA copy is done without it
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, 1);
+        finish(g, cb);
+        uint64_t ts[2];
+        VK(vkGetQueryPoolResults(g.dev, pool, 0, 2, sizeof ts, ts, sizeof(uint64_t),
+                                 VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+        if (r >= 0) total += (ts[1] - ts[0]) * (double)g.tsPeriod * 1e-9;
+      }
+  vkDestroyQueryPool(g.dev, pool, nullptr);
+  return total / reps;
+}
+
+// The route without sharing: S copies its VRAM into system RAM (udmabufs both GPUs import, one per piece), D copies it
 // into its own VRAM. Each hop timed on its own GPU; D checks every word.
-static int staged(Gpu& S, Gpu& D, VkDeviceSize bytes, int reps) {
+static int staged(Gpu& S, Gpu& D, VkDeviceSize bytes, VkDeviceSize piece, int reps) {
   Exporter host;
   host.bytes = bytes;
-  host.memfd = memfd_create("xv_staged", MFD_ALLOW_SEALING);
-  if (host.memfd < 0 || ftruncate(host.memfd, bytes) != 0 || fcntl(host.memfd, F_ADD_SEALS, F_SEAL_SHRINK) != 0) {
-    perror("memfd");
-    return 2;
-  }
-  host.host = (uint32_t*)mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, host.memfd, 0);
-  int fd = host.export_fd();
+  if (!host.open_host("xv_staged")) return 2;
   host.flush_host();
-  Buf hs = import_dmabuf(S, dup(fd), bytes), hd = import_dmabuf(D, dup(fd), bytes);
-  printf("system RAM buffer imported: %s type %u, %s type %u\n", S.name.c_str(), hs.type, D.name.c_str(), hd.type);
-  Buf sl = alloc_buffer(S, bytes, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, false);
-  Buf dl = alloc_buffer(D, bytes, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, false);
-  upload(S, sl, bytes, 0x7a11c0de);
-  VkBufferCopy whole{0, 0, bytes}, four{0, 0, 4};
-  double t1 = timed(S, reps, [&](VkCommandBuffer cb) { vkCmdCopyBuffer(cb, sl.b, hs.b, 1, &whole); });
-  double t2 = timed(D, reps, [&](VkCommandBuffer cb) { vkCmdCopyBuffer(cb, hd.b, dl.b, 1, &whole); });
-  uint64_t bad = check(D, dl, bytes, 0x7a11c0de);
-  double l1 = timed(S, 10000, [&](VkCommandBuffer cb) { vkCmdCopyBuffer(cb, sl.b, hs.b, 1, &four); });
-  double l2 = timed(D, 10000, [&](VkCommandBuffer cb) { vkCmdCopyBuffer(cb, hd.b, dl.b, 1, &four); });
+  // per piece: a = S's VRAM, bi = S's import of the system-RAM piece, bl = D's VRAM; D's import kept apart
+  std::vector<Piece> ps = split(bytes, piece);
+  std::vector<Buf> hd(ps.size());
+  for (size_t i = 0; i < ps.size(); i++) {
+    Piece& p = ps[i];
+    int fd = host.export_fd(p);
+    if (!import_dmabuf(S, dup(fd), p.size, p.bi, i == 0) || !import_dmabuf(D, dup(fd), p.size, hd[i], i == 0)) return 1;
+    close(fd);
+    p.a = alloc_buffer(S, p.size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, false);
+    p.bl = alloc_buffer(D, p.size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, false);
+    upload(S, p.a, p.size, 0x7a11c0de, p.off / 4);
+  }
+  printf("system RAM: %llu MiB in %zu piece(s), imported by %s and %s\n", (unsigned long long)(bytes >> 20), ps.size(),
+         S.name.c_str(), D.name.c_str());
+  double t1 = timed_copies(S, reps, copies(ps, &Piece::a, &Piece::bi));
+  std::vector<Copy> hop2;
+  for (size_t i = 0; i < ps.size(); i++) hop2.push_back({hd[i].b, ps[i].bl.b, ps[i].size});
+  double t2 = timed_copies(D, reps, hop2);
+  uint64_t bad = 0;
+  for (auto& p : ps) bad += check(D, p.bl, p.size, 0x7a11c0de, p.off / 4);
+  VkBufferCopy four{0, 0, 4};
+  double l1 = timed(S, 10000, [&](VkCommandBuffer cb) { vkCmdCopyBuffer(cb, ps[0].a.b, ps[0].bi.b, 1, &four); });
+  double l2 = timed(D, 10000, [&](VkCommandBuffer cb) { vkCmdCopyBuffer(cb, hd[0].b, ps[0].bl.b, 1, &four); });
   double g1 = bytes / t1 / 1e9, g2 = bytes / t2 / 1e9;
   printf("hop 1, %s VRAM -> system RAM: %6.2f GB/s\n", S.name.c_str(), g1);
   printf("hop 2, system RAM -> %s VRAM: %6.2f GB/s\n", D.name.c_str(), g2);
@@ -416,7 +557,12 @@ int main(int argc, char** argv) {
   if (stage) { argv++; argc--; }
   bool udma = std::string(argv[1]) == "u";
   int ia = udma ? -1 : atoi(argv[1]), ib = atoi(argv[2]);
-  VkDeviceSize bytes = (argc > 3 ? atoll(argv[3]) : 64) << 20;
+  const long long mib = argc > 3 ? atoll(argv[3]) : 64;
+  const long long piece_mib = getenv("PIECE_MIB") ? atoll(getenv("PIECE_MIB")) : 2048;
+  if (mib < 1) { fprintf(stderr, "MiB must be 1 or more\n"); return 2; }
+  // NVIDIA's driver imports only dma-bufs under 4 GiB, and allocates at most 4094 MiB at once: pieces stay below both.
+  if (piece_mib < 1 || piece_mib > 4094) { fprintf(stderr, "PIECE_MIB must be 1 to 4094\n"); return 2; }
+  VkDeviceSize bytes = (VkDeviceSize)mib << 20, piece = (VkDeviceSize)piece_mib << 20;
   const int reps = getenv("REPS") ? atoi(getenv("REPS")) : 10;
 
   VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
@@ -460,20 +606,15 @@ int main(int argc, char** argv) {
     if (udma) { fprintf(stderr, "staged needs two GPUs\n"); return 2; }
     open_gpu(gpus[ia]);
     open_gpu(B);
-    return staged(gpus[ia], B, bytes, reps);
+    return staged(gpus[ia], B, bytes, piece, reps);
   }
   open_gpu(B);
   printf("B copies on queue family %u%s\n", B.qf, B.want_compute ? " (compute, no graphics)" : "");
   Exporter A;
   A.bytes = bytes;
+  std::vector<Piece> ps = split(bytes, piece);
   if (udma) {
-    A.memfd = memfd_create("xv_dmabuf", MFD_ALLOW_SEALING);
-    if (A.memfd < 0 || ftruncate(A.memfd, bytes) != 0 || fcntl(A.memfd, F_ADD_SEALS, F_SEAL_SHRINK) != 0) {
-      perror("memfd");
-      return 2;
-    }
-    A.host = (uint32_t*)mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, A.memfd, 0);
-    if (A.host == MAP_FAILED) { perror("mmap"); return 2; }
+    if (!A.open_host("xv_dmabuf")) return 2;
     printf("A = udmabuf (system RAM), B = %s %s\n", vendor_name(B.vendor), B.name.c_str());
   } else {
     A.gpu = &gpus[ia];
@@ -481,70 +622,50 @@ int main(int argc, char** argv) {
     printf("A = %s %s (%02x:%02x), B = %s %s (%02x:%02x)\n", vendor_name(A.gpu->vendor), A.gpu->name.c_str(),
            A.gpu->pci.pciBus, A.gpu->pci.pciDevice, vendor_name(B.vendor), B.name.c_str(), B.pci.pciBus,
            B.pci.pciDevice);
-    A.buf = alloc_buffer(*A.gpu, bytes, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, true);
-    printf("A: %llu MiB in memory type %u (%s), heap %u\n", (unsigned long long)(bytes >> 20), A.buf.type,
-           flags_str(A.gpu->mp.memoryTypes[A.buf.type].propertyFlags).c_str(),
-           A.gpu->mp.memoryTypes[A.buf.type].heapIndex);
+    for (auto& p : ps)
+      p.a = alloc_buffer(*A.gpu, p.size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, true);
+    printf("A: memory type %u (%s), heap %u\n", ps[0].a.type,
+           flags_str(A.gpu->mp.memoryTypes[ps[0].a.type].propertyFlags).c_str(),
+           A.gpu->mp.memoryTypes[ps[0].a.type].heapIndex);
   }
-  int fd = A.export_fd();
-  printf("A: exported as dma-buf fd %d\n", fd);
-  show_dmabuf(bytes, "export");
-  show_amdgpu(bytes, "export");
-  if (A.gpu) printf("A fills its exported buffer, before B's import: %8.1f GB/s\n", A.fill_gbs(reps));
+  printf("A: %llu MiB in %zu piece(s) of up to %llu MiB, one dma-buf each\n", (unsigned long long)(bytes >> 20), ps.size(),
+         (unsigned long long)(std::min(piece, bytes) >> 20));
+  for (auto& p : ps) p.fd = A.export_fd(p);
+  show_dmabuf(ps[0].size, "export");
+  show_amdgpu(ps[0].size, "export");
+  if (A.gpu) printf("A fills its exported buffers, before B's import: %8.1f GB/s\n", A.fill_gbs(ps, reps));
 
-  VkMemoryFdPropertiesKHR fdp{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
-  VkResult pr = B.getFdProps(B.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fdp);
-  if (pr != VK_SUCCESS) { printf("B: vkGetMemoryFdPropertiesKHR failed: VkResult %d\nFAIL\n", (int)pr); return 1; }
-  Buf bi;
-  bi.b = make_buffer(B, bytes, true);
-  VkMemoryRequirements req;
-  vkGetBufferMemoryRequirements(B.dev, bi.b, &req);
-  uint32_t bits = req.memoryTypeBits & fdp.memoryTypeBits;
-  printf("B: import allowed in memory types 0x%x (buffer 0x%x, dma-buf 0x%x)\n", bits, req.memoryTypeBits,
-         fdp.memoryTypeBits);
-  for (uint32_t i = 0; i < B.mp.memoryTypeCount; i++)
-    if (bits & (1u << i)) printf("B:   type %u: %s heap %u\n", i, flags_str(B.mp.memoryTypes[i].propertyFlags).c_str(),
-                                 B.mp.memoryTypes[i].heapIndex);
-  if (!bits) { printf("B cannot import A's dma-buf: no common memory type\nFAIL\n"); return 1; }
-  bi.type = getenv("IMPORT_TYPE") ? atoi(getenv("IMPORT_TYPE")) : __builtin_ctz(bits);
-  printf("B: importing into memory type %u (%s)\n", bi.type, flags_str(B.mp.memoryTypes[bi.type].propertyFlags).c_str());
-  VkImportMemoryFdInfoKHR imp{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
-  imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
-  imp.fd = fd;
-  VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-  mai.pNext = &imp;
-  mai.allocationSize = std::max<VkDeviceSize>(req.size, bytes);
-  mai.memoryTypeIndex = bi.type;
-  VkResult ir = vkAllocateMemory(B.dev, &mai, nullptr, &bi.m);
-  if (ir != VK_SUCCESS) { printf("B cannot import A's dma-buf: VkResult %d\nFAIL\n", (int)ir); return 1; }
-  VK(vkBindBufferMemory(B.dev, bi.b, bi.m, 0));
-  printf("B: imported A's memory\n");
+  for (size_t i = 0; i < ps.size(); i++)
+    if (!import_dmabuf(B, ps[i].fd, ps[i].size, ps[i].bi, i == 0)) return 1;
+  printf("B: imported A's memory (%zu piece(s))\n", ps.size());
 
   int failures = 0;
-  Buf bl = alloc_buffer(B, bytes, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, false);
-  upload(B, bl, bytes, 0x1234abcd);
+  for (auto& p : ps) {
+    p.bl = alloc_buffer(B, p.size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, false);
+    upload(B, p.bl, p.size, 0x1234abcd, p.off / 4);
+  }
   // udmabuf: the kernel zeroed the pages through the CPU caches; dirty lines written back after B's writes would
   // overwrite them.
   if (!A.gpu) A.flush_host();
-  VkBufferCopy whole{0, 0, bytes};
-  double s = timed(B, reps, [&](VkCommandBuffer cb) { vkCmdCopyBuffer(cb, bl.b, bi.b, 1, &whole); });
-  uint64_t bad = A.count_wrong(0x1234abcd);
+  double s = timed_copies(B, reps, copies(ps, &Piece::bl, &Piece::bi));
+  uint64_t bad = A.count_wrong(ps, 0x1234abcd);
   printf("B copies into A:   %6.2f GB/s, checked on A: %s (%llu wrong words)\n", bytes / s / 1e9, bad ? "WRONG" : "OK",
          (unsigned long long)bad);
   failures += bad != 0;
-  show_dmabuf(bytes, "in use");
-  show_amdgpu(bytes, "in use");
-  if (A.gpu) printf("A fills its exported buffer, after B's import:  %8.1f GB/s\n", A.fill_gbs(reps));
+  show_dmabuf(ps[0].size, "in use");
+  show_amdgpu(ps[0].size, "in use");
+  if (A.gpu) printf("A fills its exported buffers, after B's import:  %8.1f GB/s\n", A.fill_gbs(ps, reps));
 
-  A.write_pattern(0x5ee0cafe);
-  s = timed(B, reps, [&](VkCommandBuffer cb) { vkCmdCopyBuffer(cb, bi.b, bl.b, 1, &whole); });
-  bad = check(B, bl, bytes, 0x5ee0cafe);
+  A.write_pattern(ps, 0x5ee0cafe);
+  s = timed_copies(B, reps, copies(ps, &Piece::bi, &Piece::bl));
+  bad = 0;
+  for (auto& p : ps) bad += check(B, p.bl, p.size, 0x5ee0cafe, p.off / 4);
   printf("B reads from A:    %6.2f GB/s, checked on B: %s (%llu wrong words)\n", bytes / s / 1e9, bad ? "WRONG" : "OK",
          (unsigned long long)bad);
   failures += bad != 0;
 
   VkBufferCopy four{0, 0, 4};
-  s = timed(B, 10000, [&](VkCommandBuffer cb) { vkCmdCopyBuffer(cb, bl.b, bi.b, 1, &four); });
+  s = timed(B, 10000, [&](VkCommandBuffer cb) { vkCmdCopyBuffer(cb, ps[0].bl.b, ps[0].bi.b, 1, &four); });
   printf("4-byte copy B -> A: %6.2f us\n", s * 1e6);
 
   printf("%s\n", failures ? "FAIL" : "ALL OK");
