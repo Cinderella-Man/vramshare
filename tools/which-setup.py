@@ -840,14 +840,14 @@ def main():
                 print(f'  {mark(drv)} NVIDIA\'s own driver (open modules) for RTX 50 P2P; 16 GB cards need static BAR1 '
                       f'({P2P_GUIDE}#which-path-is-yours)')
             else:
-                base = loaded and open_modules and branch == 615
-                print(f'  {mark(drv)} the P2P guide\'s patched driver, built on driver 615 with the open modules: '
+                base = loaded and open_modules and branch == 620
+                print(f'  {mark(drv)} the P2P guide\'s patched driver, built on driver 620 with the open modules: '
                       f'{P2P_GUIDE}/blob/main/docs/procedure.md' +
                       ('' if drv or base else f'; driver {driver or "none"} ({mods} modules) is loaded now'))
                 if not drv and not base:
-                    cmds.append(('driver 615 with the open modules, the base of the P2P guide\'s patched driver '
+                    cmds.append(('driver 620 with the open modules, the base of the P2P guide\'s patched driver '
                                  '(docs/procedure.md step 3; then its steps 4-16)',
-                                 ['sudo apt install -y nvidia-driver-615-open   # not the 595-open Ubuntu recommends',
+                                 ['sudo apt install -y nvidia-driver-620-open   # 620.73.04; from a held 615 see step 17',
                                   'sudo reboot']))
             shim = [p for p in pairs if p.route == 'p2p' and other_chips(p)]
             if box == 'p2p-one' and shim:
@@ -902,9 +902,9 @@ def main():
                       f'the USB-C functions that block the resize' + (f'; still present on {names(usb)}' if usb else ''))
             print('  ' + iommu_line + f' ({VRAMSHARE}/blob/main/docs/machine-setup.md, step 2)')
             page = 'volta-dmabuf.md' if old else 'dmabuf-615.md'
-            branch_ok = (loaded and not open_modules and branch == 580) if old else (branch in (580, 595, 615))
+            branch_ok = (loaded and not open_modules and branch == 580) if old else (branch in (580, 595, 615, 620))
             print(f'  {mark(vramshare)} VRAMShare: one nvidia-drm option, peer_vidmem_dmabuf=1, on NVIDIA\'s ' +
-                  ('closed driver 580 (Volta, Pascal and Maxwell need it)' if old else 'driver 580, 595 or 615') +
+                  ('closed driver 580 (Volta, Pascal and Maxwell need it)' if old else 'driver 580, 595, 615 or 620') +
                   f' ({VRAMSHARE}/blob/main/docs/{page})' +
                   ('' if branch_ok else f'; driver {driver or "none"} ({mods} modules) is loaded now'))
             print(f'  {"[done]" if boot else "[optional]"} VRAMShare\'s nvidia-drm at every boot: its scripts/vramshare-boot '

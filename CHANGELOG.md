@@ -7,6 +7,11 @@
 
 ## 2026-12-11
 
+- **Driver 620.73.04.** Ubuntu's archive no longer has 615.71.09, so the guide installs `nvidia-driver-620-open`. Its
+  manual build of `nvidia-drm` (step 6) now applies VRAMShare's change as a patch to a copy of the installed source,
+  as `vramshare-boot` does; the patch written for 615 fits 620 unchanged. The boot install with CUDA P2P
+  ([boot-install.md](docs/boot-install.md#with-the-p2p-guides-patched-driver-one-build-one-install)) pins the patched driver's 620.73.04 version;
+  there the CUDA layer's check passed on three RTX 3090s. `tools/which-setup.py` names driver 620.
 - `tools/which-setup.py --test --report` prints a report of the machine in the shape the results pages use (cards,
   board, software, each pair), and the issue form "Report your machine" asks for it.
 - **The CUDA layer** ([docs/cuda-layer.md](docs/cuda-layer.md), [tools/cuda-layer](tools/cuda-layer/README.md)):

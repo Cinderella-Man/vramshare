@@ -1,6 +1,6 @@
 <a id="vramshare-on-driver-615-turing-and-newer-cards-of-different-generations"></a>
 <a id="memory-sharing-on-driver-615-an-rtx-2060-and-an-rtx-3060"></a>
-# RTX 20, GTX 16 and newer cards of different generations: the driver 615 steps in detail
+# RTX 20, GTX 16 and newer cards of different generations: the driver 620 and 615 steps in detail
 
 - **What you get:** two cards of different generations copy straight into each other's memory, with no
   [detour through system RAM](glossary.md#the-detour-through-system-ram). Vulkan programs use that directly.
@@ -14,7 +14,8 @@
   the desktop until the next reboot.
 
 The whole path, from the BIOS to your program running, is on one page: [guide.md](guide.md). This page has every
-detail of the driver 615 steps. Come here when a guide step does not fit your machine:
+detail of the steps for Ubuntu's open driver: 620.73.04, which Ubuntu installs now, and 615.71.09, which the examples
+below ran on (Ubuntu's archive no longer has it). Come here when a guide step does not fit your machine:
 
 | Guide step | Its details here |
 |---|---|
@@ -39,21 +40,24 @@ VRAMShare's option in `nvidia-drm` lets Vulkan on one card import the other card
 D1 copies whole files, which fits 615 only. For 595 and other versions, see [dmabuf-drivers.md](dmabuf-drivers.md).
 The numbers: [results/copies.md](results/copies.md).
 
-## D0. Install driver 615.71.09
+<a id="d0-install-driver-6157109"></a>
+## D0. Install driver 620.73.04
 
-This puts Ubuntu's driver 615 on the machine, with its source.
+This puts Ubuntu's driver 620 on the machine, with its source.
 
 First set up the machine: BIOS, IOMMU in passthrough mode, memory windows. [machine-setup.md](machine-setup.md) has
 every step.
 
-Then install Ubuntu's own packages of the 615 branch, with the open kernel modules. They put the driver source in
-`/usr/src/nvidia-615.71.09`, which D1 builds from. `ubuntu-drivers devices` recommends `nvidia-driver-595-open`: do
-not take that one, install the 615 branch by name. Coming from driver 580: first `sudo apt-mark unhold` the 580
-packages and `sudo apt purge` them, as [volta-dmabuf.md V1](volta-dmabuf.md#v1-switch-to-nvidias-closed-580-driver)
-does for 615.
+Then install Ubuntu's own packages of the 620 branch, with the open kernel modules (the package `ubuntu-drivers
+devices` recommends). They put the driver source in `/usr/src/nvidia-620.73.04`, which D1 builds from. Coming from
+driver 580: first `sudo apt-mark unhold` the 580 packages and `sudo apt purge` them, as
+[volta-dmabuf.md V1](volta-dmabuf.md#v1-switch-to-nvidias-closed-580-driver) does. Coming from a held 615.71.09:
+`sudo apt-mark unhold` its packages, then install 620 and remove them in the same command,
+`sudo apt install nvidia-driver-620-open $(dpkg -l | awk '/^ii/ && $2 ~ /615/ {print $2 "-"}')` (apt does not remove
+them by itself).
 
 ```bash
-sudo apt install -y nvidia-driver-615-open
+sudo apt install -y nvidia-driver-620-open
 ```
 
 ```bash
@@ -64,16 +68,16 @@ Check:
 
 ```bash
 cat /proc/driver/nvidia/version
-ls -d /usr/src/nvidia-615.71.09
+ls -d /usr/src/nvidia-620.73.04
 ```
 
-Expected: the first line contains `NVIDIA UNIX Open Kernel Module for x86_64  615.71.09`, and the directory exists.
+Expected: the first line contains `NVIDIA UNIX Open Kernel Module for x86_64  620.73.04`, and the directory exists.
 
 **Hold the driver packages.** The `nvidia-drm` you build in D1 must match the running driver's version exactly. Hold
-every 615 package, so that apt or unattended-upgrades does not move them to a newer release:
+every 620 package, so that apt or unattended-upgrades does not move them to a newer release:
 
 ```bash
-dpkg -l | awk '/^ii/ && $2 ~ /615/ {print $2}' | xargs sudo apt-mark hold
+dpkg -l | awk '/^ii/ && $2 ~ /620/ {print $2}' | xargs sudo apt-mark hold
 ```
 
 Undo it later with `apt-mark unhold`, the same way.
@@ -81,24 +85,27 @@ Undo it later with `apt-mark unhold`, the same way.
 ## D1. Build nvidia-drm with the option
 
 This gives you one file, `nvidia-drm.ko`, with VRAMShare's option in it. The installed driver stays as it is. This
-needs the 615 packages of [D0](#d0-install-driver-6157109). The P2P guide's patched driver is not needed.
+needs the 620 packages of [D0](#d0-install-driver-6157109). The P2P guide's patched driver is not needed.
 
-The commands take a copy of the driver source, apply the build fixes Ubuntu's DKMS applies for your kernel, and put
-the three changed files in. DKMS is the tool that builds the driver for each kernel. On kernel 7.0 the fixes are two:
+The commands take a copy of the driver source, apply the build fixes Ubuntu's DKMS applies for your kernel, and then
+VRAMShare's change, `scripts/boot/peer-vidmem-dmabuf-615.diff` (written for 615; it fits 620 as it is). DKMS is the
+tool that builds the driver for each kernel. On kernel 7.0 the 620 source needs one fix:
 
 ```bash
-cd ~/vramshare   # this repository
-git submodule update --init --depth 1 tools/open-gpu-kernel-modules-615
-grep -E '^PATCH(_MATCH)?\[' /usr/src/nvidia-615.71.09/dkms.conf
-cp -a /usr/src/nvidia-615.71.09 ~/nv615-src
-cd ~/nv615-src
-for p in buildfix_kernel_7.0-dma_buf_invalidate_mappings.patch buildfix_kernel_7.0-cxl_structs.patch; do patch -p1 < patches/$p; done
-cp ~/vramshare/tools/open-gpu-kernel-modules-615/kernel-open/nvidia-drm/{nvidia-drm-gem.c,nvidia-drm-gem-nvkms-memory.c,nvidia-drm-gem-nvkms-memory.h} nvidia-drm/
+grep -E '^PATCH(_MATCH)?\[' /usr/src/nvidia-620.73.04/dkms.conf
+cp -a /usr/src/nvidia-620.73.04 ~/nv620-src
+cd ~/nv620-src
+patch -p1 < patches/buildfix_kernel_7.0-dma_buf_invalidate_mappings.patch
+patch -p2 < ~/vramshare/scripts/boot/peer-vidmem-dmabuf-615.diff
 make -j"$(nproc)" SYSSRC=/lib/modules/$(uname -r)/build modules
 modinfo -F parm nvidia-drm.ko | grep peer
 ```
 
-Expected: a 147 MB checkout, about 30 seconds of build, and
+On driver 615.71.09 the same with `/usr/src/nvidia-615.71.09`, `~/nv615-src` and two fixes:
+`buildfix_kernel_7.0-dma_buf_invalidate_mappings.patch` and `buildfix_kernel_7.0-cxl_structs.patch`. The steps below
+write `~/nv615-src`: use `~/nv620-src` on 620.
+
+Expected: a minute or two of build, and
 `peer_vidmem_dmabuf:Export video memory as dma-bufs another GPU can import (memory sharing through BAR1, not CUDA P2P) (bool)`.
 
 - **Where the fixes come from.** DKMS lists the fixes in `dkms.conf`: `PATCH[n]`, each with the kernels it is for in
@@ -106,8 +113,8 @@ Expected: a 147 MB checkout, about 30 seconds of build, and
 - **Without the kernel 7.0 fixes** the build stops at `nv-linux.h: error: field 'cxlds' has incomplete type`.
 - **With them it can still stop there** in a tree built before for another kernel: its `conftest/` describes the old
   kernel. An outside report hit this with the P2P driver. Run `make SYSSRC=/lib/modules/$(uname -r)/build clean`
-  first, which removes it, or start from a fresh copy of `/usr/src/nvidia-615.71.09`.
-- Ubuntu's fixes do not touch the three files. Only `nvidia-drm.ko` is used; the other modules of this build stay
+  first, which removes it, or start from a fresh copy of `/usr/src/nvidia-620.73.04`.
+- Ubuntu's fixes do not touch the three files VRAMShare's change touches. Only `nvidia-drm.ko` is used; the other modules of this build stay
   unused.
 
 ## D2. Load it (until the next reboot)

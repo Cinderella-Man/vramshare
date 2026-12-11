@@ -105,10 +105,10 @@ sudo reboot
 
 Check: `nvidia-smi` lists both cards with driver 580.178.04, and `/usr/src/nvidia-580.178.04` exists.
 
-**Only Turing or newer cards:** Ubuntu's open driver 615. Install it by name: `ubuntu-drivers` recommends 595.
+**Only Turing or newer cards:** Ubuntu's open driver 620 (the one `ubuntu-drivers` recommends). Install it by name:
 
 ```bash
-sudo apt install -y nvidia-driver-615-open
+sudo apt install -y nvidia-driver-620-open
 ```
 
 ```bash
@@ -118,10 +118,11 @@ sudo reboot
 Then hold its packages, so that no update moves the driver away from the module you build next:
 
 ```bash
-dpkg -l | awk '/^ii/ && $2 ~ /615/ {print $2}' | xargs sudo apt-mark hold
+dpkg -l | awk '/^ii/ && $2 ~ /620/ {print $2}' | xargs sudo apt-mark hold
 ```
 
-Check: `cat /proc/driver/nvidia/version` shows `615.71.09`, and `/usr/src/nvidia-615.71.09` exists.
+Check: `cat /proc/driver/nvidia/version` shows `620.73.04`, and `/usr/src/nvidia-620.73.04` exists. (Ubuntu's archive
+no longer has 615.71.09, which this guide used before: `nvidia-driver-615-open` now installs 620.73.04.)
 
 <a id="6-build-drmshares-nvidia-drm"></a>
 ## 6. Build VRAMShare's nvidia-drm
@@ -141,29 +142,29 @@ make -C ~/nv580-src -j"$(nproc)" SYSSRC=/lib/modules/$(uname -r)/build modules
 modinfo -F parm ~/nv580-src/nvidia-drm.ko | grep peer
 ```
 
-Driver 615 (the two patches are Ubuntu's own build fixes for kernel 7.0):
+Driver 620 (the first patch is Ubuntu's own build fix for kernel 7.0, listed in the source's `dkms.conf`; the second is
+VRAMShare's change, the file written for 615, which fits 620 as it is):
 
 ```bash
-cd ~/vramshare   # this repository
-git submodule update --init --depth 1 tools/open-gpu-kernel-modules-615
-grep -E '^PATCH(_MATCH)?\[' /usr/src/nvidia-615.71.09/dkms.conf
-cp -a /usr/src/nvidia-615.71.09 ~/nv615-src
-cd ~/nv615-src
-for p in buildfix_kernel_7.0-dma_buf_invalidate_mappings.patch buildfix_kernel_7.0-cxl_structs.patch; do patch -p1 < patches/$p; done
-cp ~/vramshare/tools/open-gpu-kernel-modules-615/kernel-open/nvidia-drm/{nvidia-drm-gem.c,nvidia-drm-gem-nvkms-memory.c,nvidia-drm-gem-nvkms-memory.h} nvidia-drm/
+cp -a /usr/src/nvidia-620.73.04 ~/nv620-src
+cd ~/nv620-src
+patch -p1 < patches/buildfix_kernel_7.0-dma_buf_invalidate_mappings.patch
+patch -p2 < ~/vramshare/scripts/boot/peer-vidmem-dmabuf-615.diff
 make -j"$(nproc)" SYSSRC=/lib/modules/$(uname -r)/build modules
 modinfo -F parm nvidia-drm.ko | grep peer
 ```
 
-Expected: about 30 seconds of build, then a line that starts with `peer_vidmem_dmabuf:`. If the 615 build stops at
-`field 'cxlds' has incomplete type`, see [dmabuf-615.md D1](dmabuf-615.md#d1-build-nvidia-drm-with-the-option).
+Expected: a minute or two of build, then a line that starts with `peer_vidmem_dmabuf:`. On an older 615.71.09 install the
+same way works with `/usr/src/nvidia-615.71.09`, its two fixes (`buildfix_kernel_7.0-dma_buf_invalidate_mappings.patch`
+and `buildfix_kernel_7.0-cxl_structs.patch`) and `~/nv615-src`; a build that stops at `field 'cxlds' has incomplete
+type` lacks the second one ([dmabuf-615.md D1](dmabuf-615.md#d1-build-nvidia-drm-with-the-option)).
 
 ## 7. Load it until the next reboot
 
 This swaps the module in by hand, so you can test before anything is installed. A reboot undoes it.
 
 The desktop holds `nvidia-drm`, so it has to stop. The first line makes the machine reboot by itself after a kernel
-crash instead of hanging. Driver 615: `~/nv615-src` in place of `~/nv580-src`.
+crash instead of hanging. Driver 620: `~/nv620-src` in place of `~/nv580-src`.
 
 ```bash
 sudo sysctl kernel.panic=10 kernel.panic_on_oops=1

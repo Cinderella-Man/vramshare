@@ -30,8 +30,8 @@ Find your driver's [branch](glossary.md#driver-580-595-615). "Change to use" is 
 | 590 | none: Ubuntu's 590 packages install 595; NVIDIA's `.run` 590.48.01 | source only: the change applies, not run | 580 version (590 has no GC6 guard either) |
 | 595 | `nvidia-driver-595-open`, 595.99.02 | **works**: RTX 2060 + RTX 3060 | 615 version: branch `615-peer-vidmem-dmabuf` ([`9616483`](https://github.com/Cinderella-Man/open-gpu-kernel-modules/commit/9616483fb515ed5ec93c7499fdda9d5e882c747f)) |
 | 610 | none: Ubuntu's 610 packages install 615; NVIDIA's `.run` and apt repository, 610.57.04 | source only: the change applies, not run | 615 version |
-| 615 | `nvidia-driver-615-open`, 615.71.09 (the P2P guide's driver) | **works**: RTX 2060 + RTX 3060 | 615 version |
-| 620 | none; NVIDIA's apt repository (620.70.10) and `.run` (620.73.04) | source only: the change applies, not run | 615 version |
+| 615 | none any more: Ubuntu's 615 packages install 620 (615.71.09 until late 2026) | **works**: RTX 2060 + RTX 3060 | 615 version |
+| 620 | `nvidia-driver-620-open`, 620.73.04 (the P2P guide's driver) | **works** in the P2P guide's patched 620 build: three RTX 3090s, the CUDA layer's check 0 wrong; with Ubuntu's own 620 modules it builds (with Ubuntu's kernel 7.0 fix), not run yet | 615 version |
 
 Older branch names on 26.04 (575, 570, 560, 550, 535) are transitional packages that install 580. Why each branch
 takes which version: [how-it-works.md](how-it-works.md#which-version-of-the-change-each-driver-takes).

@@ -26,7 +26,8 @@ What to know before you install:
 - It replaces none of the driver's own files. The stock `nvidia-drm` stays where it is.
 - The machine goes back to the stock module by itself whenever VRAMShare's module would not fit.
 - The same command serves NVIDIA's closed driver 580 (Tesla V100, Pascal, Maxwell) and Ubuntu's open 595 and 615
-  (Turing and newer: RTX 20, GTX 16, RTX 30 and later).
+  (Turing and newer: RTX 20, GTX 16, RTX 30 and later). On 620.73.04 it builds the same change (checked on
+  2026-12-11); its install has not yet run there.
 - Tested with four reboots on the closed 580 (a Tesla V100 + RTX 3090 + RTX 2060, Ubuntu 26.04, DKMS). On Ubuntu's
   open 615 it was tested without a reboot: installed on three RTX 3090s, then the module loaded through `modprobe` as
   udev loads it at boot. Details: [Tested](#tested).
@@ -199,16 +200,24 @@ override `nvidia-drm` for the kernel, and each refuses the other. Every step is 
 length (its procedure, steps 1-16).
 
 What it takes: GeForce RTX 30 cards (GA102: RTX 3080, 3080 Ti, 3090, 3090 Ti; other chips are opt-in in the patched
-driver). Ubuntu 26.04 with NVIDIA's open driver 615.71.09 (`nvidia-driver-615-open`). **Above 4G Decoding** on in the
+driver). Ubuntu 26.04 with NVIDIA's open driver 620.73.04 (`nvidia-driver-620-open`). **Above 4G Decoding** on in the
 BIOS, and Resizable BAR on if it offers it. Secure Boot off. The NVIDIA driver out of the initramfs
 ([above](#before-you-start)).
 
-1. **Hold the driver**: the patched modules work only with 615.71.09's user space, and an upgrade would leave them
+1. **Hold the driver**: the patched modules work only with 620.73.04's user space, and an upgrade would leave them
    behind (`nvidia-smi`: "Driver/library version mismatch").
 
    ```bash
-   dpkg -l | awk '/^ii/ && $2 ~ /615/ {print $2}' | xargs sudo apt-mark hold
+   dpkg -l | awk '/^ii/ && $2 ~ /620/ {print $2}' | xargs sudo apt-mark hold
    ```
+
+   Running the earlier 615.71.09 build of this setup? Ubuntu's archive no longer has 615.71.09; the P2P guide's
+   [step 17](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/procedure.md#from-61571-09-to-62073-04)
+   explains the way up, and the steps here then apply as written: move the 615 boot install aside
+   (`sudo contrib/p2p-fallback.sh --yes` in the old tree), release the 615 packages
+   (`dpkg -l | awk '/^ii/ && $2 ~ /615/ {print $2}' | xargs sudo apt-mark unhold`), install 620 removing them in the
+   same command (`sudo apt install nvidia-driver-620-open $(dpkg -l | awk '/^ii/ && $2 ~ /615/ {print $2 "-"}')`),
+   hold the 620 packages, reboot, and continue with step 4 in a fresh clone.
 
 2. **[IOMMU](glossary.md#iommu-passthrough-iommupt) in passthrough**: add `iommu=pt` (Intel:
    `intel_iommu=on iommu=pt`) to `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub`, then `sudo update-grub`.
@@ -243,8 +252,8 @@ BIOS, and Resizable BAR on if it offers it. Secure Boot off. The NVIDIA driver o
    ```bash
    sudo apt install pahole build-essential linux-headers-$(uname -r)
    git clone https://github.com/Cinderella-Man/geforce-dynbar1-p2p.git ~/geforce-dynbar1-p2p && cd ~/geforce-dynbar1-p2p
-   git checkout 13533a2e3beb2bfed640f3552d5072f81fe37319
-   patch -p1 < ~/vramshare/scripts/boot/peer-vidmem-dmabuf-615.diff     # -p1 at the root of a driver tree
+   git checkout cfcccdcdfaaf35382aaf445d849cee5285ba4913
+   patch -p1 < ~/vramshare/scripts/boot/peer-vidmem-dmabuf-615.diff     # -p1 at the root of a driver tree; the 615 file fits 620
    make modules -j"$(nproc)" && (cd kernel-open && sha256sum nvidia*.ko > SHA256SUMS)
    modinfo -p kernel-open/nvidia-drm.ko | grep peer_vidmem_dmabuf      # it must print the option
    printf 'GPUS="%s"\nOUT="%s"\n' "$(lspci -D -d 10de::0300 | awk '{print $1}' | xargs)" "$PWD/kernel-open" >> contrib/config.sh
@@ -272,7 +281,7 @@ BIOS, and Resizable BAR on if it offers it. Secure Boot off. The NVIDIA driver o
    ```
 
 6. **Install it for every boot**, dry run first (it refuses while the initramfs carries an NVIDIA module, and warns
-   when 615 packages are not held), and reboot:
+   when 620 packages are not held), and reboot:
 
    ```bash
    sudo contrib/p2p-install.sh --dry-run
@@ -318,6 +327,12 @@ geforce-bar1-resize enlarged the three cards before the driver loaded, the build
 
 A program then used both: CUDA P2P stores between the cards and the NCCL fork's VRAMShare buffers (`nvidia_drm`
 exports, 16 MiB each).
+
+On driver 620.73.04, the same machine on 2026-12-11 (kernel 7.0.0-48), coming from the 615 install by the way in
+step 1: the build at `cfcccdc` with this change, loaded by hand, `ALL PASS` on all three pairs; the install and one
+reboot: the build loaded once from `updates/p2p` with `peer_vidmem_dmabuf` `Y`, `p2p-check.sh` `SETUP OK`, `topo
+-p2p r` `OK` on every pair, 0 Xid; then the [CUDA layer](cuda-layer.md)'s `check.sh` passed on it (sharing,
+`cudaIpc`, copies and NVIDIA's NCCL across the three cards, 0 wrong).
 
 The rebuild for a new kernel and the build for a kernel by name were both run on 2026-11-30 on the same machine,
 with its second installed kernel standing in for a new one: the stock driver on it as said above, the build back
