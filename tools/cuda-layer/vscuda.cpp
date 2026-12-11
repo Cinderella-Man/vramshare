@@ -24,6 +24,7 @@
 //   cuMemAlloc (cudaMalloc) on a card the layer      Vulkan memory, mapped through CUDA's VMM at an address of the
 //     carries                                        layer's (rounded up to 2 MiB), kept in the same bookkeeping as
 //                                                    cuMemCreate's (so NCCL can share it too)
+//   cuPointerGetAttribute(s)                         "cudaIpc-capable" for those addresses (NVIDIA says no: VMM memory)
 //   cuMemFree, cuMemGetAddressRange                  for those addresses (the range: the size asked for; to NCCL the
 //                                                    mapped size, which its registration of user buffers reserves)
 //   cuIpcGetMemHandle                                a handle naming this process and the allocation; the first one
@@ -1968,6 +1969,35 @@ VS_EXPORT CUresult cuMemPoolTrimTo(CUmemoryPool pool, size_t keep) {
   return r_poolTrimTo(pool, keep);
 }
 
+// The layer's stage 2 memory is VMM memory under the hood, so NVIDIA answers "not cudaIpc-capable" for it, while the
+// layer's own cuIpcGetMemHandle shares it. A caller that asks before sharing (UCX's cuda_ipc, under NIXL and vLLM's KV
+// transfer) would then not share it at all. For the layer's allocations the answer is "capable". The attribute is "a
+// boolean" of unstated width: NVIDIA's call writes its zero first, and only the first byte is set (1 at any width).
+static bool vs_ipc_capable(CUdeviceptr p) {
+  if (!g_ipc) return false;
+  std::lock_guard<std::recursive_mutex> lk(g_mu);
+  return malloc_at(p) != g_malloc.end();
+}
+VS_EXPORT CUresult cuPointerGetAttribute(void* data, CUpointer_attribute a, CUdeviceptr p) {
+  CUresult r = r_cuPointerGetAttribute(data, a, p);
+  if (r == CUDA_SUCCESS && data && a == CU_POINTER_ATTRIBUTE_IS_LEGACY_CUDA_IPC_CAPABLE && vs_ipc_capable(p)) {
+    *(unsigned char*)data = 1;
+    dbg("cuPointerGetAttribute(IS_LEGACY_CUDA_IPC_CAPABLE, 0x%llx): 1, the layer's memory", (unsigned long long)p);
+  }
+  return r;
+}
+VS_EXPORT CUresult cuPointerGetAttributes(unsigned int n, CUpointer_attribute* a, void** data, CUdeviceptr p) {
+  if (!r_ptrAttrs) return CUDA_ERROR_NOT_SUPPORTED;
+  CUresult r = r_ptrAttrs(n, a, data, p);
+  if (r != CUDA_SUCCESS || !a || !data) return r;
+  for (unsigned int i = 0; i < n; i++)
+    if (a[i] == CU_POINTER_ATTRIBUTE_IS_LEGACY_CUDA_IPC_CAPABLE && data[i] && vs_ipc_capable(p)) {
+      *(unsigned char*)data[i] = 1;
+      dbg("cuPointerGetAttributes(IS_LEGACY_CUDA_IPC_CAPABLE, 0x%llx): 1, the layer's memory", (unsigned long long)p);
+    }
+  return r;
+}
+
 VS_EXPORT CUresult cuMemGetAddressRange_v2(CUdeviceptr* pbase, size_t* psize, CUdeviceptr dptr) {
   {
     std::lock_guard<std::recursive_mutex> lk(g_mu);
@@ -2803,6 +2833,8 @@ void* hook_for(void* realFn) {
     {(void*)r_cuMemAlloc_v2, (void*)&cuMemAlloc_v2},
     {(void*)r_cuMemFree_v2, (void*)&cuMemFree_v2},
     {(void*)r_cuMemGetAddressRange_v2, (void*)&cuMemGetAddressRange_v2},
+    {(void*)r_cuPointerGetAttribute, (void*)&cuPointerGetAttribute},
+    {(void*)r_ptrAttrs, (void*)&cuPointerGetAttributes},
     {(void*)r_cuIpcGetMemHandle, (void*)&cuIpcGetMemHandle},
     {(void*)r_cuIpcOpenMemHandle_v2, (void*)&cuIpcOpenMemHandle_v2},
     {r_ipcOpenV1, (void*)&cuIpcOpenMemHandle_v2},
