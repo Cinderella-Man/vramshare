@@ -23,7 +23,8 @@
  * amdgpu/KFD): KFD maps an import without its COHERENT/UNCACHED flags, so on GFX10/11 the pages get MTYPE NC and the
  * AMD card's L2 (write-back) keeps its writes, which reach the NVIDIA card in eviction order, after the flag that
  * says they are there (found with an RX 6800, gfx1030; the RX 400/500 have no per-page cache type). A kretprobe on
- * gmc_v10_0_get_vm_pte / gmc_v11_0_get_vm_pte(adev, vm, bo, vm_flags, *flags) sets MTYPE UC in the PTE flags of
+ * gmc_v10_0_get_vm_pte / gmc_v11_0_get_vm_pte / gmc_v12_0_get_vm_pte(adev, vm, bo, vm_flags, *flags) sets MTYPE UC
+ * (GFX10/11: bits 48-50; GFX12, the RX 9000 and Radeon AI PRO R9700: bits 54-55) in the PTE flags of
  * buffers that nvidia_drm exported. amdgpu_bo's offset of its ttm_buffer_object is private: the build reads it
  * from the running kernel's BTF (gen-offsets.sh, pahole) into amdgpu_offsets.h.
  *
@@ -68,7 +69,9 @@ static struct kprobe amdgpu_nv_peer_kp = {
 
 #define PTE_MTYPE_NV10_SHIFT 48 /* AMDGPU_PTE_MTYPE_NV10, GFX10 and GFX11 */
 #define PTE_MTYPE_NV10_MASK (7ULL << PTE_MTYPE_NV10_SHIFT)
-#define MTYPE_UC 3ULL
+#define PTE_MTYPE_GFX12_SHIFT 54 /* AMDGPU_PTE_MTYPE_GFX12, GFX12 (RX 9000, Radeon AI PRO R9700): two bits */
+#define PTE_MTYPE_GFX12_MASK (3ULL << PTE_MTYPE_GFX12_SHIFT)
+#define MTYPE_UC 3ULL /* the same value in GFX10, GFX11 and GFX12's MTYPE enums */
 
 /* Is this amdgpu_bo an import of a dma-buf that nvidia_drm exported? */
 static bool nv_import(void *bo)
@@ -106,10 +109,22 @@ static int nv_pte_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	return 0;
 }
 
+static int nv_pte_ret12(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct pte_call *c = (void *)ri->data;
+
+	*c->flags = (*c->flags & ~PTE_MTYPE_GFX12_MASK) | (MTYPE_UC << PTE_MTYPE_GFX12_SHIFT);
+	if (atomic_inc_return(&uncached) <= 4)
+		pr_info("amdgpu_nv_peer: an import of NVIDIA VRAM mapped uncached (GFX12 MTYPE UC)\n");
+	return 0;
+}
+
 static struct kretprobe nv_pte_krp[] = {
 	{ .kp.symbol_name = "gmc_v10_0_get_vm_pte", .entry_handler = nv_pte_entry, .handler = nv_pte_ret,
 	  .data_size = sizeof(struct pte_call), .maxactive = 64 },
 	{ .kp.symbol_name = "gmc_v11_0_get_vm_pte", .entry_handler = nv_pte_entry, .handler = nv_pte_ret,
+	  .data_size = sizeof(struct pte_call), .maxactive = 64 },
+	{ .kp.symbol_name = "gmc_v12_0_get_vm_pte", .entry_handler = nv_pte_entry, .handler = nv_pte_ret12,
 	  .data_size = sizeof(struct pte_call), .maxactive = 64 },
 };
 static bool nv_pte_on[ARRAY_SIZE(nv_pte_krp)];
@@ -129,7 +144,7 @@ static int __init amdgpu_nv_peer_init(void)
 	}
 	pr_info("amdgpu_nv_peer: NVIDIA importers of amdgpu dma-bufs get VRAM (peer2peer) where amdgpu allows P2P\n");
 	if (!NV_PTE_HOOK)
-		pr_warn("amdgpu_nv_peer: built without BTF (pahole): on an RX 6000/7000 card, its writes into NVIDIA VRAM can arrive out of order; install pahole (dwarves) and rebuild\n");
+		pr_warn("amdgpu_nv_peer: built without BTF (pahole): on an RX 6000/7000/9000 card, its writes into NVIDIA VRAM can arrive out of order; install pahole (dwarves) and rebuild\n");
 	for (size_t i = 0; NV_PTE_HOOK && i < ARRAY_SIZE(nv_pte_krp); i++) {
 		nv_pte_on[i] = register_kretprobe(&nv_pte_krp[i]) == 0;
 		if (nv_pte_on[i])
