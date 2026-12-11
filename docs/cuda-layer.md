@@ -25,6 +25,7 @@ a stock driver real P2P's speed. Three cards need one NCCL setting for it ([step
 | **llama.cpp** built with NCCL, `-sm tensor` | prompts 26 % faster, generation 8 % (three cards) | prompts 13 % faster, generation 6 % |
 | **Moving a tensor to the other card** (PyTorch's `.to()`, `cudaMemcpyPeer`) | 2.2 times as fast between two CPU-lane slots, 1.6 times with a card behind the chipset | right in every mode |
 | **NCCL itself** (one all-reduce) | 12-21 % less time on two CPU-lane cards, 23-38 % with the chipset card, 27-53 % on three | 15-28 % faster |
+| **Video upscaling** (SeedVR2 7B, which runs in ComfyUI, with its model kept on the second card) | the upscaling in 12-34 % less time than with the model in system RAM, as over real P2P; the whole clip 3-13 % sooner ([two cards, stock driver 620](results/cuda-layer.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works)) | not measured |
 
 What does not get faster:
 
@@ -32,6 +33,8 @@ What does not get faster:
   waits mostly on each card's own memory, not on the exchange.
 - **llama.cpp's prompts on slow slots**: on the V100 + RTX 3090, each in a PCIe 3.0 x4 slot, the
   [NCCL fork](nccl.md) is 8-9 % faster on prompts than the layer. Its own route uses the cards' copy engines.
+- **Video upscaling's encoding and decoding of the frames**: SeedVR2 runs them on the working card alone, so only its
+  upscaling gains. A 33-frame clip finished 3-6 % sooner, a 99-frame clip 13 %.
 - **Small messages**: the NCCL fork's kernels finish 4-256 KiB all-reduces 24-45 % sooner than NCCL over real P2P.
   The layer gives NVIDIA's NCCL real P2P's speed, not more.
 

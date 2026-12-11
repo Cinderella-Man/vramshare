@@ -6,13 +6,15 @@
 - **In short:** on GeForce cards with NVIDIA's stock driver the layer gave programs real P2P's speed: GPT training
   10 % faster on two RTX 3090s and 30 % on three, vLLM 10-39 %, llama.cpp's prompts 26 %, with every checked answer
   the same. On a Tesla V100 + RTX 3090 with the closed driver 580, NVIDIA's NCCL ran 15-28 % faster and llama.cpp's
-  prompts 13 %.
+  prompts 13 %. SeedVR2's video upscaling, with its model kept on the second card, took 12-34 % less time than with
+  the model in system RAM, as over real P2P.
 - **Who it is for:** you own cards like these and want to know what to expect, or you want the number behind a claim.
 
 | Cards | Driver | Result |
 |---|---|---|
 | [Three RTX 3090s, X570](#three-rtx-3090s-x570-nvidias-stock-driver-615-works) | NVIDIA's stock open 615 | **works**: real P2P's speed, three hours of load |
 | [Tesla V100, RTX 3090 and RTX 2060, B550](#tesla-v100-rtx-3090-and-rtx-2060-b550-nvidias-closed-driver-580-works) | NVIDIA's closed 580 | **works**: 15-28 % faster than system RAM |
+| [Two RTX 3090s, X570: SeedVR2](#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works) | NVIDIA's stock open 620 | **works**: video upscaling in 12-34 % less time than with the model in system RAM |
 
 ## Three RTX 3090s, X570, NVIDIA's stock driver 615 (works)
 
@@ -112,3 +114,60 @@ of user buffers hung on the size the layer first reported; fixed. Turing's Vulka
 a plain allocation above 64 MiB; the layer now asks for dedicated allocations, which are not slower.
 
 **Not tested:** vLLM through the layer on this pair (vLLM on a V100 needs its own build); hours of load.
+
+## Two RTX 3090s, X570, NVIDIA's stock driver 620: SeedVR2 with its blocks on the second card (works)
+
+**In short:** SeedVR2 is a video upscaler that runs in ComfyUI. Its BlockSwap option keeps the model's blocks off the
+working card and brings each one in when it is needed. With the blocks on the second RTX 3090 and the layer in front,
+the upscaling took 12-34 % less time than with the blocks in system RAM, as fast as over real CUDA P2P. Every output
+video was the same, bit for bit.
+
+| | |
+|---|---|
+| Cards | two RTX 3090 24 GB on CPU lanes (PCIe 4.0 x8 each): one does the work, the other holds the model's blocks; a third RTX 3090 stayed idle |
+| Board | Gigabyte X570 AORUS ULTRA, Ryzen 9 5900X, 121 GB RAM; memory window 32 GB (geforce-bar1-resize); each card capped at 250 W |
+| Software | Ubuntu 26.04, kernel 7.0.0-48, Ubuntu's `nvidia-driver-620-open` 620.73.04 with VRAMShare's `nvidia-drm`; ComfyUI 0.48.0 with the SeedVR2 node ([numz/ComfyUI-SeedVR2_VideoUpscaler](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler) `f736211`), PyTorch 2.14.1; the layer built from this repository |
+| Who, when | our test machine, 2026-12-11 |
+
+**Result.** SeedVR2's 7B model (fp16, 15 GB) with all 36 of its blocks parked, upscaling a 480x272 clip, 33 frames per
+batch, through SeedVR2's own command line (the code its ComfyUI node runs). Each cell gives SeedVR2's three phases in
+seconds, as it logs them: encoding the frames / upscaling / decoding the frames. Only the upscaling moves blocks. "Real
+P2P" is the P2P guide's patched driver on the same cards, the same day.
+
+| Clip | Blocks in system RAM | Blocks on the second card, without the layer | **Through the layer** | Real P2P |
+|---|---|---|---|---|
+| 720p, 33 frames | 7.3 / 16.7 / 17.2 | 7.3 / 16.0 / 17.2 | **7.3 / 13.4 / 17.2** | 7.3 / 13.1 / 17.2 |
+| 1080p, 33 frames (tiled encoding and decoding) | 19.1 / 25.5 / 46.1 | 19.2 / 25.1 / 46.2 | **19.2 / 22.5 / 46.1** | 19.1 / 22.2 / 46.1 |
+| 720p, 99 frames (three batches) | 21.3 / 50.6 / 51.2 | 21.3 / 41.2 / 51.2 | **21.4 / 33.4 / 51.2** | 21.3 / 32.4 / 51.2 |
+| The whole run, model loading included: 720p / 1080p / 99 frames | 48 / 99 / 132 s | 47 / 99 / 122 s | **45 / 96 / 115 s** | 44 / 95 / 113 s |
+
+- **The upscaling: 20 % less time at 720p, 12 % at 1080p, 34 % on the 99-frame clip.** A longer clip moves the blocks
+  more often for the same work, so it gains more.
+- **The whole clip finished 3-13 % sooner.** Encoding and decoding the frames run on the working card alone and do not
+  change. On a 33-frame clip they are most of the time.
+- **Without the layer, the second card was barely better than system RAM** (16.0 against 16.7 s at 720p): the stock
+  driver copies between the cards through system RAM.
+- **Why park at all:** at 1080p the 7B model does not fit one 24 GB card (out of memory while upscaling). At 720p it
+  fits, but parking on the second card was faster than not parking (13.4 against 19.2 s): the whole model nearly
+  fills the card.
+- **Checks**: every output video bit for bit the same in every column, and the same as without parking at 720p. The
+  layer's log showed its route for the copies. 0 driver errors.
+
+The run through the layer (the layer's folder as in [cuda-layer.md](../cuda-layer.md), the card numbers yours):
+
+```bash
+LD_LIBRARY_PATH=~/vramshare/tools/cuda-layer/lib VRAMSHARE_CUDA_IPC=1 CUDA_DEVICE_ORDER=PCI_BUS_ID \
+  python custom_nodes/seedvr2_videoupscaler/inference_cli.py clip.mp4 --output out.mp4 \
+  --dit_model seedvr2_ema_7b_fp16.safetensors --resolution 720 --batch_size 33 \
+  --cuda_device 0 --dit_offload_device cuda:1 --blocks_to_swap 36
+```
+
+**On the way:** the first runs through the layer ran out of memory while decoding (3 of 4 runs). The layer then kept
+the memory free, but encoding and decoding ran 45 % slower. The cause was SeedVR2's choice of PyTorch's
+`cudaMallocAsync` allocator, which the layer served from a pool of its own. The layer now leaves that memory to
+NVIDIA's own pool and still sends the copies between cards through VRAMShare ([changelog](../../CHANGELOG.md),
+2026-12-11). Every number above is with the current layer.
+
+**Not tested:** a smaller working card (12-16 GB), the case BlockSwap is for; SeedVR2's 3B model; ComfyUI's own
+interface (the command line runs the same code); other models that park blocks on another card; a card behind the
+chipset holding the blocks; the Tesla V100 + RTX 3090.

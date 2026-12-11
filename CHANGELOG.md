@@ -7,6 +7,9 @@
 
 ## 2026-12-11
 
+- Results: [SeedVR2's video upscaling through the CUDA layer](docs/results/cuda-layer.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works),
+  on two RTX 3090s with the stock driver. With the model's blocks kept on the second card, the upscaling took
+  12-34 % less time than with them in system RAM, as over real P2P; the whole clip finished 3-13 % sooner.
 - PyTorch programs on `cudaMallocAsync` (SeedVR2's command line chooses it) run at full speed through the CUDA
   layer, and their copies between cards still go through VRAMShare. The layer leaves that memory to NVIDIA's own pool
   and sends a copy between cards through a small buffer of its own on the receiving card. Before, it served
