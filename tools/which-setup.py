@@ -927,6 +927,9 @@ def main():
             print('  The fork checks every pair before using it (a pair that fails goes through system RAM) and picks '
                   'read or write mode by itself (read mode only when every pair of the job\'s cards reads faster); '
                   'NCCL_DEBUG=INFO says "via VRAM" and what it chose.')
+            print(f'  Or, for PyTorch and vLLM with NVIDIA\'s own NCCL (no fork): VRAMShare\'s CUDA layer, one library '
+                  f'first in LD_LIBRARY_PATH ({VRAMSHARE}/blob/main/docs/cuda-layer.md); NCCL_DEBUG=INFO says '
+                  f'"via P2P/CUMEM". The fork stays faster for llama.cpp\'s prompts on slow slots.')
         for p in pairs:
             if p.route == 'p2p-580':
                 print(f'  {p.a.label} + {p.b.label} ({p.a.arch}): CUDA P2P on NVIDIA\'s 580 with the IOMMU in '
