@@ -36,6 +36,7 @@
 | Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | Tesla V100 32 GB, RTX 2060 6 GB | as the twelfth, the V100 in place of the GTX 1650 SUPER, GSP on | the V100 and the RTX 2060 together beside the AMD cards (three mixes) | 2026-12-10 | works | [thirteenth](#tesla-v100-rtx-2060-rx-6800-xt-rx-470) |
 | Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | RTX 3060 12 GB, RTX 3090 24 GB | as the thirteenth, the RTX 3060 and RTX 3090 in place of the V100 and the RTX 2060 | every mix of the four (nine) | 2026-12-10 | works | [fourteenth](#rtx-3060-rtx-3090-rx-6800-xt-rx-470) |
 | Radeon AI PRO R9700 32 GB | RTX 3090 Ti 24 GB | both on CPU lanes: the R9700 PCIe 5.0 x8, the RTX 3090 Ti PCIe 4.0 x8; Ryzen 9 9950X | a reader's machine: memory sharing both ways, AMD video memory as storage, HIP kernels on the NVIDIA card's memory | 2026-12-11 | works | [fifteenth](#r9700-rtx-3090-ti) |
+| Radeon RX 6800 XT 16 GB | RTX 3060 12 GB | the RTX 3060 on the CPU slot's splitter, PCIe 3.0 x4; the RX 6800 XT behind the chipset, PCIe 3.0 x4; 8 GB of RAM | SeedVR2's 7B model (15.6 GB) parked on the RX 6800 XT for the RTX 3060: faster than from the NVMe | 2026-12-11 | works | [sixteenth](#rtx-3060-rx-6800-xt-seedvr2) |
 
 <a id="radeon-rx-470--rtx-3080-12-gb"></a>
 ## Radeon RX 470 + RTX 3080 12 GB, AMD B550 board (works with limits)
@@ -1320,3 +1321,52 @@ route between the cards at about 13-14 GB/s.
 
 **Not tested:** PyTorch, vLLM and llama.cpp across the pair; the NCCL bridge; the RX 9060 and RX 9070 cards (the same
 chip family). Our test machines have no RDNA 4 card; the change still passes there on the RX 6800 XT.
+
+<a id="rtx-3060-rx-6800-xt-seedvr2"></a>
+## RTX 3060 + Radeon RX 6800 XT: SeedVR2's model parked on the Radeon (works)
+
+**In short:** SeedVR2, ComfyUI's video upscaler, with its 7B model (15.6 GB of weights) on an RTX 3060 12 GB in a
+machine with 8 GB of RAM: the model fits neither. With its blocks parked on a Radeon RX 6800 XT and the Radeon writing
+each one into the RTX 3060 when it is needed, the upscaling took 19.3 s per batch, against 28.5 s with the blocks
+read from the NVMe and 29.3 s with them on an RTX 3090 on NVIDIA's own driver. Every output was the same, bit for bit.
+
+| | |
+|---|---|
+| Cards | RTX 3060 12 GB on the CPU slot's x4x4x4x4 splitter (PCIe 3.0 x4), doing the work; Radeon RX 6800 XT 16 GB behind the chipset (PCIe 3.0 x4), holding the blocks; an RTX 3090 on the splitter for the comparison |
+| Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB of RAM, 4 GB of swap, an NVMe SSD |
+| Software | Ubuntu 26.04, kernel 7.0.0-44, NVIDIA's closed 580.178.04 with VRAMShare's `nvidia-drm` (peer_vidmem_dmabuf=1, for the Radeon writing); `amdgpu_nv_peer`; Mesa's RADV; PyTorch 2.14.1; ComfyUI 0.48.0 with SeedVR2 `f736211` and [our four patches](https://github.com/Cinderella-Man/patches/tree/main/numz/ComfyUI-SeedVR2_VideoUpscaler); [`tools/amd/park`](../amd.md#park-a-models-weights-on-the-amd-card) |
+| Who, when | our test machine, 2026-12-11 |
+
+**Result.** A 480x272 clip upscaled to 720p, 33 frames per batch, all 36 blocks swapped, VAE in 512 px tiles, the
+model loaded while the VAE encodes (patch 0002). Seconds:
+
+| Blocks held by | upscaling | whole run | 99 frames: upscaling / whole run |
+|---|---|---|---|
+| **the RX 6800 XT, written into the RTX 3060 by the Radeon** | **19.3, 19.3** | **102, 104** | **57.4 / 287** |
+| the NVMe, memory-mapped | 27.9, 28.5 | 110, 111 | 83.8 / 310 |
+| the RTX 3090, NVIDIA's own driver (copies staged through RAM) | 29.3 | 112 | |
+| the RX 6800 XT, read by the RTX 3060 | 34.0, 34.1 | 116-119 | 100.5 / 330 |
+
+- **The RTX 3060's own computation takes about 19 s per batch**: with the Radeon writing, the blocks arrive before
+  they are needed. Every other place kept the 3060 waiting, the NVMe too.
+- **Reading across the chipset is slow, writing is not**: the RTX 3060 read the Radeon's memory at 1.04 GiB/s, the
+  Radeon wrote into the RTX 3060 at 2.98 GiB/s (`park_test.py`, a block's 465 MiB; every byte checked). Under the
+  3060's own load a block's reads took 748 ms, the Radeon's writes 584 ms, the 3060's matmuls 558.
+- **The NVMe column needs our patch 0001 too**: SeedVR2 as released copies every block back into RAM after it runs,
+  more than 8 GB of RAM can hold (not tried). The Radeon column needs patch 0003 and this repository's library.
+- **Checks**: every output video the same, bit for bit, whichever place held the blocks (md5 2014c393 at 33 frames,
+  a66e02c9 at 99). 0 driver errors (Xid), 0 GPU faults, no kernel oops.
+
+**On the way:**
+- The model did not load at all, with any offload device: SeedVR2 maps the 16.5 GB model file whole, which Linux
+  refuses on 8 GB of RAM and 4 GB of swap by default. Every run here used `vm.overcommit_memory=1` (the file is only
+  read).
+- At first the RTX 3060 read the parked blocks itself: 34 s per batch, slower than the NVMe. Locking its clocks
+  changed nothing (it stayed at PCIe 3.0); reads crossing the chipset are slow. The Radeon writing instead made it
+  the fastest.
+- SeedVR2's decoding at 720p in its default 1024 px tiles ran the RTX 3060 out of memory: 512 px tiles.
+- A 99-frame run with the Radeon ended at about 640 MB of free RAM, 1 GB less than with the RTX 3090 holding the
+  blocks. Not explained yet.
+
+**Not tested:** the Radeon on CPU lanes; other models or programs; ComfyUI's own interface (the command line runs the
+same code); another AMD card; a machine with more RAM (where RAM itself would hold the model).

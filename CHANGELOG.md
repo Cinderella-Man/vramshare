@@ -7,6 +7,13 @@
 
 ## 2026-12-11
 
+- `tools/amd/park`: a spare AMD card holds a model's weights for the NVIDIA card that runs it, and writes each part
+  into the NVIDIA card when it is needed ([amd.md](docs/amd.md#park-a-models-weights-on-the-amd-card)). Results:
+  [SeedVR2's 7B model on an RTX 3060 + RX 6800 XT with 8 GB of RAM](docs/results/amd.md#rtx-3060-rx-6800-xt-seedvr2),
+  upscaling 19.3 s per batch against 28.5 from the NVMe.
+- Results: SeedVR2 with two more patches (the model loaded while the VAE encodes; the VAE's tiles shared with the
+  other cards): through the CUDA layer the upscaling at 720p in 7.4 s, 13.4 as released
+  ([cuda-layer results](docs/results/cuda-layer.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works)).
 - Results: [SeedVR2 with a faster BlockSwap](docs/results/cuda-layer.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works).
   A patch for SeedVR2 copies the next block in while the current one computes and drops the copy back: upscaling from
   system RAM in half the time, from the second card 18 % less (through the layer with `backend:native`, as over real

@@ -187,6 +187,14 @@ layer acting on every pair (as on the stock driver above), outputs bit for bit t
   second card first has to receive the whole model, and about 15 % slower per further batch. The second card is for a
   machine whose RAM cannot hold the model.
 
+**With the model loaded while the VAE encodes, and the VAE on all the cards (later that evening).** Two more patches
+in the same place: the model goes to the second card while SeedVR2 encodes the frames, so the upscaling no longer
+starts with a wait; and the VAE's tiles are shared with the other cards. Through the layer with `backend:native`, at
+720p: the upscaling 7.4 s (10.8 with the first patch alone, 13.4 as released), the whole run 39 s, the output the
+same. The second card is ahead of system RAM again (8.8 s). Sharing the VAE's tiles was measured over real P2P only
+(720p 41 → 31 s, 1080p 91 → 61 s, outputs the same as one card with the same tiles); through the layer it is not
+tested.
+
 **Not tested:** a smaller working card (12-16 GB), the case BlockSwap is for; SeedVR2's 3B model; ComfyUI's own
 interface (the command line runs the same code); other models that park blocks on another card; a card behind the
 chipset holding the blocks; the Tesla V100 + RTX 3090.

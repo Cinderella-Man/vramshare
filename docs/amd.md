@@ -28,6 +28,11 @@ fits your NVIDIA card runs fastest on that card alone. Every number, with its se
 system RAM, and 30 to 55 times faster than an NVMe SSD ([what it gets you](#what-it-gets-you)). No lookup program
 uses it yet: a program needs a few lines of code for it ([how](#for-program-authors)).
 
+**A spare AMD card holding a model's weights.** A program that keeps part of a model off the NVIDIA card can keep it
+on the AMD card instead of in system RAM: an RTX 3060 12 GB with 8 GB of RAM upscaled video with SeedVR2's 7B model
+(15.6 GB of weights) in 19 s per batch with them on a Radeon RX 6800 XT, against 28.5 s streaming them from the NVMe
+([how](#park-a-models-weights-on-the-amd-card)).
+
 <a id="which-amd-card"></a>
 ## Will it work with my AMD card?
 
@@ -519,6 +524,58 @@ the rest.
 - **Not tested on this pair:** Strata (it runs all cards in one process), SGLang, DeepSpeed (it ran only with two
   NVIDIA cards in the library's test mode), fp8.
 
+<a id="park-a-models-weights-on-the-amd-card"></a>
+## Park a model's weights on the AMD card
+
+- **What you get:** a model too big for your NVIDIA card, and for your RAM, keeps the part that does not fit in the
+  AMD card's memory. The NVIDIA card computes; before each part is needed, the AMD card writes it into the NVIDIA
+  card. Measured with SeedVR2, ComfyUI's video upscaler: an RTX 3060 12 GB and a Radeon RX 6800 XT 16 GB, 8 GB of
+  RAM, the 7B model (15.6 GB). The upscaling took 19.3 s per batch, against 28.5 s with the weights read from the NVMe
+  and 29.3 s with them on an RTX 3090 on NVIDIA's own driver ([the report](results/amd.md#rtx-3060-rx-6800-xt-seedvr2)).
+- **Who it is for:** you run a program that swaps a model's blocks in and out (SeedVR2's BlockSwap now; anything in
+  PyTorch can use the same library), and you have a spare AMD card.
+- **What you need first:** [Try it](#try-it) steps 1 to 4 done (the module for AMD's driver loaded, the AMD card
+  kept awake); VRAMShare's `nvidia-drm` option on ([guide.md](guide.md), steps 6 and 7) for the fast direction; CUDA's
+  toolkit, the Vulkan headers and a CUDA PyTorch.
+
+1. **Build the library.** One command, in the repository:
+   ```bash
+   g++ -O2 -std=c++17 -fPIC -shared tools/amd/park/vramshare_park.cpp -o tools/amd/park/libvramshare_park.so \
+     -I/usr/local/cuda/include -lcuda -lvulkan
+   ```
+   Expected: no output, and `tools/amd/park/libvramshare_park.so` exists.
+2. **Check it on your cards.** With the Python that has PyTorch:
+   ```bash
+   python3 tools/amd/park/park_test.py 0 2
+   ```
+   It parks tensors of odd sizes and 2 GiB on the first AMD card, reads them back on CUDA card 0 and compares every
+   byte, then times both directions. Expected: `RESULT ALL OK` and a line `pushed by the AMD card` with its speed. If
+   it says `push: not available`, VRAMShare's `nvidia-drm` option is off: parking still works, the NVIDIA card then
+   reads the AMD card's memory itself, which is slow when either card sits behind the chipset (1.0 against 3.0 GiB/s
+   on our machine).
+3. **Use it in SeedVR2.** Apply the
+   [SeedVR2 patches](https://github.com/Cinderella-Man/patches/tree/main/numz/ComfyUI-SeedVR2_VideoUpscaler) and start
+   SeedVR2 with the offload device `cpu`, the parking switch and the library's folder:
+   ```bash
+   SEEDVR2_BLOCKSWAP_PARK=amd PYTHONPATH=~/vramshare/tools/amd/park \
+     python custom_nodes/seedvr2_videoupscaler/inference_cli.py clip.mp4 --output out.mp4 \
+     --dit_model seedvr2_ema_7b_fp16.safetensors --resolution 720 --batch_size 33 \
+     --cuda_device 0 --dit_offload_device cpu --blocks_to_swap 36 \
+     --vae_encode_tiled --vae_decode_tiled --vae_encode_tile_size 512 --vae_decode_tile_size 512
+   ```
+   Expected in SeedVR2's log: `15581MB parked on AMD Radeon RX 6800 XT (RADV NAVI21), pushed by it`. The 512 px tiles
+   are for a 12 GB card at 720p: SeedVR2's default 1024 px decoding ran it out of memory.
+
+**Limits:**
+- **With less RAM and swap than the model file, Linux refuses to load the model at all** (`unable to mmap ... Cannot
+  allocate memory`), with any offload device: SeedVR2 maps the whole file. `sudo sysctl vm.overcommit_memory=1` for
+  the run, or more swap, lets it load; the file is only read.
+- **On a machine with 8 GB of RAM, long clips end close to its limit**: about 640 MB were free at the end of a 99-frame
+  run, 1 GB less than with an NVIDIA card holding the weights. The cause is not found yet.
+- **The NVIDIA card's VAE stays the larger part of a run** (72 of 102 s here): parking speeds up only the part that
+  swaps blocks.
+- Parked memory stays until the program deletes the model; there is no single free.
+
 <a id="done-before"></a>
 ## Has this been done before?
 
@@ -551,6 +608,10 @@ The AMD card exports a buffer of its video memory as a [dma-buf](glossary.md#dma
 [`vramshare_cuda.h`](../tools/amd/vramshare_cuda.h), a header of about 150 lines: the route the
 [NCCL fork](glossary.md#nccl-fork) uses between NVIDIA cards. CUDA kernels and `cudaMemcpy` then read and write the
 AMD card's memory. `tools/amd/xv_lookup.cu` does exactly this and is the example to start from.
+
+From Python, [`tools/amd/park/vramshare_park.py`](../tools/amd/park/vramshare_park.py) hands out PyTorch tensors on the
+NVIDIA card whose memory is the AMD card's (`Park(device).park(tensor)`), and copies them back with the AMD card
+writing (`park.enable_push()`, `park.fetch(...)`). SeedVR2's patch shows the use.
 
 <a id="how-it-works"></a>
 ## How it works, briefly
