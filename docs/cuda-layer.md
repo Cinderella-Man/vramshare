@@ -149,7 +149,7 @@ Start the program without the layer in `LD_LIBRARY_PATH`. Nothing was installed 
 | `via SHM` with three or more cards | `NCCL_P2P_LEVEL=SYS` ([above](#three-or-more-cards)) |
 | vLLM: "Custom allreduce is disabled" | `VRAMSHARE_CUDA_IPC=1 VLLM_SKIP_P2P_CHECK=0`, and delete vLLM's cache files (step 3) |
 | `build.sh`: `vulkan/vulkan.h: No such file` | `sudo apt install libvulkan-dev`, or `VKINC=<folder with vulkan/vulkan.h>` |
-| A program crashes at start through the layer, after a driver update | build the layer again (step 1) |
+| `[vscuda] built for libcuda.so.X, running on libcuda.so.Y`, or a crash at start after a driver update | build the layer again (step 1): it passes calls to the driver's own list of functions, which changes between versions |
 
 Anything else: [troubleshooting.md](troubleshooting.md), and an issue with the output of `check.sh`.
 

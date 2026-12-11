@@ -13,7 +13,9 @@ mkdir -p lib
 # library's templates are default-visibility and would otherwise be exported and bound across libraries
 echo '{ global: cu*; local: *; };' > lib/cuda.map
 echo '{ global: nvml*; local: *; };' > lib/nvml.map
-g++ -std=c++17 -O2 -g -fPIC -shared -fvisibility=hidden -o lib/libcuda.so.1 vscuda.cpp stubs.S \
+# the driver library it is built for, by file name (libcuda.so.<version>): the layer says so when it runs on another
+g++ -std=c++17 -O2 -g -fPIC -shared -fvisibility=hidden -DVS_BUILT_FOR="\"$(basename "$(readlink -f "$REAL")")\"" \
+  -o lib/libcuda.so.1 vscuda.cpp stubs.S \
   -I$CUDA/include -I$VKINC -Wl,-soname,libcuda.so.1 -Wl,--version-script=lib/cuda.map -Wl,--no-undefined -ldl -l:libvulkan.so.1 -lpthread
 ln -sf libcuda.so.1 lib/libcuda.so
 echo "built lib/libcuda.so.1: $(nm -D --defined-only lib/libcuda.so.1 | grep -c ' T ') functions exported, $(nm -D --defined-only lib/libcuda.so.1 | grep -v -c ' T ') other symbols"

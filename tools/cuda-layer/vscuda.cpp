@@ -293,10 +293,20 @@ __attribute__((constructor)) void vs_init() {
     fprintf(stderr, "[vscuda] cannot load NVIDIA's libcuda %s: %s\n", path, dlerror());
     die("no libcuda");
   }
+  unsigned missing = 0;
   for (unsigned i = 0; i < vs_stub_count; i++) {
     vs_stub_slots[i] = dlsym(g_real, vs_stub_names[i]);
-    if (!vs_stub_slots[i]) vs_stub_slots[i] = (void*)&abort;  // not in this driver: calling it aborts
+    if (!vs_stub_slots[i]) { vs_stub_slots[i] = (void*)&abort; missing++; }  // not in this driver: calling it aborts
   }
+#ifdef VS_BUILT_FOR
+  {  // built for another driver: its list of functions is the old driver's. One line, so the reader knows to rebuild.
+    char rp[PATH_MAX];
+    const char* now = realpath(path, rp) ? strrchr(rp, '/') + 1 : nullptr;
+    if ((now && strcmp(now, VS_BUILT_FOR) != 0) || missing)
+      fprintf(stderr, "[vscuda] built for %s, running on %s (%u of its functions missing): build it again "
+              "(tools/cuda-layer/build.sh)\n", VS_BUILT_FOR, now ? now : path, missing);
+  }
+#endif
   // REAL_GET resolves the symbol cuda.h maps the name to (cuDeviceGetUuid -> cuDeviceGetUuid_v2, as its declared
   // type): a plain #name stringifies before macro expansion and gave the first versions
 #define REAL_STR2(x) #x
