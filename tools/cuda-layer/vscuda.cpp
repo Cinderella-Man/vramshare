@@ -210,6 +210,27 @@ CopyAsyncFn r_dtodA = nullptr, r_dtodA_ptsz = nullptr, r_cpyA = nullptr, r_cpyA_
 PeerFn r_peer = nullptr, r_peer_ptds = nullptr;
 PeerAsyncFn r_peerA = nullptr, r_peerA_ptsz = nullptr;
 void* r_ipcOpenV1 = nullptr;
+// host <-> card copies and memsets: run with the owning card's context when they touch the layer's memory
+typedef CUresult (*HtoDFn)(CUdeviceptr, const void*, size_t);
+typedef CUresult (*HtoDAsyncFn)(CUdeviceptr, const void*, size_t, CUstream);
+typedef CUresult (*DtoHFn)(void*, CUdeviceptr, size_t);
+typedef CUresult (*DtoHAsyncFn)(void*, CUdeviceptr, size_t, CUstream);
+typedef CUresult (*SetD8Fn)(CUdeviceptr, unsigned char, size_t);
+typedef CUresult (*SetD16Fn)(CUdeviceptr, unsigned short, size_t);
+typedef CUresult (*SetD32Fn)(CUdeviceptr, unsigned int, size_t);
+typedef CUresult (*SetD8AsyncFn)(CUdeviceptr, unsigned char, size_t, CUstream);
+typedef CUresult (*SetD16AsyncFn)(CUdeviceptr, unsigned short, size_t, CUstream);
+typedef CUresult (*SetD32AsyncFn)(CUdeviceptr, unsigned int, size_t, CUstream);
+HtoDFn r_htod = nullptr, r_htod_ptds = nullptr;
+HtoDAsyncFn r_htodA = nullptr, r_htodA_ptsz = nullptr;
+DtoHFn r_dtoh = nullptr, r_dtoh_ptds = nullptr;
+DtoHAsyncFn r_dtohA = nullptr, r_dtohA_ptsz = nullptr;
+SetD8Fn r_setd8 = nullptr, r_setd8_ptds = nullptr;
+SetD16Fn r_setd16 = nullptr, r_setd16_ptds = nullptr;
+SetD32Fn r_setd32 = nullptr, r_setd32_ptds = nullptr;
+SetD8AsyncFn r_setd8A = nullptr, r_setd8A_ptsz = nullptr;
+SetD16AsyncFn r_setd16A = nullptr, r_setd16A_ptsz = nullptr;
+SetD32AsyncFn r_setd32A = nullptr, r_setd32A_ptsz = nullptr;
 // 2D / 3D / batched copies
 typedef CUresult (*Copy2DFn)(const CUDA_MEMCPY2D*);
 typedef CUresult (*Copy2DAsyncFn)(const CUDA_MEMCPY2D*, CUstream);
@@ -382,6 +403,26 @@ __attribute__((constructor)) void vs_init() {
   r_peerA = (PeerAsyncFn)real_sym("cuMemcpyPeerAsync");
   r_peerA_ptsz = (PeerAsyncFn)real_sym("cuMemcpyPeerAsync_ptsz");
   r_ipcOpenV1 = dlsym(g_real, "cuIpcOpenMemHandle");
+  OPT_GET(r_htod, HtoDFn, "cuMemcpyHtoD_v2");
+  OPT_GET(r_htod_ptds, HtoDFn, "cuMemcpyHtoD_v2_ptds");
+  OPT_GET(r_htodA, HtoDAsyncFn, "cuMemcpyHtoDAsync_v2");
+  OPT_GET(r_htodA_ptsz, HtoDAsyncFn, "cuMemcpyHtoDAsync_v2_ptsz");
+  OPT_GET(r_dtoh, DtoHFn, "cuMemcpyDtoH_v2");
+  OPT_GET(r_dtoh_ptds, DtoHFn, "cuMemcpyDtoH_v2_ptds");
+  OPT_GET(r_dtohA, DtoHAsyncFn, "cuMemcpyDtoHAsync_v2");
+  OPT_GET(r_dtohA_ptsz, DtoHAsyncFn, "cuMemcpyDtoHAsync_v2_ptsz");
+  OPT_GET(r_setd8, SetD8Fn, "cuMemsetD8_v2");
+  OPT_GET(r_setd8_ptds, SetD8Fn, "cuMemsetD8_v2_ptds");
+  OPT_GET(r_setd16, SetD16Fn, "cuMemsetD16_v2");
+  OPT_GET(r_setd16_ptds, SetD16Fn, "cuMemsetD16_v2_ptds");
+  OPT_GET(r_setd32, SetD32Fn, "cuMemsetD32_v2");
+  OPT_GET(r_setd32_ptds, SetD32Fn, "cuMemsetD32_v2_ptds");
+  OPT_GET(r_setd8A, SetD8AsyncFn, "cuMemsetD8Async");
+  OPT_GET(r_setd8A_ptsz, SetD8AsyncFn, "cuMemsetD8Async_ptsz");
+  OPT_GET(r_setd16A, SetD16AsyncFn, "cuMemsetD16Async");
+  OPT_GET(r_setd16A_ptsz, SetD16AsyncFn, "cuMemsetD16Async_ptsz");
+  OPT_GET(r_setd32A, SetD32AsyncFn, "cuMemsetD32Async");
+  OPT_GET(r_setd32A_ptsz, SetD32AsyncFn, "cuMemsetD32Async_ptsz");
   OPT_GET(r_2d, Copy2DFn, "cuMemcpy2D_v2");
   OPT_GET(r_2d_ptds, Copy2DFn, "cuMemcpy2D_v2_ptds");
   OPT_GET(r_2du, Copy2DFn, "cuMemcpy2DUnaligned_v2");
@@ -1185,6 +1226,10 @@ struct PeerMap {
   std::vector<PeerImport> imps;
 };
 std::map<std::pair<uint64_t, int>, PeerMap> g_peermaps;
+// Mappings that failed, not tried again until the allocation goes: a GTX 10 card shares only a 256 MB window, so its
+// larger allocations never map on another card, and each attempt costs an import and a kernel error line (queue 294:
+// 80 attempts in one llama.cpp prompt pass).
+std::map<std::pair<uint64_t, int>, bool> g_peermap_failed;
 
 // Waits for all of a card's work (its primary context pushed when another one is current).
 void sync_card(CUdevice dev) {
@@ -1194,6 +1239,7 @@ void sync_card(CUdevice dev) {
 
 // Allocation `id`'s mappings on other cards, released (cuMemFree; g_mu held).
 void release_peermaps(uint64_t id) {
+  for (auto f = g_peermap_failed.begin(); f != g_peermap_failed.end();) f = f->first.first == id ? g_peermap_failed.erase(f) : std::next(f);
   for (auto it = g_peermaps.begin(); it != g_peermaps.end();) {
     if (it->first.first != id) { ++it; continue; }
     PeerMap pm = it->second;
@@ -1211,6 +1257,7 @@ CUdeviceptr peer_map(const Malloc& m, CUdevice dev) {
   auto key = std::make_pair(m.id, (int)dev);
   auto it = g_peermaps.find(key);
   if (it != g_peermaps.end()) return it->second.va;
+  if (g_peermap_failed.count(key)) return 0;
   PeerMap pm;
   pm.size = m.asize;
   CUresult r = CUDA_SUCCESS;
@@ -1229,7 +1276,9 @@ CUdeviceptr peer_map(const Malloc& m, CUdevice dev) {
   if (r != CUDA_SUCCESS) {
     for (const Span& x : pm.spans) r_cuMemRelease(x.h);
     for (PeerImport& pi : pm.imps) vs_import_release(pi);
-    dbg("copies: card %d's allocation %llu cannot be mapped on card %d (%d)", (int)m.dev, (unsigned long long)m.id, (int)dev, (int)r);
+    dbg("copies: card %d's allocation %llu cannot be mapped on card %d (%d); not tried again", (int)m.dev,
+        (unsigned long long)m.id, (int)dev, (int)r);
+    g_peermap_failed[key] = true;
     return 0;
   }
   g_peermaps[key] = pm;
@@ -2312,14 +2361,30 @@ static bool plan_peer(CUdeviceptr dlo, CUdeviceptr dhi, CUdeviceptr slo, CUdevic
   else if (async && capturing(p->eff)) return false;  // a hand-off between cards cannot be captured
   else p->push = dl;
   p->exec = p->push ? p->sd : p->dd;
+  // When the chosen side's allocation cannot be mapped on the other card (a GTX 10 card shares only a 256 MB window),
+  // the other direction: the destination reads, or the source writes (a GTX 1070 Ti read an RTX 3060 at 2.9 GB/s).
   if (p->push) {
     CUdeviceptr b = peer_map(di->second, p->sd);
-    if (!b) return false;
-    p->dstShift = b - di->first;
+    if (b) {
+      p->dstShift = b - di->first;
+    } else if (sl && !(async && p->xd != p->dd && capturing(p->eff)) && (b = peer_map(si->second, p->dd))) {
+      p->push = false;
+      p->exec = p->dd;
+      p->srcShift = b - si->first;
+    } else {
+      return false;
+    }
   } else {
     CUdeviceptr b = peer_map(si->second, p->dd);
-    if (!b) return false;
-    p->srcShift = b - si->first;
+    if (b) {
+      p->srcShift = b - si->first;
+    } else if (dl && !(async && p->xd != p->sd && capturing(p->eff)) && (b = peer_map(di->second, p->sd))) {
+      p->push = true;
+      p->exec = p->sd;
+      p->dstShift = b - di->first;
+    } else {
+      return false;
+    }
   }
   static std::map<std::tuple<int, int, int>, bool> told;
   if (g_debug && !told[std::make_tuple((int)p->sd, (int)p->dd, (int)p->push)]) {
@@ -2537,54 +2602,153 @@ static bool peer_copy(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream strea
   return run_peer(p, async, [&](CUstream s) { return r_dtodA(to, from, n, s); }) == CUDA_SUCCESS;
 }
 
+// A copy or memset touching the layer's memory of card d while another card's context (or none) is current: CUDA
+// refuses that on the layer's VMM memory ("invalid argument") where it lets NVIDIA's own cudaMalloc memory through, even
+// on card d's own stream (queue 294: llama.cpp writes a batch's input into card 0 from host memory while card 1 was the
+// last one set, and aborted). Returns d when its context should be current for the call, -1 when nothing changes: no
+// layer memory, d already current, two cards' memory (the copies between cards below), or a stream of another card.
+static CUdevice owner_to_push(CUdeviceptr a, CUdeviceptr b, CUstream s, bool async, bool ptsz) {
+  if (!g_ipc) return -1;
+  CUdevice da = -1, db = -1;
+  uint64_t g = 0;
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_mu);
+    if (!a || !layer_mem(a, &da, &g)) da = -1;
+    if (!b || !layer_mem(b, &db, &g)) db = -1;
+  }
+  const CUdevice d = da >= 0 ? da : db;
+  if (d < 0 || (da >= 0 && db >= 0 && da != db) || current_device() == d) return -1;
+  const CUstream eff = ptsz && s == nullptr ? CU_STREAM_PER_THREAD : s;
+  if (async && eff != nullptr && eff != CU_STREAM_LEGACY && eff != CU_STREAM_PER_THREAD && stream_device(eff) != d) return -1;
+  static bool told = false;
+  if (!told) {
+    told = true;
+    dbg("a copy or memset in card %d's memory with card %d current: run with card %d's context (CUDA refuses it on the "
+        "layer's memory otherwise)", (int)d, (int)current_device(), (int)d);
+  }
+  return d;
+}
+// `call` with card d's context current when owner_to_push said so; a missing driver function: not supported.
+#define OWNER_CALL(fn, d, ...)                    \
+  do {                                            \
+    if (!(fn)) return CUDA_ERROR_NOT_SUPPORTED;   \
+    const CUdevice d_ = (d);                      \
+    if (d_ >= 0) {                                \
+      OnDevice on(d_);                            \
+      if (on.ok) return (fn)(__VA_ARGS__);        \
+    }                                             \
+    return (fn)(__VA_ARGS__);                     \
+  } while (0)
+
+VS_EXPORT CUresult cuMemcpyHtoD_v2(CUdeviceptr dst, const void* src, size_t n) {
+  OWNER_CALL(r_htod, owner_to_push(dst, 0, nullptr, false, false), dst, src, n);
+}
+VS_EXPORT CUresult cuMemcpyHtoD_v2_ptds(CUdeviceptr dst, const void* src, size_t n) {
+  OWNER_CALL(r_htod_ptds, owner_to_push(dst, 0, nullptr, false, true), dst, src, n);
+}
+VS_EXPORT CUresult cuMemcpyHtoDAsync_v2(CUdeviceptr dst, const void* src, size_t n, CUstream s) {
+  OWNER_CALL(r_htodA, owner_to_push(dst, 0, s, true, false), dst, src, n, s);
+}
+VS_EXPORT CUresult cuMemcpyHtoDAsync_v2_ptsz(CUdeviceptr dst, const void* src, size_t n, CUstream s) {
+  OWNER_CALL(r_htodA_ptsz, owner_to_push(dst, 0, s, true, true), dst, src, n, s);
+}
+VS_EXPORT CUresult cuMemcpyDtoH_v2(void* dst, CUdeviceptr src, size_t n) {
+  OWNER_CALL(r_dtoh, owner_to_push(src, 0, nullptr, false, false), dst, src, n);
+}
+VS_EXPORT CUresult cuMemcpyDtoH_v2_ptds(void* dst, CUdeviceptr src, size_t n) {
+  OWNER_CALL(r_dtoh_ptds, owner_to_push(src, 0, nullptr, false, true), dst, src, n);
+}
+VS_EXPORT CUresult cuMemcpyDtoHAsync_v2(void* dst, CUdeviceptr src, size_t n, CUstream s) {
+  OWNER_CALL(r_dtohA, owner_to_push(src, 0, s, true, false), dst, src, n, s);
+}
+VS_EXPORT CUresult cuMemcpyDtoHAsync_v2_ptsz(void* dst, CUdeviceptr src, size_t n, CUstream s) {
+  OWNER_CALL(r_dtohA_ptsz, owner_to_push(src, 0, s, true, true), dst, src, n, s);
+}
+VS_EXPORT CUresult cuMemsetD8_v2(CUdeviceptr d, unsigned char v, size_t n) {
+  OWNER_CALL(r_setd8, owner_to_push(d, 0, nullptr, false, false), d, v, n);
+}
+VS_EXPORT CUresult cuMemsetD8_v2_ptds(CUdeviceptr d, unsigned char v, size_t n) {
+  OWNER_CALL(r_setd8_ptds, owner_to_push(d, 0, nullptr, false, true), d, v, n);
+}
+VS_EXPORT CUresult cuMemsetD16_v2(CUdeviceptr d, unsigned short v, size_t n) {
+  OWNER_CALL(r_setd16, owner_to_push(d, 0, nullptr, false, false), d, v, n);
+}
+VS_EXPORT CUresult cuMemsetD16_v2_ptds(CUdeviceptr d, unsigned short v, size_t n) {
+  OWNER_CALL(r_setd16_ptds, owner_to_push(d, 0, nullptr, false, true), d, v, n);
+}
+VS_EXPORT CUresult cuMemsetD32_v2(CUdeviceptr d, unsigned int v, size_t n) {
+  OWNER_CALL(r_setd32, owner_to_push(d, 0, nullptr, false, false), d, v, n);
+}
+VS_EXPORT CUresult cuMemsetD32_v2_ptds(CUdeviceptr d, unsigned int v, size_t n) {
+  OWNER_CALL(r_setd32_ptds, owner_to_push(d, 0, nullptr, false, true), d, v, n);
+}
+VS_EXPORT CUresult cuMemsetD8Async(CUdeviceptr d, unsigned char v, size_t n, CUstream s) {
+  OWNER_CALL(r_setd8A, owner_to_push(d, 0, s, true, false), d, v, n, s);
+}
+VS_EXPORT CUresult cuMemsetD8Async_ptsz(CUdeviceptr d, unsigned char v, size_t n, CUstream s) {
+  OWNER_CALL(r_setd8A_ptsz, owner_to_push(d, 0, s, true, true), d, v, n, s);
+}
+VS_EXPORT CUresult cuMemsetD16Async(CUdeviceptr d, unsigned short v, size_t n, CUstream s) {
+  OWNER_CALL(r_setd16A, owner_to_push(d, 0, s, true, false), d, v, n, s);
+}
+VS_EXPORT CUresult cuMemsetD16Async_ptsz(CUdeviceptr d, unsigned short v, size_t n, CUstream s) {
+  OWNER_CALL(r_setd16A_ptsz, owner_to_push(d, 0, s, true, true), d, v, n, s);
+}
+VS_EXPORT CUresult cuMemsetD32Async(CUdeviceptr d, unsigned int v, size_t n, CUstream s) {
+  OWNER_CALL(r_setd32A, owner_to_push(d, 0, s, true, false), d, v, n, s);
+}
+VS_EXPORT CUresult cuMemsetD32Async_ptsz(CUdeviceptr d, unsigned int v, size_t n, CUstream s) {
+  OWNER_CALL(r_setd32A_ptsz, owner_to_push(d, 0, s, true, true), d, v, n, s);
+}
+
 // Copies between cards with the layer's memory on one side: stage 3, else the driver's staged peer copy (stage 2).
 VS_EXPORT CUresult cuMemcpyDtoD_v2(CUdeviceptr dst, CUdeviceptr src, size_t n) {
   CUcontext dc, sc;
   if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
     return peer_copy(dst, src, n, nullptr, false, false) ? CUDA_SUCCESS : r_peer(dst, dc, src, sc, n);
-  return r_dtod(dst, src, n);
+  OWNER_CALL(r_dtod, owner_to_push(dst, src, nullptr, false, false), dst, src, n);
 }
 VS_EXPORT CUresult cuMemcpyDtoD_v2_ptds(CUdeviceptr dst, CUdeviceptr src, size_t n) {
   CUcontext dc, sc;
   if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
     return peer_copy(dst, src, n, nullptr, false, true) ? CUDA_SUCCESS : r_peer_ptds(dst, dc, src, sc, n);
-  return r_dtod_ptds(dst, src, n);
+  OWNER_CALL(r_dtod_ptds, owner_to_push(dst, src, nullptr, false, true), dst, src, n);
 }
 VS_EXPORT CUresult cuMemcpy(CUdeviceptr dst, CUdeviceptr src, size_t n) {
   CUcontext dc, sc;
   if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
     return peer_copy(dst, src, n, nullptr, false, false) ? CUDA_SUCCESS : r_peer(dst, dc, src, sc, n);
-  return r_cpy(dst, src, n);
+  OWNER_CALL(r_cpy, owner_to_push(dst, src, nullptr, false, false), dst, src, n);
 }
 VS_EXPORT CUresult cuMemcpy_ptds(CUdeviceptr dst, CUdeviceptr src, size_t n) {
   CUcontext dc, sc;
   if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
     return peer_copy(dst, src, n, nullptr, false, true) ? CUDA_SUCCESS : r_peer_ptds(dst, dc, src, sc, n);
-  return r_cpy_ptds(dst, src, n);
+  OWNER_CALL(r_cpy_ptds, owner_to_push(dst, src, nullptr, false, true), dst, src, n);
 }
 VS_EXPORT CUresult cuMemcpyDtoDAsync_v2(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream s) {
   CUcontext dc, sc;
   if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
     return peer_copy(dst, src, n, s, true, false) ? CUDA_SUCCESS : r_peerA(dst, dc, src, sc, n, s);
-  return r_dtodA(dst, src, n, s);
+  OWNER_CALL(r_dtodA, owner_to_push(dst, src, s, true, false), dst, src, n, s);
 }
 VS_EXPORT CUresult cuMemcpyDtoDAsync_v2_ptsz(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream s) {
   CUcontext dc, sc;
   if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
     return peer_copy(dst, src, n, s, true, true) ? CUDA_SUCCESS : r_peerA_ptsz(dst, dc, src, sc, n, s);
-  return r_dtodA_ptsz(dst, src, n, s);
+  OWNER_CALL(r_dtodA_ptsz, owner_to_push(dst, src, s, true, true), dst, src, n, s);
 }
 VS_EXPORT CUresult cuMemcpyAsync(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream s) {
   CUcontext dc, sc;
   if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
     return peer_copy(dst, src, n, s, true, false) ? CUDA_SUCCESS : r_peerA(dst, dc, src, sc, n, s);
-  return r_cpyA(dst, src, n, s);
+  OWNER_CALL(r_cpyA, owner_to_push(dst, src, s, true, false), dst, src, n, s);
 }
 VS_EXPORT CUresult cuMemcpyAsync_ptsz(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream s) {
   CUcontext dc, sc;
   if (g_copyhook && needs_peer_copy(dst, src, &dc, &sc))
     return peer_copy(dst, src, n, s, true, true) ? CUDA_SUCCESS : r_peerA_ptsz(dst, dc, src, sc, n, s);
-  return r_cpyA_ptsz(dst, src, n, s);
+  OWNER_CALL(r_cpyA_ptsz, owner_to_push(dst, src, s, true, true), dst, src, n, s);
 }
 // CUDA's peer copy itself (cudaMemcpyPeer(Async): PyTorch's copy between cards without peer access)
 VS_EXPORT CUresult cuMemcpyPeer(CUdeviceptr dst, CUcontext dc, CUdeviceptr src, CUcontext sc, size_t n) {
@@ -3038,6 +3202,26 @@ void* hook_for(void* realFn) {
     {(void*)r_dtodA_ptsz, (void*)&cuMemcpyDtoDAsync_v2_ptsz},
     {(void*)r_cpyA, (void*)&cuMemcpyAsync},
     {(void*)r_cpyA_ptsz, (void*)&cuMemcpyAsync_ptsz},
+    {(void*)r_htod, (void*)&cuMemcpyHtoD_v2},
+    {(void*)r_htod_ptds, (void*)&cuMemcpyHtoD_v2_ptds},
+    {(void*)r_htodA, (void*)&cuMemcpyHtoDAsync_v2},
+    {(void*)r_htodA_ptsz, (void*)&cuMemcpyHtoDAsync_v2_ptsz},
+    {(void*)r_dtoh, (void*)&cuMemcpyDtoH_v2},
+    {(void*)r_dtoh_ptds, (void*)&cuMemcpyDtoH_v2_ptds},
+    {(void*)r_dtohA, (void*)&cuMemcpyDtoHAsync_v2},
+    {(void*)r_dtohA_ptsz, (void*)&cuMemcpyDtoHAsync_v2_ptsz},
+    {(void*)r_setd8, (void*)&cuMemsetD8_v2},
+    {(void*)r_setd8_ptds, (void*)&cuMemsetD8_v2_ptds},
+    {(void*)r_setd16, (void*)&cuMemsetD16_v2},
+    {(void*)r_setd16_ptds, (void*)&cuMemsetD16_v2_ptds},
+    {(void*)r_setd32, (void*)&cuMemsetD32_v2},
+    {(void*)r_setd32_ptds, (void*)&cuMemsetD32_v2_ptds},
+    {(void*)r_setd8A, (void*)&cuMemsetD8Async},
+    {(void*)r_setd8A_ptsz, (void*)&cuMemsetD8Async_ptsz},
+    {(void*)r_setd16A, (void*)&cuMemsetD16Async},
+    {(void*)r_setd16A_ptsz, (void*)&cuMemsetD16Async_ptsz},
+    {(void*)r_setd32A, (void*)&cuMemsetD32Async},
+    {(void*)r_setd32A_ptsz, (void*)&cuMemsetD32Async_ptsz},
     {(void*)r_allocA, (void*)&cuMemAllocAsync},
     {(void*)r_allocA_ptsz, (void*)&cuMemAllocAsync_ptsz},
     {(void*)r_allocP, (void*)&cuMemAllocFromPoolAsync},

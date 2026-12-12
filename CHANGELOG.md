@@ -7,6 +7,14 @@
 
 ## 2026-12-12
 
+- The CUDA layer: with `VRAMSHARE_CUDA_IPC=1`, copies between system RAM and a card, copies within a card and memsets
+  now work while another card is current. They failed with `invalid argument`, and llama.cpp aborted at the start. With
+  a GTX 10 card, whose memory other cards map only through a 256 MB window, a copy now goes the other way when a block
+  does not fit, instead of retrying at every copy. Results:
+  [an RTX 3060 + GTX 1070 Ti](docs/results/cuda-layer.md#rtx-3060--gtx-1070-ti-b550-nvidias-closed-driver-580-llamacpps-prompts-on-the-newer-card-works),
+  llama.cpp's prompts on the newer card 3-5 % faster than through system RAM. Rebuild the layer (`bash build.sh`).
+- Troubleshooting: [CUDA 12 on Ubuntu 26.04](docs/troubleshooting.md#cuda-12-on-ubuntu-2604-unsupported-gnu-version-or-exception-specification-is-incompatible)
+  (gcc 13, and six declarations in CUDA's math header).
 - Results: [an NVIDIA and an AMD card train one LoRA together](docs/results/amd.md#rtx-3060-rx-6800-xt-musubi).
   musubi-tuner across an RTX 3060 and a Radeon RX 6800 XT, through this repository's library and `run-pair.sh`:
   1.76 times the RTX 3060 alone, the same weights on both cards. The patches and the steps are in

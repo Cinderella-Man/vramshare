@@ -23,6 +23,7 @@ already works, so this table lists every pair from this repository and from the 
 | [Tesla V100 + RTX 3080 12 GB](#tesla-v100--rtx-3080-12-gb) | Volta + Ampere | not possible | **works** |
 | [Tesla V100 + RTX 2060](#tesla-v100--rtx-2060) | Volta + Turing | not possible | **works** |
 | [Tesla V100 + GTX 1070 Ti](#tesla-v100--gtx-1070-ti) | Volta + Pascal | not possible | **works**, buffers up to 224 MiB |
+| [RTX 3060 + GTX 1070 Ti](#rtx-3060--gtx-1070-ti) | Ampere + Pascal | not possible | **works**: llama.cpp's prompts on the RTX 3060 through the CUDA layer |
 | [Tesla V100 + GTX 1650 SUPER](#tesla-v100--gtx-1650-super) | Volta + Turing | not possible | **works**, on an x1 riser |
 | [GTX 750 Ti + RTX 3090](#gtx-750-ti--rtx-3090) | Maxwell + Ampere | not possible | **works**, buffers up to about 192 MiB |
 | [Two Tesla V100s](#two-tesla-v100s) | Volta | works | **works** |
@@ -114,6 +115,18 @@ Volta + Pascal, on driver 580.
 
 - **VRAMShare: works.** 2.96 / 3.28 GB/s, soak 20/20. The 1070 Ti shares up to 224 MiB (256 MB window).
 - **CUDA P2P: not possible**, as for the [Tesla V100 + RTX 3090](#tesla-v100--rtx-3090).
+
+### RTX 3060 + GTX 1070 Ti
+
+Ampere + Pascal, on driver 580, the GTX 1070 Ti in a chipset slot (PCIe 3.0 x4).
+
+- **VRAMShare: works.** Through the [CUDA layer](cuda-layer.md), llama.cpp's layer split with its prompts on the RTX
+  3060 copied the GTX 1070 Ti's weights card to card, 3-5 % faster than through system RAM, perplexity unchanged
+  ([results](results/cuda-layer.md#rtx-3060--gtx-1070-ti-b550-nvidias-closed-driver-580-llamacpps-prompts-on-the-newer-card-works)).
+  The GTX 1070 Ti shares a 256 MB window, so the RTX 3060 cannot map its larger blocks; the GTX 1070 Ti reads the RTX
+  3060's memory instead (2.9 GB/s).
+- **CUDA P2P: not possible**: Pascal runs only on the closed driver 580, and CUDA refuses peer access between two
+  architectures.
 
 ### Tesla V100 + GTX 1650 SUPER
 

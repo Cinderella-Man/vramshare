@@ -1046,3 +1046,31 @@ bridge ([the steps](amd.md#pytorch-and-vllm-across-both-cards)):
 **How it was found:** an RTX 3080 and a Radeon RX 470 on the test machine, 2026-12-09
 ([report](results/amd.md#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards)); the tensor-parallel stop
 with an RTX 3080 and a Radeon RX 6800 XT (vLLM 0.35 built for `gfx1030`), 2026-12-10.
+
+## CUDA 12 on Ubuntu 26.04: `unsupported GNU version` or `exception specification is incompatible`
+
+**You see:** building for a Tesla V100, a GTX 10 or an older card with CUDA 12.9 (CUDA 13 dropped those cards) on
+Ubuntu 26.04 stops with `#error -- unsupported GNU version! gcc versions later than 14 are not supported`. Once that is
+past, it stops again with `error: exception specification is incompatible with that of previous function "cospi"`
+(also `cospif`, `sinpi`, `sinpif`, `rsqrt`, `rsqrtf`), in `/usr/include/x86_64-linux-gnu/bits/mathcalls.h`.
+
+**What it means:** CUDA 12.9 is older than Ubuntu 26.04's compiler (gcc 15) and C library (glibc 2.43).
+
+**What to do:** build CUDA's part with gcc 13, which Ubuntu 26.04 has (`sudo apt install g++-13`):
+
+```bash
+export NVCC_CCBIN=/usr/bin/g++-13
+```
+
+For CMake projects add `-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-13`. For the second error, mark those six functions
+in CUDA's own header as the C library does, after a backup:
+
+```bash
+f=/usr/local/cuda-12.9/targets/x86_64-linux/include/crt/math_functions.h
+sudo cp $f $f.orig
+sudo sed -i -E 's/^(extern __DEVICE_FUNCTIONS_DECL__ __device_builtin__ (double|float) +(sinpi|sinpif|cospi|cospif|rsqrt|rsqrtf)\((double|float) x\));/\1 noexcept (true);/' $f
+grep -c 'noexcept (true);' $f
+```
+
+Expected: `6`. The build then goes through. Found building llama.cpp for a GTX 1070 Ti
+([results](results/cuda-layer.md#rtx-3060--gtx-1070-ti-b550-nvidias-closed-driver-580-llamacpps-prompts-on-the-newer-card-works)).

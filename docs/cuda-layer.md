@@ -47,7 +47,7 @@ What does not get faster:
 | Your situation | The layer |
 |---|---|
 | GeForce cards of one generation on NVIDIA's stock driver | **works** on three RTX 3090s (driver 615 open); other GeForce cards of one generation should, not tested yet |
-| Cards of different generations | **works**: a Tesla V100, an RTX 3090 and an RTX 2060, every pair and all three (NVIDIA's closed driver 580) |
+| Cards of different generations | **works**: a Tesla V100, an RTX 3090 and an RTX 2060, every pair and all three; an RTX 3060 with a GTX 1070 Ti (NVIDIA's closed driver 580) |
 | Cards that already have CUDA P2P (the P2P guide's patched driver, two Tesla V100s) | not needed: the layer leaves those pairs to NVIDIA |
 | An AMD Radeon card beside an NVIDIA card | not this page: [amd.md](amd.md) |
 | Two cards behind the same chipset, or behind a mining board's switches | **does not work**, as VRAMShare itself |
@@ -90,7 +90,8 @@ without the layer. With PyTorch it also runs NVIDIA's NCCL across all the cards 
 `P2P/CUMEM` is the layer's, `SHM` is system RAM.
 
 With a Tesla V100, a Pascal or a Maxwell card, use CUDA 12.8 or 12.9: the check builds its test programs for your
-cards, and CUDA 13 dropped those.
+cards, and CUDA 13 dropped those. On Ubuntu 26.04 CUDA 12.9 needs two
+changes: [troubleshooting](troubleshooting.md#cuda-12-on-ubuntu-2604-unsupported-gnu-version-or-exception-specification-is-incompatible).
 
 ## 3. Run your program through it
 
@@ -193,13 +194,15 @@ The fork also runs through the layer, with its own route off. Then it is as fast
   2,000 steps with the weights bit for bit the same with and without the layer.
 - **Tesla V100, RTX 3090 and RTX 2060** on a B550 board, NVIDIA's closed driver 580: NVIDIA's NCCL on every pair
   and on all three, PyTorch, llama.cpp's perplexity unchanged.
+- **RTX 3060 and GTX 1070 Ti** on a B550 board (the GTX 1070 Ti in the chipset slot), NVIDIA's closed driver 580:
+  llama.cpp's layer split with its prompts on the RTX 3060, 3-5 % faster than through system RAM, perplexity unchanged.
 
 Every number, with how it was measured: [results/cuda-layer.md](results/cuda-layer.md).
 
 ## How it works
 
 Programs reach NVIDIA's driver through `libcuda.so.1`. The layer is a library of that name, found first through
-`LD_LIBRARY_PATH`. It passes every call on to NVIDIA's own library, except about 15 that deal with sharing memory and
+`LD_LIBRARY_PATH`. It passes every call on to NVIDIA's own library, except a few dozen that deal with sharing memory, copies and
 peer access. For those it answers through VRAMShare: memory a program wants to share is allocated through
 [Vulkan](glossary.md#cuda-and-vulkan) on its card (the same local video memory, at full speed). Another card maps it
 through VRAMShare's [dma-buf](glossary.md#dma-buf) and reads and writes it across PCIe, as with real P2P. NCCL's own
