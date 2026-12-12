@@ -37,6 +37,7 @@
 | Radeon RX 6800 XT 16 GB, Radeon RX 470 4 GB | RTX 3060 12 GB, RTX 3090 24 GB | as the thirteenth, the RTX 3060 and RTX 3090 in place of the V100 and the RTX 2060 | every mix of the four (nine) | 2026-12-10 | works | [fourteenth](#rtx-3060-rtx-3090-rx-6800-xt-rx-470) |
 | Radeon AI PRO R9700 32 GB | RTX 3090 Ti 24 GB | both on CPU lanes: the R9700 PCIe 5.0 x8, the RTX 3090 Ti PCIe 4.0 x8; Ryzen 9 9950X | a reader's machine: memory sharing both ways, AMD video memory as storage, HIP kernels on the NVIDIA card's memory | 2026-12-11 | works | [fifteenth](#r9700-rtx-3090-ti) |
 | Radeon RX 6800 XT 16 GB | RTX 3060 12 GB | the RTX 3060 on the CPU slot's splitter, PCIe 3.0 x4; the RX 6800 XT behind the chipset, PCIe 3.0 x4; 8 GB of RAM | SeedVR2's 7B model (15.6 GB) parked on the RX 6800 XT for the RTX 3060: at the card's own speed, as from a fast NVMe | 2026-12-11 | works | [sixteenth](#rtx-3060-rx-6800-xt-seedvr2) |
+| Radeon RX 6800 XT 16 GB | RTX 3060 12 GB | as the sixteenth | one LoRA training job on both cards (musubi-tuner): 1.76 times the RTX 3060 alone | 2026-12-12 | works | [seventeenth](#rtx-3060-rx-6800-xt-musubi) |
 
 <a id="radeon-rx-470--rtx-3080-12-gb"></a>
 ## Radeon RX 470 + RTX 3080 12 GB, AMD B550 board (works with limits)
@@ -1379,3 +1380,56 @@ model loaded while the VAE encodes (patch 0002). Seconds:
 
 **Not tested:** the Radeon on CPU lanes; other models or programs; ComfyUI's own interface (the command line runs the
 same code); another AMD card; a machine with more RAM (where RAM itself would hold the model).
+
+<a id="rtx-3060-rx-6800-xt-musubi"></a>
+## RTX 3060 + Radeon RX 6800 XT: one LoRA training job on both cards (works)
+
+**In short:** musubi-tuner trained one Wan LoRA on an RTX 3060 and a Radeon RX 6800 XT together, each card on its own
+share of the images, at 1.76 times the speed of the RTX 3060 alone. Both cards ended with the same weights, bit for
+bit. With the faster card computing 7 images per update and the RX 6800 XT 6, the pair reached 95 % of the two cards'
+speeds added together.
+
+| | |
+|---|---|
+| Cards | RTX 3060 12 GB on the CPU slot's x4x4x4x4 splitter (PCIe 3.0 x4, 100 W power cap), rank 0; Radeon RX 6800 XT 16 GB behind the chipset (PCIe 3.0 x4), rank 1 |
+| Board | as the sixteenth: MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB of RAM |
+| Software | NVIDIA's closed 580.178.04 with its own `nvidia-drm` (so the data went through system RAM); this repository's library for PyTorch across both vendors, built from `main` as [amd.md step 1](../amd.md#pytorch-and-vllm-step-1) says; PyTorch 2.14.1 (CUDA 13.0) on the RTX 3060, AMD's `rocm/pytorch` 2.15.0 image (ROCm 10.2) on the RX 6800 XT; musubi-tuner `f8a1b03` with [two patches](https://github.com/Cinderella-Man/patches/tree/main/kohya-ss/musubi-tuner) and their `musubi_pair.py`, started by `examples/run-pair.sh` |
+| Who, when | our test machine, 2026-12-12 |
+
+**Result.** A Wan 2.1 T2V 1.3B LoRA (rank 32, fp16, 16 images at 480x272, latents and text cached, gradient
+checkpointing). Images per second, from the step times of steps 10 to 24:
+
+| | Images per update | Images per second | vs the RTX 3060 alone |
+|---|---|---|---|
+| RTX 3060 alone | 5.3 | 2.41 | 1.00x |
+| RX 6800 XT alone, fp16 | 5.3 | 2.02 | 0.84x |
+| RX 6800 XT alone, bf16 | 1 | 0.71 | 0.30x |
+| both, gradients exchanged after every image (1 + 1) | 2 | 2.82 | 1.17x |
+| both, 4 + 4 | 8 | 3.86 | 1.60x |
+| both, 6 + 6 | 12 | 4.00 | 1.66x |
+| **both, 7 on the RTX 3060 + 6 on the RX 6800 XT** (two runs) | 13 | **4.23** | **1.76x** |
+| both, 8 + 7 | 15 | 4.29 | 1.78x |
+
+- **Checks:** at the end of every run on both cards, each card printed a checksum of its LoRA's weights. The two were
+  the same in every run (`sha256` of all 600 tensors). 0 driver errors (Xid), 0 GPU faults, no kernel oops.
+- **Why 7 and 6:** alone, the RTX 3060 took 0.41 s an image and the RX 6800 XT 0.50. With the same count on each, the
+  RTX 3060 waits for the RX 6800 XT every update; with counts in the ratio of their speeds, neither waits. Each card's
+  gradient is weighted by its share, so every update is the mean over all 13 images.
+- **The exchange is cheap here.** It goes through system RAM, about 0.1 s per update; with 4 images or more per card
+  per update it costs a few percent. A packed exchange of all 600 gradients at once was no faster than one call each.
+- **RAM:** each card's training took about 2 GB of RAM with `--max_data_loader_n_workers 0`; both together left at
+  least 2.5 GB of the 8 GB free.
+
+**On the way:**
+- The RX 6800 XT computed bf16 2.5 times slower than fp16 (RX 6000 cards have no fast bf16), so both cards trained in
+  fp16. musubi-tuner's Wan trainer takes its precision from the model file: an fp16 copy of the bf16 file.
+- The first uneven runs stopped with `Invalid mt19937 state`. accelerate shares the random state between the cards at
+  the start of every pass over the data. With uneven counts the cards start their passes at different steps, and
+  that share met a gradient exchange. The patch turns it off in this mode, and trains as one pass that cycles through
+  the data, so the cards' other shared steps line up too.
+- musubi-tuner forces an update at the end of each pass over the data. With 16 images and 7 per update, the RTX 3060
+  alone made updates of 5.3 images on average, so its speed is counted per image.
+
+**Not tested:** VRAMShare's direct route between the cards (VRAMShare's `nvidia-drm` was not loaded); an RTX 3060
+without the power cap (faster alone, so a smaller gain); other models than Wan 2.1 1.3B; a larger dataset; video
+datasets; FSDP; another AMD card.

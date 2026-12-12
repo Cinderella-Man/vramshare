@@ -5,6 +5,14 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-12
+
+- Results: [an NVIDIA and an AMD card train one LoRA together](docs/results/amd.md#rtx-3060-rx-6800-xt-musubi).
+  musubi-tuner across an RTX 3060 and a Radeon RX 6800 XT, through this repository's library and `run-pair.sh`:
+  1.76 times the RTX 3060 alone, the same weights on both cards. The patches and the steps are in
+  [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/kohya-ss/musubi-tuner); amd.md says
+  [when it pays](docs/amd.md#a-lora-in-musubi-tuner-on-both-cards).
+
 ## 2026-12-11
 
 - Correction: the first version of the RTX 3060 + RX 6800 XT report had the Radeon at 32 % less time than the NVMe.

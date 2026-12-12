@@ -340,7 +340,9 @@ this change stopped instead, with `device lost` after `Not enough memory for com
 
 - **What you get:** PyTorch training and vLLM run one job across your NVIDIA card and your AMD card, with no change to
   them, the way they run across two NVIDIA cards. The gain is memory: a model too big for vLLM or PyTorch on the
-  NVIDIA card runs across both. With an RX 470 beside an RTX 3080: in vLLM 7 times faster than with part of it in
+  NVIDIA card runs across both. With an AMD card that computes about as fast as the NVIDIA card, the gain is also
+  speed: an RTX 3060 and a Radeon RX 6800 XT trained one LoRA in musubi-tuner 1.76 times as fast as the RTX 3060 alone
+  ([below](#a-lora-in-musubi-tuner-on-both-cards)). With an RX 470 beside an RTX 3080: in vLLM 7 times faster than with part of it in
   system RAM; in training at the NVIDIA card's full speed, 10 % faster than the best we could do with system RAM
   ([step 3](#pytorch-and-vllm-step-3)).
 - **Who it is for:** one NVIDIA card and one AMD card, and a model or a training job that does not fit the NVIDIA card.
@@ -434,6 +436,17 @@ The loss was the same, step for step. PyTorch's own gloo backend, without this r
 took 3 GB of the RX 470's 4 GB; a model that needs more moved would put layers on the AMD card, at its pace (not
 measured). All numbers, and what was not measured: [RX 400/500: training](amd/rx-400-500.md#training).
 
+<a id="a-lora-in-musubi-tuner-on-both-cards"></a>
+**A LoRA in musubi-tuner on both cards: faster than the NVIDIA card alone.** With an AMD card that computes about as
+fast as the NVIDIA card, both can train one job and finish sooner. [musubi-tuner](https://github.com/kohya-ss/musubi-tuner)
+(LoRA training for Wan, HunyuanVideo, FLUX and Qwen-Image) runs across the pair through `run-pair.sh`, with a small
+wrapper and a patch that lets the faster card compute more images per update:
+[the patch and the steps](https://github.com/Cinderella-Man/patches/tree/main/kohya-ss/musubi-tuner#train-on-an-nvidia-and-an-amd-card-together-0002).
+On an RTX 3060 and a Radeon RX 6800 XT, a Wan 2.1 1.3B LoRA trained at 4.23 images per second, against 2.41 on the
+RTX 3060 alone (1.76 times) and 2.02 on the RX 6800 XT alone. Both cards ended with the same weights, bit for bit. An
+RX 6000 card trains in fp16: in bf16 it was 2.5 times slower. All numbers:
+[the report](results/amd.md#rtx-3060-rx-6800-xt-musubi).
+
 <a id="more-than-two-cards"></a>
 **More than two cards.** The library also makes one job of three or more cards, NVIDIA and AMD mixed, one process per
 card ([how](../tools/amd/nccl-bridge/README.md#more-than-two-cards)). `examples/run-group.sh` starts a script on every
@@ -509,7 +522,9 @@ the rest.
   ([results](results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
 - **Tested pairs:** [which AMD card](#which-amd-card). Newer AMD cards would use AMD's own ROCm PyTorch instead of
   our image.
-- **The pair runs at the slower card's pace.** Put most of the model on the NVIDIA card.
+- **The pair runs at the slower card's pace.** Put most of the model on the NVIDIA card. In data-parallel training a
+  count of images per card (musubi-tuner's `--ddp_rank_accumulation`, [above](#a-lora-in-musubi-tuner-on-both-cards))
+  lets the faster card do more, so neither waits.
 - **vLLM's Python API only.** vLLM's server (`vllm serve`) was not tested across the pair.
 - **How much VRAMShare's memory sharing gains depends on the slots.** With the RTX 3080 behind the chipset, the RX
   470 writes into its memory at about 2 GB/s while the RTX 3080 reads system RAM at about 2.8 GB/s; the library sees
