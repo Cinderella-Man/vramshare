@@ -235,6 +235,18 @@ of the plain layer split, with the same answers.
   memory.
 - The gain over NVIDIA's copy is small here because the GTX 1070 Ti's PCIe 3.0 x4 slot caps both routes.
 
+**Result**, the same cards and model, llama.cpp's tensor split (`-sm tensor -ts 3/2`, 2,048-token batches) from the
+[ready-to-run download with NCCL](https://github.com/Cinderella-Man/patches/blob/main/ggml-org/llama.cpp/NCCL.md), NVIDIA's NCCL 2.27.3:
+
+| | prompt (pp2048) | generation (tg128) |
+|---|---|---|
+| llama.cpp's internal all-reduce (as its own Linux downloads, built without NCCL) | 261 | 21.1 |
+| NCCL through system RAM (`via SHM`) | 385 | 22.7 |
+| **NCCL through the layer** (`via P2P/CUMEM`) | **428** (+11 %) | **23.5** (+4 %) |
+
+NCCL's log named the route in each run. With NCCL through the layer, the tensor split reads prompts as fast as the
+layer split (421) and generates 37 % faster (17.1).
+
 **On the way:** with `VRAMSHARE_CUDA_IPC=1`, llama.cpp aborted at the start: `CUDA error: invalid argument` in
 `ggml_backend_cuda_set_tensor_async`. llama.cpp wrote a batch's input into one card while the other card was current.
 CUDA allows that on its own memory but refused it on the layer's; the layer now makes the owning card current for such

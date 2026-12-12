@@ -36,7 +36,7 @@ with stock NCCL through system RAM:
 |---|---|
 | **PyTorch training** (a GPT model with DDP) | 20-26 % faster than stock NCCL on pairs CUDA cannot connect |
 | **vLLM** with tensor parallel 2 on a Tesla V100 + RTX 3090 | reading prompts (prefill) about 15 % faster, writing answers for 32 streams at once (decode at batch 32) about 7 %. A single stream gains nothing |
-| **llama.cpp** | The gain depends on how much time it spends moving data. Its newer tensor-parallel code hides most of that, and there the difference is a few percent either way. Its CUDA backend built with NCCL was faster than its Vulkan backend wherever both ran |
+| **llama.cpp** | The gain depends on how much time it spends moving data. Its newer tensor-parallel code hides most of that, and there the difference is a few percent either way. Its CUDA backend built with NCCL was faster than its Vulkan backend wherever both ran. llama.cpp's own Linux downloads leave NCCL out: [ready-to-run downloads with NCCL](https://github.com/Cinderella-Man/patches/blob/main/ggml-org/llama.cpp/NCCL.md); through the [CUDA layer](docs/cuda-layer.md) NCCL then goes card to card |
 
 The answers stay the same: in the fork's default mode every checked result matched stock NCCL's.
 
