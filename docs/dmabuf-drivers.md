@@ -27,7 +27,7 @@ Find your driver's [branch](glossary.md#driver-580-595-615). "Change to use" is 
 | Branch | On Ubuntu 26.04 | Tested here | Change to use |
 |---|---|---|---|
 | 580 | `nvidia-driver-580` (closed) and `nvidia-driver-580-open`, 580.178.04 | **works**: closed package with a Tesla V100 and an RTX 3090, an RTX 2060 or a GTX 1070 Ti, two V100s, and a GTX 750 Ti (Maxwell) with an RTX 3090; open modules (`nvidia-driver-580-open`) with an RTX 2060 + RTX 3060 | 580 version: branch `580-peer-vidmem-dmabuf` ([`9904ca0`](https://github.com/Cinderella-Man/open-gpu-kernel-modules/commit/9904ca03caa2d1e133715fd902e503961d000eaa)) |
-| 590 | none: Ubuntu's 590 packages install 595; NVIDIA's `.run` 590.48.01 | source only: the change applies, not run | 580 version (590 has no GC6 guard either) |
+| 590 | none: Ubuntu's 590 packages install 595; NVIDIA's `.run` 590.48.01 | **works** in a reader's report (closed modules): RTX 4090 + RTX 3060, the copy test and every NCCL check right ([issue 5](https://github.com/Cinderella-Man/vramshare/issues/5)) | 580 version (590 has no GC6 guard either) |
 | 595 | `nvidia-driver-595-open`, 595.99.02 | **works**: RTX 2060 + RTX 3060 | 615 version: branch `615-peer-vidmem-dmabuf` ([`9616483`](https://github.com/Cinderella-Man/open-gpu-kernel-modules/commit/9616483fb515ed5ec93c7499fdda9d5e882c747f)) |
 | 610 | none: Ubuntu's 610 packages install 615; NVIDIA's `.run` and apt repository, 610.57.04 | source only: the change applies, not run | 615 version |
 | 615 | none any more: Ubuntu's 615 packages install 620 (615.71.09 until late 2026) | **works**: RTX 2060 + RTX 3060 | 615 version |

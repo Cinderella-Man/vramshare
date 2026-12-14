@@ -66,6 +66,10 @@ The slot sets the ceiling, not the method: every route between two cards is capp
   ([the report](docs/results/nccl.md#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram)).
 - **An AMD card with both directions card to card.** The training test above then took longer than through system
   RAM. The library sends the NVIDIA card's data to the AMD card through system RAM unless you tell it otherwise.
+- **A card behind an AMD AM5 chipset.** A reader's RTX 4090 + RTX 3060 on a B650 board read prompts 19 % slower
+  card to card: writing into the chipset card runs at a third of the other direction's speed. With
+  `NCCL_VRAMSHARE_SPLIT_BYTES=auto` the fork kept system RAM and lost nothing
+  ([the report](docs/results/nccl.md#rtx-4090--rtx-3060-behind-the-chipset-of-a-b650-board-works-slower-than-system-ram)).
 - **One chat stream, and llama.cpp with a layer split.** The cards exchange too little for the route to matter.
 
 **The data exchange itself**, for those who want the numbers behind the table:
@@ -100,7 +104,8 @@ The exact numbers, with each machine and driver: [docs/results](docs/results/REA
 | Five cards of five generations in one machine | **works, with limits**: every answer right, but one job across all of them read prompts slower than through system RAM ([results](docs/results/three-generations.md)) |
 | An AMD Radeon card beside an NVIDIA card (tested: Radeon RX 470 and RX 6800 XT, each with an RTX 3080; a reader's Radeon AI PRO R9700 with an RTX 3090 Ti) | **works**. A 27B model too big for the RTX 3080 ran at 31 tokens per second across it and an RX 6800 XT, against 9 with the CPU: that is llama.cpp as it comes, and the RX 6800 XT alone ran the same file at 27. VRAMShare's own part: a small PyTorch training test took 20 % less time per step than through system RAM. llama.cpp, vLLM and storage numbers: [docs/amd.md](docs/amd.md) |
 | One or two AMD Radeon cards with up to three NVIDIA cards in one job (tested: an RX 6800 XT, alone or with an RX 470, with mixes of a GTX 750 Ti, GTX 1070 Ti, GTX 1650 SUPER, RTX 2060, Tesla V100, RTX 3060, RTX 3080 and RTX 3090: 52 mixes) | **works**: PyTorch training across all the cards of each mix, every check right, and vLLM wherever the cards run it ([results](docs/results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)) |
-| RTX 40, RTX 50 and H100 cards | not tested yet. The change builds for their driver, but no such card has run it |
+| RTX 4090 with an RTX 3060 behind the chipset (a reader's report) | **works**, every result right. On that AM5 board it was slower than system RAM: set `NCCL_VRAMSHARE_SPLIT_BYTES=auto` ([troubleshooting](docs/troubleshooting.md#a-card-behind-an-am5-chipset-slower-than-system-ram)) |
+| Other RTX 40 cards, RTX 50 and H100 cards | not tested yet. The change builds for their driver, but no such card has run it |
 | Two cards behind the same chipset | **does not work**: nothing arrives, and nothing says so. Keep at most one card there |
 | Cards behind the PCIe switches of a mining board | **does not work**: the board drops the traffic |
 
@@ -150,8 +155,8 @@ If the script or the picture names CUDA P2P for your cards (two RTX 3090s, say),
 
 ## Status
 
-- **The whole project is experimental.** It was tested on three machines of ours and two readers' machines, on
-  drivers 580, 595, 615 and 620, with every copied word checked.
+- **The whole project is experimental.** It was tested on three machines of ours and three readers' machines, on
+  drivers 580, 590, 595, 615 and 620, with every copied word checked.
 - **Known problems** ([troubleshooting](docs/troubleshooting.md) has every one). The two to know before you start: a
   Tesla V100 in a chipset slot can freeze when another card reads its memory while a program starts or stops on it.
   Two cards behind the same AMD chipset cannot share at all, and nothing says so. The NCCL fork is built to check
@@ -177,7 +182,7 @@ If the script or the picture names CUDA P2P for your cards (two RTX 3090s, say),
 
 You do not need this to use it. VRAMShare is one opt-in option in `nvidia-drm`, the part of NVIDIA's Linux driver
 that ships as source. With it, Vulkan on one card can import the other card's video memory as a dma-buf. The change
-adds 110 to 144 lines to three files. It runs on NVIDIA's own drivers 580, 595, 615 and 620: the driver's core and
+adds 110 to 144 lines to three files. It runs on NVIDIA's own drivers 580, 590, 595, 615 and 620: the driver's core and
 `libcuda` are not patched.
 
 - **Vulkan programs** use it directly, such as llama.cpp's Vulkan backend with a small change.

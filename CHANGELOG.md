@@ -7,6 +7,12 @@
 
 ## 2026-12-14
 
+- **A reader's RTX 4090 + RTX 3060 on an AM5 board**
+  ([issue 5](https://github.com/Cinderella-Man/vramshare/issues/5)): every result right, on driver 590 too, the first run on it. Card to card was
+  slower than system RAM there (llama.cpp's prompts -19 %): writing into the card behind that chipset runs at a
+  third of the other direction's speed. `NCCL_VRAMSHARE_SPLIT_BYTES=auto` kept system RAM and lost nothing. New: the
+  report in results/nccl.md, a compatibility entry, a troubleshooting entry, a line in the README's "where it was
+  not faster", driver 590 as "works" in dmabuf-drivers.md, and 590 in `which-setup.py`'s list of drivers.
 - **`tools/which-setup.py` knows Intel desktop CPUs.** For two cards on two slots of an Intel desktop or laptop CPU
   (Core) it no longer names CUDA P2P: such a CPU passes writes between its slots but not reads, and no driver gives P2P
   there. It names VRAMShare's route instead, marked as not tested on such a CPU yet. The compatibility page lists

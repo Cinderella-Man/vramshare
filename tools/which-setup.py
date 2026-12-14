@@ -992,10 +992,10 @@ def main():
                       f'{"s" if len(turing) > 1 else ""} ({names(turing)}): VRAMShare\'s scripts/gpu-usbc-off removes '
                       f'the USB-C functions that block the resize' + (f'; still present on {names(usb)}' if usb else ''))
             print('  ' + iommu_line + f' ({VRAMSHARE}/blob/main/docs/machine-setup.md, step 2)')
-            page = 'volta-dmabuf.md' if old else 'dmabuf-615.md'
-            branch_ok = (loaded and not open_modules and branch == 580) if old else (branch in (580, 595, 615, 620))
+            page = 'volta-dmabuf.md' if old else 'dmabuf-drivers.md' if branch == 590 else 'dmabuf-615.md'
+            branch_ok = (loaded and not open_modules and branch == 580) if old else (branch in (580, 590, 595, 615, 620))
             print(f'  {mark(vramshare)} VRAMShare: one nvidia-drm option, peer_vidmem_dmabuf=1, on NVIDIA\'s ' +
-                  ('closed driver 580 (Volta, Pascal and Maxwell need it)' if old else 'driver 580, 595, 615 or 620') +
+                  ('closed driver 580 (Volta, Pascal and Maxwell need it)' if old else 'driver 580, 590, 595, 615 or 620') +
                   f' ({VRAMSHARE}/blob/main/docs/{page})' +
                   ('' if branch_ok else f'; driver {driver or "none"} ({mods} modules) is loaded now'))
             if bootopt['how'] == 'p2p':  # VRAMShare rides on the P2P guide's boot install; vramshare-boot must not go beside it

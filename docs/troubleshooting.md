@@ -14,6 +14,7 @@
 | A copy finishes without an error, but nothing arrived | [Two cards behind one AMD chipset](#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives), [a board that does not carry traffic between cards](#a-board-that-does-not-carry-traffic-between-cards-the-copy-finishes-nothing-arrives) |
 | A card stops answering: `Xid 119`, `Timeout after 45s of waiting for RPC response from GPU GSP`, then `Xid 154`, `GPU Reset Required` | [Two cards behind one AMD chipset](#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives) |
 | Two cards on two CPU sockets of a server (an X99, X79 or ProLiant with two Xeons): slower with VRAMShare than without it | [Two cards on two CPU sockets](#two-cards-on-two-cpu-sockets-slower-than-system-ram) |
+| One card behind the chipset of an AMD AM5 board (B650, X670, X870): slower with VRAMShare than without it | [A card behind an AM5 chipset](#a-card-behind-an-am5-chipset-slower-than-system-ram) |
 | The whole machine freezes and resets; the next boot logs `data fabric sync flood` | [The machine resets](#the-machine-resets-data-fabric-sync-flood) |
 | A card on an x1 riser falls off the bus when the driver starts: `Xid 79`, `GPU has fallen off the bus`, `RmInitAdapter failed` | [A card on a PCIe x1 riser](#a-card-on-a-pcie-x1-riser-falls-off-the-bus-xid-79-when-the-driver-starts-it) |
 | Copies between two cards at 1.7 GB/s (or 3.4, or 6.9) where the slot carries 13, changing from run to run; `nvidia-smi` shows a card in `P8`, link generation 1 | [A card that sat idle](#copies-between-cards-at-17-gbs-where-the-slot-carries-13-a-card-that-sat-idle) |
@@ -217,6 +218,27 @@ Tesla P40s, one on each CPU of a dual-socket X99. VRAMShare wrote into the other
 0.95 GB/s, against 11.4 GB/s through system RAM. CUDA P2P forced across four Xeon E7 v4 CPUs of an HP DL580, with the
 P2P guide's driver, moved the same: 0.24 GB/s writing, 1.3 GB/s reading. The fork's check now refuses a pair whose
 cards sit under two different CPUs of these generations, with the same test as NVIDIA's driver.
+
+## A card behind an AM5 chipset: slower than system RAM
+
+**You see:** on an AMD AM5 board (B650, X670, X870) with one card in a CPU slot and one behind the chipset, the NCCL
+fork with `NCCL_VRAMSHARE_TRANSPORT=1` runs slower than without it. llama.cpp reads prompts about a fifth more slowly;
+generation stays the same. Every result is still right.
+
+**What it means:** writing into the card behind this chipset is slow: 2.3 GB/s, against 6.6 GB/s the other way, in a
+reader's report. With two cards, every all-reduce sends the whole buffer each way, so the slow direction sets the pace.
+System RAM does not take that path.
+
+**What to do:**
+
+- Set `NCCL_VRAMSHARE_SPLIT_BYTES=auto` instead of `4194304`. The fork then times both routes when the program starts.
+  On that board it chose system RAM for every call (`cut none` in its log) and ran at full speed.
+- Or put the second card on CPU lanes, if the board can split the CPU's lanes between two slots (x8/x8).
+
+**Cause:** an X870 board, the same chipset generation, showed the same split with CUDA P2P and the IOMMU in
+passthrough: 2.24 against 6.42 GB/s ([its report](https://github.com/noon-at-cgn/geforce-dynbar1-p2p/issues/10)). So it comes from the chipset, not from the driver or
+VRAMShare. On an X570 board the same layout ran faster card to card than through system RAM
+([the report](results/nccl.md#rtx-4090--rtx-3060-behind-the-chipset-of-a-b650-board-works-slower-than-system-ram)).
 
 ## The machine resets: `data fabric sync flood`
 

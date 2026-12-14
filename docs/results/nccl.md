@@ -112,8 +112,8 @@ with NVIDIA's NCCL ([release .2 on every route](#every-route-release-2), [final 
 
 ## The reports
 
-One row per report, in the order of the page. Every report so far comes from our own test machines. A new
-machine or measurement gets a new section and a new row here: to send yours, see
+One row per report, in the order of the page. Most reports come from our own test machines; a reader's report
+says so in its row. A new machine or measurement gets a new section and a new row here: to send yours, see
 [Add your machine](README.md#add-your-machine).
 
 Words the reports use:
@@ -149,6 +149,8 @@ Words the reports use:
 | GTX 1070 Ti (behind the chipset) + RTX 2060 + RTX 3090 + Tesla V100 (a splitter's CPU ports), PCIe 3.0 x4 each | the fork's check of every pair, its fallback, `readback` against `release` | a refused pair goes through system RAM, 0 wrong; `readback` 0 wrong where `release` failed, for 0.5 % of speed | [The pair check and `readback`](#the-pair-check-and-readback-tests) |
 | The same four cards | part of the traffic card to card, the rest through system RAM | llama.cpp prompts +6 % on four cards, +5 % on the RTX 3090 + Tesla V100 | [Both routes at once](#both-routes-at-once-on-cpu-lanes) |
 | Two RTX 3090s (PCIe 4.0 x8 each, CPU lanes), patched driver 615 | vLLM with CUDA P2P: its own all-reduce on and off, the released fork under it and carrying every sum | keep vLLM's own all-reduce on: generation 10 % (one chat) to 36 % faster than P2P off; the fork under it level, instead of it 5-21 % slower | [vLLM's own all-reduce against the fork](#two-rtx-3090s-with-cuda-p2p-vllms-own-all-reduce-against-the-fork-keep-vllms-own-all-reduce-on) |
+| Two Tesla P40s, each on a different CPU of a dual-socket X99 (PCIe 3.0 x16), closed 580; a reader's report | copies, all-reduce, llama.cpp | works, every result right; much slower than system RAM (prompts -71 %): the fork keeps such a pair on system RAM by itself | [Two Tesla P40s](#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram) |
+| RTX 4090 (PCIe 4.0 x16, CPU slot) + RTX 3060 (PCIe 4.0 x4, behind a B650 chipset), closed 590; a reader's report | copies, all-reduce, llama.cpp: card to card against system RAM and `auto` | works, every result right; card to card slower than system RAM (prompts -19 %), `auto` keeps system RAM | [RTX 4090 + RTX 3060 on a B650](#rtx-4090--rtx-3060-behind-the-chipset-of-a-b650-board-works-slower-than-system-ram) |
 
 <a id="release-4-final"></a>
 ## Three RTX 3090s: release .4 as released, against NVIDIA's NCCL over CUDA P2P (works; small sums a third to almost half faster)
@@ -1279,3 +1281,61 @@ such a pair with the same test and names both cards' root ports in its log (rele
 **Not tested:** both cards on the same CPU of this board (where VRAMShare should help, as on one-CPU boards), the
 fork's refusal on a real two-socket machine (it was checked on a made-up two-socket layout around three RTX 3090s),
 newer Xeons (Xeon Scalable, linked by UPI) and two-socket AMD EPYC boards.
+
+## RTX 4090 + RTX 3060 behind the chipset of a B650 board (works, slower than system RAM)
+
+**In short:** VRAMShare works between an RTX 4090 and an RTX 3060, and every result was right. But on this AM5 board
+the card-to-card route was slower than NCCL through [system RAM](../glossary.md#system-ram): llama.cpp read prompts
+19 % more slowly. Writing into the card behind the chipset runs at a third of the other direction's speed. With
+`NCCL_VRAMSHARE_SPLIT_BYTES=auto` the fork measured that at the start and kept every call on system RAM, at full speed
+([troubleshooting](../troubleshooting.md#a-card-behind-an-am5-chipset-slower-than-system-ram)).
+
+| | |
+|---|---|
+| Cards | RTX 4090 24 GB (Ada) in a CPU slot, PCIe 4.0 x16, BAR1 32 GiB; RTX 3060 12 GB (Ampere) behind the chipset, PCIe 4.0 x4, BAR1 16 GiB |
+| Board | MSI B650 GAMING PLUS WIFI, Ryzen 5 7600 (AMD AM5); the IOMMU translating (not in passthrough) |
+| Software | NVIDIA's driver 590.48.01 (closed modules), Ubuntu 24.04, kernel 6.8; VRAMShare at `e7b2570`, its `nvidia-drm` loaded by hand and the stock one put back after each session; the NCCL fork, release `.5`; llama.cpp `0528f5a21` with NCCL, from Cinderella-Man/patches |
+| Who, when | an outside report, [issue 5](https://github.com/Cinderella-Man/vramshare/issues/5), 2026-12-14 |
+
+**Result:**
+
+llama.cpp, Qwen3.8 27B Q8_0, `-sm tensor -ts 3/1`, the same 1,971-token prompt and 127 generated tokens each run, in
+the order system RAM, card to card, card to card, system RAM, `auto`:
+
+| Route | Prompt, tokens/s | Generation, tokens/s |
+|---|---|---|
+| system RAM (`NCCL_VRAMSHARE_TRANSPORT=0`), two runs | 1,241 and 1,242 | 36.87 and 36.87 |
+| card to card (`NCCL_VRAMSHARE_TRANSPORT=1`, `NCCL_VRAMSHARE_SPLIT_BYTES=4194304`), two runs | 997 and 1,008: **-19 %** | 36.82 and 36.82 |
+| `NCCL_VRAMSHARE_SPLIT_BYTES=auto` | 1,239 | 36.85 |
+
+All five texts were byte-identical. NCCL all-reduce, 32-bit floats, two cards in one process, median time per call:
+
+| Size | system RAM | card to card | `auto` |
+|---|---|---|---|
+| 4 MiB | 1.085 ms | 1.969 ms | 1.086 ms |
+| 8 MiB | 2.139 ms | 3.878 ms | 2.137 ms |
+| 16 MiB | 4.243 ms | 7.699 ms | 4.242 ms |
+| 20 MiB | 5.300 ms | 9.608 ms | 5.294 ms |
+| 40 MiB | 10.551 ms | 19.212 ms | 10.551 ms |
+
+- Every all-reduce result was checked, and the back-to-back test found 0 wrong elements on both routes (32-bit and
+  bf16 floats, 64 KiB to 16 MiB, 300 calls per size).
+- The copy test (`p2p_dmabuf`, 64 MiB): 0 wrong words both ways. The RTX 3060 wrote into the RTX 4090 at 6.60 GB/s,
+  the RTX 4090 into the RTX 3060 at 2.32 GB/s. It passed with the IOMMU translating too.
+- `auto`'s choice in the log: `8 MiB 2138.5 us on the small lane, 3879.8 us on the copy engines; 32 MiB 8316.9 /
+  13827.3 us (averages over the ranks): cut none`.
+- The reporter's profile: the prompt's main all-reduce was 19.25 MiB of bf16 per card, its kernel 5.2 ms through system
+  RAM against 7.7 ms card to card. A copy's start took 5-7 µs; until its fence was seen took 0.53 ms towards the RTX
+  4090 and 3.4 ms towards the RTX 3060. `NCCL_VRAMSHARE_BATCH=4` changed nothing.
+
+**Why:** with two cards, every all-reduce sends the whole buffer each way, so the slow direction sets the pace: 2.3 GB/s
+into the card behind the chipset. System RAM does not take that path. An RTX 3090 Ti + RTX 3090 on an X870 board, the
+same AMD chipset generation, showed the same split with CUDA P2P and the IOMMU in passthrough: 2.24 against 6.42 GB/s
+([its report](https://github.com/noon-at-cgn/geforce-dynbar1-p2p/issues/10)). So it comes from the chipset, not from driver 590, the IOMMU or VRAMShare. On our X570 board an
+RTX 3090 behind the chipset was faster card to card than through system RAM (a 256 MiB all-reduce at 6.2 against 4.0
+GB/s).
+
+**On the way:** the stock `nvidia-drm` failed the import check, as it should. Nothing else.
+
+**Not tested:** the IOMMU in passthrough, direct mode, the CUDA layer, vLLM, other drivers, and the RTX 3060 fetching
+the RTX 4090's data itself (`NCCL_VRAMSHARE_NOREAD` naming the RTX 3060) instead of the RTX 4090 writing into it.

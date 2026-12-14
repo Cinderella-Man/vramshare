@@ -28,6 +28,7 @@ already works, so this table lists every pair from this repository and from the 
 | [GTX 750 Ti + RTX 3090](#gtx-750-ti--rtx-3090) | Maxwell + Ampere | not possible | **works**, buffers up to about 192 MiB |
 | [Two Tesla V100s](#two-tesla-v100s) | Volta | works | **works** |
 | [Two Tesla P40s on two CPU sockets](#two-tesla-p40s-on-two-cpu-sockets) | Pascal | not possible (two CPUs) | works, **slower than system RAM** |
+| [RTX 4090 + RTX 3060 behind an AM5 chipset](#rtx-4090--rtx-3060-behind-an-am5-chipset) | Ada + Ampere | not possible (two generations) | works, **slower than system RAM** on that board (a reader's report); `auto` keeps system RAM |
 | [RTX 2060 + RTX 3060](#rtx-2060--rtx-3060) | Turing + Ampere | works with workarounds | **works** |
 | [Three RTX 3090s](#three-rtx-3090s) | Ampere | works | **works** |
 | [Radeon RX 470 + RTX 3080 12 GB](#radeon-rx-470--rtx-3080-12-gb) | AMD Polaris + NVIDIA Ampere | not possible (two vendors) | **works**: each card reads and writes the other's memory; PyTorch and vLLM run across both; the AMD card on CPU lanes, in a slot not split |
@@ -40,7 +41,7 @@ already works, so this table lists every pair from this repository and from the 
 | [GTX 1070 Ti + RTX 2060](#pairs-vramshare-has-not-run-on) | Pascal + Turing | not possible | not tested |
 | [RTX 3090 + GTX 1650 SUPER, both behind one chipset](#rtx-3090--gtx-1650-super-both-behind-one-amd-b550-chipset) | Ampere + Turing | not tested here | **does not work** there; works on CPU lanes |
 | [P106-090s on a mining board](#p106-090s-behind-the-pcie-switches-of-a-mining-board) | Pascal | does not work | **does not work** |
-| [RTX 40, H100, RTX 50](#pairs-vramshare-has-not-run-on) | Ada, Hopper, Blackwell | not tested | not tested |
+| [Other RTX 40 cards, H100, RTX 50](#pairs-vramshare-has-not-run-on) | Ada, Hopper, Blackwell | not tested | not tested |
 
 The P2P guide keeps the same list:
 [When P2P is not possible](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus#when-p2p-is-not-possible-vramshare).
@@ -171,6 +172,18 @@ Pascal, on driver 580 (closed modules), a dual-socket X99 with one card on each 
 - **CUDA P2P: not possible.** NVIDIA's driver refuses cards on two CPUs of this generation (`TNS`).
 - Both cards on one CPU of the same board: not tested.
 
+### RTX 4090 + RTX 3060 behind an AM5 chipset
+
+Ada + Ampere, on driver 590.48.01 (closed modules), an MSI B650 board with the RTX 3060 behind the chipset.
+
+- **VRAMShare: works, but slower than system RAM on this board.** Every copy, all-reduce and llama.cpp answer was
+  right. The RTX 4090 writes into the RTX 3060 at 2.3 GB/s, against 6.6 GB/s the other way, so llama.cpp's prompts
+  ran 19 % slower card to card. With `NCCL_VRAMSHARE_SPLIT_BYTES=auto` the fork kept every call on system RAM and
+  lost nothing ([troubleshooting](troubleshooting.md#a-card-behind-an-am5-chipset-slower-than-system-ram),
+  [the report](results/nccl.md#rtx-4090--rtx-3060-behind-the-chipset-of-a-b650-board-works-slower-than-system-ram)).
+- **CUDA P2P: not possible.** CUDA refuses peer access between Ada and Ampere cards.
+- Both cards on CPU lanes, and the RTX 3060 fetching the RTX 4090's data itself: not tested.
+
 ### RTX 2060 + RTX 3060
 
 Turing + Ampere, on driver 580 (open modules), 595 and 615.
@@ -228,7 +241,7 @@ These are the to-do list. A report from a reader with one of them is welcome.
 | RTX 2060 + GTX 1650 SUPER | Turing (two chips) | **works** with the patched driver and a chip-ID shim for CUDA | not tested |
 | Two P106-090s, in the test rig | Pascal | **works** on the stock 580 | not tested |
 | GTX 1070 Ti + RTX 2060 | Pascal + Turing | **not possible**: two architectures, and Pascal needs 580 | not tested (the V100 works with each of them) |
-| Ada, Hopper, Blackwell cards | | not tested | not tested (595 and 615 run Ada, Hopper and Blackwell on the same driver code as the cards above) |
+| Hopper and Blackwell cards, and Ada cards other than one reader's RTX 4090 | | not tested | not tested (595 and 615 run Ada, Hopper and Blackwell on the same driver code as the cards above) |
 | Any two cards in two slots of an Intel desktop or laptop CPU (Core), for example a reader's RTX 3060 + RTX 3090 on a Core i9-10900KF | any | **not possible**, on any driver: the CPU passes writes from one of its slots to another but not reads, and CUDA's peer access needs both. The P2P guide's patched driver refuses such a pair ([its issue 10](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/10)) | not tested. The fork's pair check writes across and reads back, and sends a pair that fails through system RAM |
 
 ### Radeon RX 470 + RTX 3080 12 GB
