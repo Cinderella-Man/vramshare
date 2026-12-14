@@ -500,9 +500,11 @@ transport takes the cards there. There are three ways to run on such a machine:
 - **With RTX 30 cards only, the fork as it comes is the fastest.** With VRAMShare's transport off it runs over CUDA
   P2P, reads where that is faster, and adds two cards' mid-sized sums with a kernel of its own
   ([faster over CUDA P2P](#faster-over-cuda-p2p-rtx-30-cards-on-one-machine)). Nothing to set.
-- **Stock NCCL is the simple route.** On two cards on AMD CPU lanes, give it `NCCL_P2P_READ_ENABLE=1`: that was about
-  6 % faster on prompts and in training. Leave it off with a card behind a chipset: there it made large all-reduces
-  43 % slower, and it applies to every pair.
+- **Stock NCCL is the simple route.** On two RTX 3090s in the CPU slots of an AMD board, `NCCL_P2P_READ_ENABLE=1` was
+  about 6 % faster on vLLM's prompts and in training. That is one board's result: two readers of the P2P guide who
+  set it with every card on CPU lanes read llama.cpp's prompts 45 % and 15 % more slowly, so time it on your machine.
+  Leave it off with a card behind a chipset: there it made large all-reduces 43 % slower, and it applies to every
+  pair.
 - **The fork can use P2P and VRAMShare together.** That made it level with stock NCCL with `NCCL_P2P_READ_ENABLE=1`
   on two CPU-lane cards, and it reads only where its check measured reading faster. It needs
   [VRAMShare's option in the patched driver](#vramshares-option-in-the-patched-drivers-nvidia-drm). Every prebuilt
@@ -598,8 +600,10 @@ vLLM adds up the cards' results with a kernel of its own, its
 than any NCCL on such a machine:
 
 - **Two identical cards, both on CPU lanes: leave it on, with or without the fork.** On two RTX 3090s on an X570's
-  CPU lanes it made vLLM generate 26-37 % faster than with P2P off, where NCCL's P2P alone gave 5-13 %, and read
-  prompts 12 % faster. The released fork under it changed nothing there (within 0.3 %). With vLLM's own all-reduce
+  CPU lanes it made vLLM generate one chat 10 % faster and 32 or more chats at once 26 to 36 % faster than with P2P
+  off, where NCCL's P2P alone gave 4 to 13 %, and read prompts 12 % faster. That is against a start in which NCCL ran
+  at its usual speed; the "26-37 %" given here before compared with slow NCCL starts
+  ([the P2P guide's correction](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/benchmarks/vllm/README.md#correction-2026-12-14-the-first-two-columns-are-mostly-slow-starts)). The released fork under it changed nothing there (within 0.3 %). With vLLM's own all-reduce
   off and the fork carrying every sum, vLLM was 5-21 % slower than with it on
   ([the report](results/nccl.md#two-rtx-3090s-with-cuda-p2p-vllms-own-all-reduce-against-the-fork-keep-vllms-own-all-reduce-on)).
 - **A card in a chipset slot, or two different chips: pass `--disable-custom-all-reduce`.** In that kernel both cards
@@ -702,7 +706,8 @@ and two or three RTX 3060 to 3090 cards. Use it in place of NVIDIA's NCCL; VRAMS
 - **All-gather and reduce-scatter 23-41 % faster** at mid sizes on two and three cards.
 - **The read tip is automatic.** The P2P guide's `NCCL_P2P_READ_ENABLE=1` made prompts faster on two cards on CPU
   lanes and cost 26 % with a card behind the chipset. The fork turns reads on only where every pair qualifies: an AMD
-  CPU, every card on its lanes at PCIe 4.0 x8 or better.
+  CPU, every pair on one of its host bridges at PCIe 4.0 x8 or better. That is two cards in the CPU slots of a desktop
+  board, not the cards of a server board that sit on separate root complexes.
 
 In whole programs, against NVIDIA's NCCL 2.32.7 with the P2P guide's settings: on two RTX 3090s llama.cpp generated 5 %
 faster and read prompts 1 % faster, and GPT training ran 2 % faster; on three, generation was 8 % faster and prompts

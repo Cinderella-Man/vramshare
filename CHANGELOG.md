@@ -34,6 +34,16 @@
 - [guide.md](docs/guide.md): the PyTorch and vLLM lines say what the llama.cpp lines say about
   `NCCL_VRAMSHARE_DIRECT=1` (drivers 580 and 615 for now). [nccl.md](docs/nccl.md): with the transport off the fork
   is NCCL 2.32.7 with the changes that help every route, not stock NCCL.
+- The same corrections as the P2P guide's review of the same day, where these pages carry the same facts:
+  - vLLM's own all-reduce on two RTX 3090s with CUDA P2P: one chat 10 % faster and 32 or more chats at once 26 to
+    36 % faster than with P2P off. The pages said 26-37 %, which compared with slow NCCL starts
+    ([nccl.md](docs/nccl.md), a correction in [the report](docs/results/nccl.md#two-rtx-3090s-with-cuda-p2p-vllms-own-all-reduce-against-the-fork-keep-vllms-own-all-reduce-on)).
+  - `NCCL_P2P_READ_ENABLE=1` for stock NCCL over CUDA P2P is one board's result: two readers of the P2P guide lost
+    45 % and 15 % on llama.cpp's prompts with it. [guide.md](docs/guide.md) and [nccl.md](docs/nccl.md) say "time it".
+  - The fork reads by itself only where every pair sits on one host bridge of an AMD CPU, not on every AMD machine
+    with its cards on CPU lanes ([nccl-reference.md](docs/nccl-reference.md)).
+  - `tools/which-setup.py`, the same change as the P2P guide's: the read tip as one board's result, and no "the copy
+    check passed" when one pair of three failed.
 
 ## 2026-12-12
 

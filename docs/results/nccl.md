@@ -63,8 +63,9 @@ was measured against it:
   over P2P (`NCCL_P2P_READ_ENABLE=1`) is as fast on such a pair
   ([with real CUDA P2P too](../nccl.md#with-real-cuda-p2p-too-p2p-for-small-calls-read-mode-for-large-ones)).
 - **vLLM where CUDA P2P works: keep vLLM's own all-reduce.** The vLLM comparisons with CUDA P2P on this page ran with
-  vLLM's own all-reduce off. With it on, as vLLM sets it whenever CUDA offers P2P, vLLM generated 26-37 % faster than
-  with P2P off on two RTX 3090s, and the fork under it changed nothing; carrying every sum itself, the fork was 5-21 %
+  vLLM's own all-reduce off. With it on, as vLLM sets it whenever CUDA offers P2P, vLLM generated one chat 10 % faster
+  and 32 or more chats at once 26 to 36 % faster than with P2P off on two RTX 3090s (the "26-37 %" given here before
+  compared with slow NCCL starts: the correction in the report), and the fork under it changed nothing; carrying every sum itself, the fork was 5-21 %
   slower ([the report](#two-rtx-3090s-with-cuda-p2p-vllms-own-all-reduce-against-the-fork-keep-vllms-own-all-reduce-on)).
 
 **On both kinds of cards**, since 2026-12-01 the small calls go card to card too (`NCCL_VRAMSHARE_DIRECT=1`, direct
@@ -147,7 +148,7 @@ Words the reports use:
 | Tesla V100 + GTX 1650 SUPER (x1 riser) + RTX 3090; then all three on a splitter in the CPU slot | the fork on a pair and on all three, llama.cpp | works on the pair and on the splitter; three cards were not faster than stock NCCL | [Three generations](#three-generations-a-v100-a-gtx-1650-super-and-an-rtx-3090) |
 | GTX 1070 Ti (behind the chipset) + RTX 2060 + RTX 3090 + Tesla V100 (a splitter's CPU ports), PCIe 3.0 x4 each | the fork's check of every pair, its fallback, `readback` against `release` | a refused pair goes through system RAM, 0 wrong; `readback` 0 wrong where `release` failed, for 0.5 % of speed | [The pair check and `readback`](#the-pair-check-and-readback-tests) |
 | The same four cards | part of the traffic card to card, the rest through system RAM | llama.cpp prompts +6 % on four cards, +5 % on the RTX 3090 + Tesla V100 | [Both routes at once](#both-routes-at-once-on-cpu-lanes) |
-| Two RTX 3090s (PCIe 4.0 x8 each, CPU lanes), patched driver 615 | vLLM with CUDA P2P: its own all-reduce on and off, the released fork under it and carrying every sum | keep vLLM's own all-reduce on: 26-37 % faster generation than P2P off; the fork under it level, instead of it 5-21 % slower | [vLLM's own all-reduce against the fork](#two-rtx-3090s-with-cuda-p2p-vllms-own-all-reduce-against-the-fork-keep-vllms-own-all-reduce-on) |
+| Two RTX 3090s (PCIe 4.0 x8 each, CPU lanes), patched driver 615 | vLLM with CUDA P2P: its own all-reduce on and off, the released fork under it and carrying every sum | keep vLLM's own all-reduce on: generation 10 % (one chat) to 36 % faster than P2P off; the fork under it level, instead of it 5-21 % slower | [vLLM's own all-reduce against the fork](#two-rtx-3090s-with-cuda-p2p-vllms-own-all-reduce-against-the-fork-keep-vllms-own-all-reduce-on) |
 
 <a id="release-4-final"></a>
 ## Three RTX 3090s: release .4 as released, against NVIDIA's NCCL over CUDA P2P (works; small sums a third to almost half faster)
@@ -1192,6 +1193,12 @@ V100, PCIe 3.0 x4 each).
 generation than with P2P off, where NCCL's P2P alone gave 5-13 %. The released fork under it changed nothing, and in
 its place, carrying every sum, the fork was 5-21 % slower. Leave vLLM's default on such a pair; the fork is for cards
 CUDA will not pair, where vLLM's own all-reduce cannot run.
+
+**Correction, 2026-12-14.** The 26-37 % and the 5-13 % compare with medians of three starts, and in two of the three
+NCCL ran in its slow state at 1 to 32 chats. vLLM's own all-reduce does not go through NCCL and has no such state.
+Against the start in which NCCL ran at its usual speed, vLLM's own all-reduce made one chat 10 % faster, 8 chats 16 %
+and 32 chats 32 %; from 64 chats up nothing changes (36, 30 and 26 %). NCCL's P2P alone: 4 to 13 %. Every start's
+value is in [the P2P guide's vLLM page](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/benchmarks/vllm/README.md#correction-2026-12-14-the-first-two-columns-are-mostly-slow-starts).
 
 | | |
 |---|---|

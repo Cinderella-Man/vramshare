@@ -472,8 +472,9 @@ def ver(v):
 
 def nccl_tip_lines(gpus, intel):
     """The NCCL lines for a set CUDA pairs over P2P: with RTX 30 cards only (compute capability 8.6), VRAMShare's NCCL
-    fork first (release v2.32.7-vramshare.5: reads where every card is on an AMD CPU's lanes, all-reduce kernels of its
-    own); then the read setting for stock NCCL, said to be measured on RTX 3090s on an AMD board only."""
+    fork first (release v2.32.7-vramshare.5: reads where every pair is on one host bridge of an AMD CPU, all-reduce
+    kernels of its own); then the read setting for stock NCCL as what it is: one board's gain, and a loss on both
+    readers' machines that tried it, so something to time and not a setting to take over."""
     lines = []
     if len(gpus) < 2:
         return lines
@@ -481,20 +482,19 @@ def nccl_tip_lines(gpus, intel):
     if rtx30:
         lines.append('  with RTX 30 cards only, better than stock NCCL: VRAMShare\'s NCCL fork, release '
                      'v2.32.7-vramshare.5, a drop-in libnccl.so.2 that is faster over P2P with nothing to set. '
-                     + ('It reads instead of writing where every card is on an AMD CPU\'s lanes (NCCL_P2P_READ_ENABLE=1 '
-                        'by itself) and adds' if not intel else 'It adds')
+                     + ('It reads instead of writing where every pair of cards is on one host bridge of an AMD CPU '
+                        '(two cards in a desktop board\'s CPU slots; it decides that by itself) and adds'
+                        if not intel else 'It adds')
                      + ' small and mid-sized all-reduces with kernels of its own (two RTX 3090s: 38-46 % faster up to '
                      '128 KiB, llama.cpp generation 5 % faster; measured on two and three cards): '
                      f'{P2P_GUIDE}/blob/main/docs/procedure.md#rtx-30-cards-an-nccl-that-is-faster-over-p2p')
     if all(g.place == 'cpu' for g in gpus):
-        caveat = '' if rtx30 and not intel else ('; measured on RTX 3090s on an AMD board only, so compare with and '
-                                                 'without on this machine')
-        if any(getattr(g, 'arch', '') == 'Blackwell' for g in gpus):
-            caveat += ' (an RTX 5070 Ti + RTX 5060 Ti on an AMD board: prompts 15 % slower with it)'
         lines.append(('  with stock NCCL and every card on CPU lanes' if rtx30 else '  with every card on CPU lanes')
-                     + ', also export NCCL_P2P_READ_ENABLE=1: each card reads from the other instead of writing into it '
-                     '(two RTX 3090s on an AMD X570: prompts and training about 6 % faster, large all-reduces +19 %)'
-                     + caveat)
+                     + ', NCCL_P2P_READ_ENABLE=1 (each card reads from the other instead of writing into it) is worth '
+                     'timing with your own program, not a setting to take over. Two RTX 3090s in the CPU slots of an '
+                     'AMD X570 gained with it (prompts and training about 6 %, large all-reduces +19 %). Both readers '
+                     'who set it with every card on CPU lanes lost on llama.cpp\'s prompts: 45 % on three RTX 3090s on '
+                     'an EPYC board, 15 % on an RTX 5070 Ti + RTX 5060 Ti')
     else:
         lines.append(('  with stock NCCL, leave' if rtx30 else '  leave') + ' NCCL_P2P_READ_ENABLE off on this machine: '
                      'with a card behind a chipset or switch in the job it made large all-reduces 43 % slower (it '
@@ -827,9 +827,17 @@ def main():
         title = 'Full CUDA P2P across two generations' if box == 'p2p-mix' else 'Full CUDA P2P'
         print(f'  {title}: CUDA reaches the other card\'s memory directly; every CUDA program (NCCL, PyTorch, '
               f'vLLM, llama.cpp) uses it.')
-        if all_p2p_now:
+        lost = [p for p in pairs if isinstance(p.test, dict) and any(w for w, _ in p.test.values())]
+        if lost:
+            print(f'  The copy check found wrong data on {len(lost)} pair{"s" if len(lost) > 1 else ""}, marked !! above: '
+                  f'that comes first.')
+        elif all_p2p_now:
             print('  CUDA offers P2P between every pair already' +
-                  (' and the copy check passed.' if args.test and all(isinstance(p.test, dict) for p in p2p_pairs)
+                  (' and the copy check passed. It checks copies; the reads and writes that programs on the cards '
+                   'make themselves (NCCL\'s way) are checked by tools/p2p_patterns r01 and r10.'
+                   if args.test and all(isinstance(p.test, dict) for p in p2p_pairs)
+                   else ', but the copy check could not run on every pair (above).'
+                   if args.test and any(isinstance(p.test, str) for p in p2p_pairs)
                    else '. Run with --test to check that the data arrives.'))
         arch = next(iter(gens))
         if box == 'p2p-one' and arch in ('Pascal', 'Volta'):
