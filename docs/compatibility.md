@@ -229,6 +229,7 @@ These are the to-do list. A report from a reader with one of them is welcome.
 | Two P106-090s, in the test rig | Pascal | **works** on the stock 580 | not tested |
 | GTX 1070 Ti + RTX 2060 | Pascal + Turing | **not possible**: two architectures, and Pascal needs 580 | not tested (the V100 works with each of them) |
 | Ada, Hopper, Blackwell cards | | not tested | not tested (595 and 615 run Ada, Hopper and Blackwell on the same driver code as the cards above) |
+| Any two cards in two slots of an Intel desktop or laptop CPU (Core), for example a reader's RTX 3060 + RTX 3090 on a Core i9-10900KF | any | **not possible**, on any driver: the CPU passes writes from one of its slots to another but not reads, and CUDA's peer access needs both. The P2P guide's patched driver refuses such a pair ([its issue 10](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/10)) | not tested. The fork's pair check writes across and reads back, and sends a pair that fails through system RAM |
 
 ### Radeon RX 470 + RTX 3080 12 GB
 

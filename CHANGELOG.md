@@ -7,6 +7,12 @@
 
 ## 2026-12-14
 
+- **`tools/which-setup.py` knows Intel desktop CPUs.** For two cards on two slots of an Intel desktop or laptop CPU
+  (Core) it no longer names CUDA P2P: such a CPU passes writes between its slots but not reads, and no driver gives P2P
+  there. It names VRAMShare's route instead, marked as not tested on such a CPU yet. The compatibility page lists
+  these boards under [pairs VRAMShare has not run on](docs/compatibility.md#pairs-vramshare-has-not-run-on). A
+  reader's Core i9-10900KF with an RTX 3060 and an RTX 3090 showed the gap
+  ([the P2P guide's issue 10](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/10)).
 - The front page says what the runs showed, after a review of every number on it against the results pages:
   - Faster than system RAM on most pairs of two cards, not everywhere. A new list,
     [where it was not faster](README.md#where-it-was-not-faster): three or more generations in one job, two CPU

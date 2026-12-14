@@ -60,6 +60,15 @@ CUDA_UNTIL = {'Maxwell': (13, 0), 'Pascal': (13, 0), 'Volta': (13, 0)}
 # number's last digit except where listed. Seen with Turing (the test rig) and with RTX 50 (an outside report).
 SHIM_ARCH = {'Turing': 0x160, 'Blackwell': 0x1b0}
 CHIP_IMPL = {'TU116': 0x8}
+# Intel's desktop and laptop CPUs (Core, and the Xeon E3, E and W-1x00 on the same dies) from Sandy Bridge on, as
+# (family, model): the patched driver's own list (geforce-dynbar1-p2p: p2p_caps.c, and contrib/chips.sh). Such a CPU
+# passes writes from one of its root ports to another but not reads (NVIDIA: Intel client CPUs support only P2P writes,
+# NVIDIA/open-gpu-kernel-modules#1253), and CUDA's peer access needs both. So the driver refuses two cards on two of its
+# root ports (TNS); cards below one PCIe switch keep P2P. Server dies with their HEDT and workstation parts (X99 with a
+# Xeon E5 v4 is family 6, model 0x4f), Atom parts and newer models are not in it.
+INTEL_CLIENT = {(6, m) for m in (0x2a, 0x3a, 0x3c, 0x45, 0x46, 0x3d, 0x47, 0x4e, 0x5e, 0x8e, 0x9e, 0xa5, 0xa6, 0x66,
+                                 0x7d, 0x7e, 0xa7, 0x8c, 0x8d, 0x8a, 0x97, 0x9a, 0xb7, 0xba, 0xbf, 0xd7, 0xac, 0xaa,
+                                 0xc5, 0xc6, 0xb5, 0xbd, 0xcc, 0xd5)} | {(18, 0x01), (18, 0x03)}
 
 
 # ---------------------------------------------------------------------------------------------------------- reading
@@ -86,6 +95,18 @@ def sysread(path, default=''):
             return f.read().strip()
     except OSError:
         return default
+
+
+def intel_client_cpu(cpuinfo):
+    """'family F, model 0xMM' when /proc/cpuinfo names an Intel CPU of INTEL_CLIENT, else ''."""
+    first = dict((k.strip(), v.strip()) for k, _, v in
+                 (l.partition(':') for l in cpuinfo.split('\n\n', 1)[0].splitlines()))
+    try:
+        key = (int(first.get('cpu family', '')), int(first.get('model', '')))
+    except ValueError:
+        return ''
+    return f'family {key[0]}, model 0x{key[1]:02x}' \
+        if first.get('vendor_id') == 'GenuineIntel' and key in INTEL_CLIENT else ''
 
 
 def vramshare_boot():
@@ -203,6 +224,7 @@ def read_pci(g):
         v = vendor(between[0])
         g.place = 'chipset' if v in (0x1022, 0x8086) else 'asmedia' if v == 0x1b21 else 'switch'
         g.via = pci_name(between[0]) or f'bridge {between[0]} (vendor {v:04x})'
+    g.root_vendor = vendor(g.root) if g.root else 0
     g.group = (g.root, between[0]) if between else None
     if g.place == 'chipset' and not between:  # all of Intel's PCH root ports are one chipset
         g.group = ('intel-pch',)
@@ -432,6 +454,12 @@ def pair_link(a, b):
     return 'mixed'
 
 
+def intel_split(a, b):
+    """The two cards below two different Intel root ports, so no PCIe switch in common: on an Intel desktop CPU, a pair
+    whose reads of each other the CPU does not pass (the patched driver's rule, contrib/chips.sh intel_client_split)."""
+    return bool(a.root and b.root and a.root != b.root and a.root_vendor == b.root_vendor == 0x8086)
+
+
 def where(g):
     if g.place == 'cpu':
         return 'on CPU lanes (directly on a CPU root port)'
@@ -537,6 +565,7 @@ def main():
         boot = True
     cpuinfo = sysread('/proc/cpuinfo')[:2000]
     intel = 'GenuineIntel' in cpuinfo
+    client = intel_client_cpu(cpuinfo)  # an Intel desktop or laptop CPU: no peer reads between its root ports
     ubuntu = 'ubuntu' in sysread('/etc/os-release').lower()
     topo = topo_p2p() if listed else {}
     cuda, cuda_err, cudev, drv_cuda = None, '', {}, None
@@ -739,8 +768,17 @@ def main():
                 p.route = 'p2p-580'
             else:
                 p.route = 'drm'
+            # Two root ports of an Intel desktop CPU: no CUDA P2P on any driver (the CPU does not pass the reads), so
+            # VRAMShare's route, which the fork checks pair by pair.
+            p.intel = bool(client) and intel_split(a, b)
+            if p.intel and p.route in ('p2p', 'p2p-580'):
+                p.route = 'drm'
             p.test = None
             pairs.append(p)
+    # Every pair that would have had CUDA P2P sits on two root ports of an Intel desktop CPU: the VRAMShare answer.
+    intel_box = box != 'none' and not any(p.route == 'p2p' for p in pairs) and any(p.intel for p in pairs)
+    if intel_box:
+        box = 'none'
 
     if args.test:
         for p in pairs:
@@ -783,6 +821,8 @@ def main():
             'p2p': 'CUDA P2P (stock NCCL through VRAM)',
             'p2p-580': 'CUDA P2P on NVIDIA\'s driver 580 (two cards of one older generation)',
             'drm': 'VRAMShare + the NCCL fork, card to card' + (
+                ' (not tested on an Intel desktop CPU yet: the fork\'s pair check reads back across, and a pair that '
+                'fails it goes through system RAM)' if p.intel else
                 ' (the fork will time both directions and most likely read across: both cards on CPU lanes;'
                 ' in a job with a card behind a chipset every pair writes)'
                 if p.link == 'cpu' else ' (write mode: a card is behind a chipset or switch)'),
@@ -792,10 +832,18 @@ def main():
                 if p.link == 'same-chipset' else ': mining-board ASMedia switches carried no peer traffic'),
         }[p.route]
         print(f'    -> {route}')
+        if p.intel:
+            print(f'       (no CUDA P2P here, on any driver: an Intel desktop CPU ({client}) passes writes from {a.root} to '
+                  f'{b.root} but not reads, and CUDA\'s peer access needs both; the P2P guide\'s patched driver refuses '
+                  f'the pair, TNS)')
+            if p.cuda:
+                print('    !! CUDA offers P2P between these two all the same (an older patched driver, or ForceP2P): '
+                      'programs that read the other card\'s memory get wrong data without an error, and the copy check '
+                      'does not see it. Start programs with NCCL_P2P_DISABLE=1 until the driver refuses the pair.')
         if p.route == 'p2p' and other_chips(p):
             print(f'       (two different chips, {a.chip} and {b.chip}: CUDA refuses peer access between them even where '
                   f'the driver offers it; the chip shim under "Your setup" makes them look alike to CUDA)')
-        if p.route == 'drm' and old and a.arch not in OLD and b.arch not in OLD and (
+        if p.route == 'drm' and not p.intel and old and a.arch not in OLD and b.arch not in OLD and (
                 a.arch == b.arch or {a.arch, b.arch} == {'Turing', 'Ampere'}) and a.geforce and b.geforce:
             print(f'       (alone in a machine these two could have CUDA P2P with the P2P guide\'s patched driver; '
                   f'the {"/".join(old)} card here needs NVIDIA\'s closed driver)')
@@ -910,14 +958,26 @@ def main():
                                                    if len(gpus) >= 3 else ''))
         for line in nccl_tip_lines(gpus, intel):
             print(line)
+        for p in pairs:
+            if p.intel and p.route == 'drm':
+                print(f'  [!] {p.a.label} + {p.b.label}: no CUDA P2P in these slots (an Intel desktop CPU, above): NCCL '
+                      f'goes through system RAM between them, or VRAMShare\'s route ({VRAMSHARE})')
     else:
-        why = ('a Volta, Pascal or Maxwell card next to a newer one: those need NVIDIA\'s closed driver, which the '
-               'P2P patch cannot change' if old else
-               'two generations other than RTX 20 + RTX 30: CUDA refuses peer access between them')
-        print(f'  CUDA P2P is impossible for these cards ({why}).')
+        if intel_box:
+            print(f'  No CUDA P2P in these slots, on any driver: this Intel desktop CPU does not pass reads between its '
+                  f'root ports (above). The driver does not refuse cards below one PCIe switch, the switch in a CPU slot '
+                  f'(not tried on an Intel desktop CPU yet; {P2P_GUIDE}/blob/main/docs/boards.md).')
+        else:
+            why = ('a Volta, Pascal or Maxwell card next to a newer one: those need NVIDIA\'s closed driver, which the '
+                   'P2P patch cannot change' if old else
+                   'two generations other than RTX 20 + RTX 30: CUDA refuses peer access between them')
+            print(f'  CUDA P2P is impossible for these cards ({why}).')
         if 'drm' in routes:
             print('  VRAMShare + the NCCL fork: each card copies straight into (or reads straight from) the other\'s '
                   'memory through a dma-buf; NCCL programs use it through the fork, a drop-in libnccl.so.2.')
+            if any(p.intel and p.route == 'drm' for p in pairs):
+                print(f'  Not tested on an Intel desktop CPU yet (the fork\'s pair check, below, keeps a pair that fails '
+                      f'on system RAM). How it went, either way: {VRAMSHARE}/issues')
             print(f'  {mark(not small and not unlisted)} unlock BAR1 where the card allows it (each card\'s window at '
                   f'least as large as its memory): ' +
                   ('every card' if not small and not unlisted else ', '.join(
