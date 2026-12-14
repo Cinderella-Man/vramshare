@@ -280,7 +280,8 @@ They bring their own NCCL. Point them at the fork:
 ```bash
 export LD_PRELOAD=$NCCL_DIR/lib/libnccl.so.2
 export VLLM_NCCL_SO_PATH=$LD_PRELOAD          # vLLM only: its own NCCL wrapper
-export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304 NCCL_VRAMSHARE_DIRECT=1
+export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304
+export NCCL_VRAMSHARE_DIRECT=1               # drivers 580 (closed) and 615; leave it out on others for now
 torchrun --nproc_per_node=2 train.py
 ```
 

@@ -5,13 +5,14 @@ You have two or more cards that CUDA will not connect: NVIDIA cards of different
 beside an RTX 3090, or an RTX 2060 with an RTX 3060, or an NVIDIA card beside an AMD Radeon card. When one model runs
 across them, everything one card sends the other takes a detour through system RAM.
 
-VRAMShare lets the cards share video memory directly instead. That is faster than NCCL through system RAM, and your
-programs stay as they are: llama.cpp, PyTorch and vLLM.
+VRAMShare lets the cards share video memory directly instead. On most pairs of two cards tested that was faster than
+NCCL through system RAM, and your programs stay as they are: llama.cpp, PyTorch and vLLM. It is not faster on every
+machine: [where it was level or slower](#where-it-was-not-faster).
 
-It was tested and works between NVIDIA cards of five generations in one machine: Maxwell, Pascal, Volta, Turing and
-Ampere, from a GTX 750 Ti to an RTX 3090. It also works across vendors: an NVIDIA card and an AMD Radeon card train
-and run one model together, and PyTorch training across an RTX 3080 and a Radeon RX 6800 XT ran 20 % faster card to
-card than through system RAM.
+It was tested between NVIDIA cards of five generations in one machine: Maxwell, Pascal, Volta, Turing and Ampere, from
+a GTX 750 Ti to an RTX 3090. Every answer was right. It also works across vendors: an NVIDIA card and an AMD Radeon
+card train and run one model together. In a small training test across an RTX 3080 and a Radeon RX 6800 XT, a step
+took 20 % less time with the AMD card writing straight into the NVIDIA card's memory than through system RAM.
 
 - **An NVIDIA card beside an AMD Radeon card?** Your page is [docs/amd.md](docs/amd.md): training, llama.cpp and
   vLLM across both, what each gains, which AMD cards work, and the steps.
@@ -28,28 +29,44 @@ card than through system RAM.
 <a id="results"></a><a id="what-it-gains"></a>
 ## What you get
 
-One model across cards that CUDA cannot connect runs faster than it does through system RAM. How much depends on how
-much of its time your program spends moving data between the cards. Rounded figures, each against the same program
-with stock NCCL through system RAM:
+On the pairs in this table, one model across cards that CUDA cannot connect ran faster than it does through system
+RAM. How much depends on how much of its time your program spends moving data between the cards, and on the slots
+the cards sit in. Rounded figures, each against the same program with stock NCCL through system RAM:
 
 | Your program | What you gain |
 |---|---|
-| **PyTorch training** (a GPT model with DDP) | 20-26 % faster than stock NCCL on pairs CUDA cannot connect |
+| **PyTorch training** (a GPT model with DDP) | 20-26 % faster than stock NCCL on a Tesla V100 with an RTX 3090 or an RTX 2060, when the cards exchange after every step. 11 % when they exchange after every fourth |
 | **vLLM** with tensor parallel 2 on a Tesla V100 + RTX 3090 | reading prompts (prefill) about 15 % faster, writing answers for 32 streams at once (decode at batch 32) about 7 %. A single stream gains nothing |
-| **llama.cpp** | The gain depends on how much time it spends moving data. Its newer tensor-parallel code hides most of that, and there the difference is a few percent either way. Its CUDA backend built with NCCL was faster than its Vulkan backend wherever both ran. llama.cpp's own Linux downloads leave NCCL out: [ready-to-run downloads with NCCL](https://github.com/Cinderella-Man/patches/blob/main/ggml-org/llama.cpp/NCCL.md); through the [CUDA layer](docs/cuda-layer.md) NCCL then goes card to card |
+| **llama.cpp** | On a Tesla V100 + RTX 3090 with both cards on CPU lanes: prompts 22 % faster, generation 7 %. With the Tesla V100 behind the chipset the difference was a few percent either way: llama.cpp's newer tensor-parallel code hides most of the time it spends moving data. Its CUDA backend built with NCCL was faster than its Vulkan backend wherever both ran. llama.cpp's own Linux downloads leave NCCL out: [ready-to-run downloads with NCCL](https://github.com/Cinderella-Man/patches/blob/main/ggml-org/llama.cpp/NCCL.md); through the [CUDA layer](docs/cuda-layer.md) NCCL then goes card to card |
 
-The answers stay the same: in the fork's default mode every checked result matched stock NCCL's.
+The answers stay the same: in the fork's default mode every checked result matched stock NCCL's, with one exception.
+In Strata on three RTX 3090s the half-precision sums were added in another order than stock NCCL adds them, and the
+model picked other words. Both orders are valid arithmetic, but the output was not identical.
 
-**An NVIDIA card beside an AMD card:** PyTorch training across an RTX 3080 and a Radeon RX 6800 XT ran 20 % faster
-card to card than through system RAM, and an RX 6800 XT worked with every mix of three NVIDIA cards. Everything else,
-with whose gain each number is: [docs/amd.md](docs/amd.md).
+**An NVIDIA card beside an AMD card:** in a small PyTorch training test across an RTX 3080 and a Radeon RX 6800 XT a
+step took 20 % less time than through system RAM, with one direction card to card. An RX 6800 XT worked with every
+mix of three NVIDIA cards. Everything else, with whose gain each number is: [docs/amd.md](docs/amd.md).
 
 **Without swapping NCCL:** [the CUDA layer](docs/cuda-layer.md) lets programs keep NVIDIA's own NCCL and still go card
 to card. On three RTX 3090s with NVIDIA's stock driver, GPT training ran 30 % faster, vLLM 10-39 % and llama.cpp's
-prompts 26 %; vLLM and llama.cpp were as fast as with real CUDA P2P on the same cards. It is newer than the rest and
+prompts 26 %; vLLM and llama.cpp were as fast as with real CUDA P2P on the same cards. Owners of such cards get the
+same speed from the P2P guide's driver; the layer is the route that leaves the driver's core as NVIDIA ships it. On a
+Tesla V100 + RTX 3090 the layer made llama.cpp's prompts 13 % faster and generation 6 %. It is newer than the rest and
 was tested on two machines.
 
 The slot sets the ceiling, not the method: every route between two cards is capped by the slower card's link.
+
+<a id="where-it-was-not-faster"></a>
+**Where it was not faster:**
+
+- **Three or more cards of different generations in one job.** Every answer was right, but llama.cpp read prompts
+  8-19 % slower than with stock NCCL through system RAM, on all four sets tried. That was an early version of the
+  fork, and the sets were not run again ([results](docs/results/three-generations.md)).
+- **Two cards on two CPU sockets.** A reader's two Tesla P40s on a dual-socket X99 server read prompts 71 % slower
+  ([the report](docs/results/nccl.md#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram)).
+- **An AMD card with both directions card to card.** The training test above then took longer than through system
+  RAM. The library sends the NVIDIA card's data to the AMD card through system RAM unless you tell it otherwise.
+- **One chat stream, and llama.cpp with a layer split.** The cards exchange too little for the route to matter.
 
 **The data exchange itself**, for those who want the numbers behind the table:
 
@@ -58,11 +75,15 @@ The slot sets the ceiling, not the method: every route between two cards is capp
 - **NCCL all-reduce** of 256 MiB, one process per GPU, in GB/s. This is the exchange that happens after every layer
   when a model is split across cards:
 
-| Cards | Stock NCCL through system RAM | VRAMShare's NCCL fork | Real CUDA P2P |
+| Cards | Stock NCCL through system RAM | VRAMShare's NCCL fork | Stock NCCL over real CUDA P2P |
 |---|---|---|---|
 | Tesla V100 + RTX 3090, PCIe 3.0 x4 each | 1.9 | 2.7 | not possible |
 | RTX 3090 behind the chipset + RTX 3090 on CPU lanes | 4.0 | 6.2 | 6.3 |
-| two RTX 3090s on CPU lanes | 7.0 | 11.0 | 8.9 |
+| two RTX 3090s on CPU lanes | 7.0 | 11.0 | 8.9 as it comes, 10.5 with NCCL's read setting |
+
+On our two RTX 3090s on CPU lanes, NCCL's own setting `NCCL_P2P_READ_ENABLE=1` brought stock NCCL over CUDA P2P to
+10.5, close to the fork. Behind a chipset, and on two readers' machines, the same setting made stock NCCL slower. The
+fork chooses reading or writing for each pair by itself.
 
 The exact numbers, with each machine and driver: [docs/results](docs/results/README.md).
 
@@ -76,10 +97,10 @@ The exact numbers, with each machine and driver: [docs/results](docs/results/REA
 | RTX 2060 with an RTX 3060 | **works** |
 | Two Tesla V100s | **works** |
 | Three RTX 3090s | **works**; CUDA P2P works for these too and is the simpler route, and the NCCL fork is faster than NVIDIA's NCCL over it ([nccl.md](docs/nccl.md#faster-over-cuda-p2p-rtx-30-cards-on-one-machine)) |
-| Five cards of five generations in one machine | **works** |
-| An AMD Radeon card beside an NVIDIA card (tested: Radeon RX 470 and RX 6800 XT, each with an RTX 3080; a reader's Radeon AI PRO R9700 with an RTX 3090 Ti) | **works**: a 27B model too big for the RTX 3080 at 31 tokens per second across it and an RX 6800 XT, against 9 with the CPU; PyTorch training 20 % faster than through system RAM. llama.cpp, vLLM and storage numbers: [docs/amd.md](docs/amd.md) |
+| Five cards of five generations in one machine | **works, with limits**: every answer right, but one job across all of them read prompts slower than through system RAM ([results](docs/results/three-generations.md)) |
+| An AMD Radeon card beside an NVIDIA card (tested: Radeon RX 470 and RX 6800 XT, each with an RTX 3080; a reader's Radeon AI PRO R9700 with an RTX 3090 Ti) | **works**. A 27B model too big for the RTX 3080 ran at 31 tokens per second across it and an RX 6800 XT, against 9 with the CPU: that is llama.cpp as it comes, and the RX 6800 XT alone ran the same file at 27. VRAMShare's own part: a small PyTorch training test took 20 % less time per step than through system RAM. llama.cpp, vLLM and storage numbers: [docs/amd.md](docs/amd.md) |
 | One or two AMD Radeon cards with up to three NVIDIA cards in one job (tested: an RX 6800 XT, alone or with an RX 470, with mixes of a GTX 750 Ti, GTX 1070 Ti, GTX 1650 SUPER, RTX 2060, Tesla V100, RTX 3060, RTX 3080 and RTX 3090: 52 mixes) | **works**: PyTorch training across all the cards of each mix, every check right, and vLLM wherever the cards run it ([results](docs/results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)) |
-| RTX 40, RTX 50 and H100 cards | not tested yet; they run on the same driver code as the cards above |
+| RTX 40, RTX 50 and H100 cards | not tested yet. The change builds for their driver, but no such card has run it |
 | Two cards behind the same chipset | **does not work**: nothing arrives, and nothing says so. Keep at most one card there |
 | Cards behind the PCIe switches of a mining board | **does not work**: the board drops the traffic |
 
@@ -88,8 +109,9 @@ tried so far, with its numbers, and the pairs not tried yet: [docs/compatibility
 
 ### Ask your machine
 
-`tools/which-setup.py` looks at your cards and the slots they sit in. It tells you which setup fits each pair of cards
-and lists the steps left. It changes nothing:
+`tools/which-setup.py` looks at your NVIDIA cards and the slots they sit in. It tells you which setup fits each pair
+of cards and lists the steps left. It changes nothing. It does not count AMD cards yet: with one NVIDIA card and an
+AMD card it says there is one GPU, and your page is [docs/amd.md](docs/amd.md).
 
 ```bash
 curl -sO https://raw.githubusercontent.com/Cinderella-Man/vramshare/main/tools/which-setup.py && python3 which-setup.py
@@ -110,11 +132,12 @@ The same questions as a picture, with each setup's results at the bottom. The fi
 
 - **Ubuntu 26.04 and a console or SSH.** The setup is ten steps on one page, with a check after each. It needs a few
   reboots, and the desktop stops once while a module is swapped by hand.
-- **Nothing of NVIDIA's driver is patched.** VRAMShare replaces one module of the driver, `nvidia-drm`, with a build
-  that has one more option. The driver itself and `libcuda` stay as NVIDIA ships them.
+- **One module of NVIDIA's driver is rebuilt, nothing else.** VRAMShare replaces `nvidia-drm`, the part of the driver
+  that ships as source, with a build that has one more option. The driver's core and `libcuda` stay as NVIDIA ships
+  them.
 - **There is a way back.** Loaded by hand, the module is gone after a reboot. Installed for every boot, one command
   removes it again.
-- **It is experimental.** See [Status](#status) for the two known problems before you start.
+- **It is experimental.** See [Status](#status) for the known problems before you start.
 
 <a id="contents"></a><a id="bios"></a>
 ## Set it up
@@ -127,11 +150,13 @@ If the script or the picture names CUDA P2P for your cards (two RTX 3090s, say),
 
 ## Status
 
-- **The whole project is experimental.** It was tested on three machines and three driver versions, with every copied
-  word checked.
-- **Two known problems** ([troubleshooting](docs/troubleshooting.md)). A Tesla V100 in a chipset slot can freeze when
-  another card reads its memory while a program starts or stops on it. Two cards behind the same AMD chipset cannot
-  share at all, and nothing says so; the NCCL fork checks every pair and sends such a pair through system RAM.
+- **The whole project is experimental.** It was tested on three machines of ours and two readers' machines, on
+  drivers 580, 595, 615 and 620, with every copied word checked.
+- **Known problems** ([troubleshooting](docs/troubleshooting.md) has every one). The two to know before you start: a
+  Tesla V100 in a chipset slot can freeze when another card reads its memory while a program starts or stops on it.
+  Two cards behind the same AMD chipset cannot share at all, and nothing says so. The NCCL fork is built to check
+  every pair and send such a pair through system RAM; that check was tested with a simulated failure, not yet with
+  two real cards behind one chipset.
 - The changed module loads by hand until the next reboot, or at every boot through `scripts/vramshare-boot`.
 - Every pair tested so far, and the ones not tested yet: [docs/compatibility.md](docs/compatibility.md).
 
@@ -152,8 +177,8 @@ If the script or the picture names CUDA P2P for your cards (two RTX 3090s, say),
 
 You do not need this to use it. VRAMShare is one opt-in option in `nvidia-drm`, the part of NVIDIA's Linux driver
 that ships as source. With it, Vulkan on one card can import the other card's video memory as a dma-buf. The change
-adds 110 to 144 lines to three files. It runs on NVIDIA's own drivers 580, 595 and 615, with no patched driver and no
-patched `libcuda`.
+adds 110 to 144 lines to three files. It runs on NVIDIA's own drivers 580, 595, 615 and 620: the driver's core and
+`libcuda` are not patched.
 
 - **Vulkan programs** use it directly, such as llama.cpp's Vulkan backend with a small change.
 - **CUDA programs that talk through NCCL** use it through an NCCL fork, a drop-in `libnccl.so.2`: llama.cpp's CUDA

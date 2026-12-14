@@ -127,7 +127,8 @@ These steps load the module until the next reboot and run the storage test. Noth
    ```
    Expected: `amdgpu_nv_peer: NVIDIA importers of amdgpu dma-bufs get VRAM (peer2peer) where amdgpu allows P2P` and
    `imports of NVIDIA VRAM mapped uncached (gmc_v10_0_get_vm_pte)`, the same for `gmc_v11_0` and `gmc_v12_0`. If it
-   says `built without BTF (pahole)`, an RX 400/500 is fine; an RX 6000 or newer needs `pahole` and a rebuild.
+   says `built without BTF (pahole)`, an RX 400/500 is fine; an RX 6000 or newer needs `pahole`, then
+   `make -C tools/amd clean` and the build again (a plain `make` keeps the earlier result).
    If `insmod` says `Key was rejected by service`, Secure Boot is on and the module must be signed first
    ([Secure Boot, MOK](glossary.md#secure-boot-mok)). If the log says `cannot probe amdgpu_dma_buf_attach`, see
    [the limits](#limits).
@@ -535,7 +536,9 @@ the rest.
   ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 - **`XCCL_TRANSPORT=vram2` needs `amdgpu_nv_peer` loaded**, and on an RX 400/500 our image built after 2026-12-09
   ([its page](amd/rx-400-500.md#known-problems)). The library checks it at the start and refuses `vram2` otherwise,
-  with the reason; everything else works without it.
+  with the reason. On an RX 400/500 everything else works without it. On an RX 6000 or newer the other card-to-card
+  routes need it too, loaded and built with `pahole`: without it that card's writes into the NVIDIA card's memory
+  can arrive out of order, and the library does not check for that yet.
 - **Not tested on this pair:** Strata (it runs all cards in one process), SGLang, DeepSpeed (it ran only with two
   NVIDIA cards in the library's test mode), fp8.
 
@@ -639,10 +642,12 @@ Its closed version is not allowed to: that part of the kernel is for GPL-license
 buffer to system RAM for the NVIDIA card instead. The import works and the data is right, but every read crosses
 system RAM, and the AMD card's own work on that buffer slows down too.
 
-`amdgpu_nv_peer` is a GPL module of about 40 lines of code on the AMD side. When an NVIDIA card attaches to an AMD
-buffer, it sets that flag for the NVIDIA card, and `amdgpu`'s own checks still decide whether the two cards can reach
-each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it hooks one function of the running
-`amdgpu` (a kprobe) until it is unloaded. The same change as an option inside `amdgpu` itself is a few lines.
+`amdgpu_nv_peer` is a small GPL module on the AMD side, about 170 lines with its comments. When an NVIDIA card
+attaches to an AMD buffer, it sets that flag for the NVIDIA card, and `amdgpu`'s own checks still decide whether the
+two cards can reach each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it hooks functions
+of the running `amdgpu` (kprobes) until it is unloaded. One is the function that attaches a buffer. On an RX 6000 or
+newer the others set how the card caches the NVIDIA card's memory. The same change as an option inside `amdgpu`
+itself is a few lines.
 
 <a id="limits"></a>
 ## Limits
@@ -653,9 +658,11 @@ each other. It changes no part of NVIDIA's driver, and none of AMD's on disk: it
   are not tested.
 - **No lookup program uses it yet.** The storage numbers come from the test programs above. llama.cpp's tensor parallel
   uses it ([one model across both cards](#one-model-across-both-cards)).
-- **The module hooks one function of `amdgpu` by name.** A future kernel that renames that function, or changes what
-  it takes, stops the module from loading (`cannot probe amdgpu_dma_buf_attach`). The same change inside `amdgpu`
-  would not have that problem, but means building `amdgpu` yourself.
+- **The module hooks functions of `amdgpu` by name.** A kernel that renames the attach function stops the module from
+  loading (`cannot probe amdgpu_dma_buf_attach`). A kernel in which a hooked function takes other arguments is not
+  detected: the module was written for kernel 7.0 and tested only there, so do not load it on another kernel version
+  until it checks this itself. The same change inside `amdgpu` would not have that problem, but means building
+  `amdgpu` yourself.
 - **A shared buffer stays locked in the AMD card's video memory** while the NVIDIA card uses it.
 - **An idle AMD card saves power** by slowing itself and its slot down. Left at the default, reads were about 13 %
   slower and a single read took 5 instead of 3 microseconds. Step 4 holds the card at full speed, at the cost of its

@@ -5,6 +5,36 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-14
+
+- The front page says what the runs showed, after a review of every number on it against the results pages:
+  - Faster than system RAM on most pairs of two cards, not everywhere. A new list,
+    [where it was not faster](README.md#where-it-was-not-faster): three or more generations in one job, two CPU
+    sockets, an AMD card with both directions card to card, one chat stream.
+  - Two RTX 3090s on CPU lanes: stock NCCL over CUDA P2P gives 8.9 GB/s as it comes and 10.5 with its read setting.
+    The table had only the 8.9 beside the fork's 11.0.
+  - "Every checked result matched stock NCCL's" has one exception: in Strata on three RTX 3090s the half-precision
+    sums are added in another order, and the model picked other words
+    ([results](docs/results/nccl.md#three-rtx-3090s-release-4-as-released-against-nvidias-nccl-over-cuda-p2p-works-small-sums-a-third-to-almost-half-faster)).
+    The same paragraph now gives Strata's prompts against stock NCCL through system RAM: 6-10 % ahead, beside the
+    17-19 % against CUDA P2P.
+  - An NVIDIA card beside an AMD card: the 20 % is one small training test with one direction card to card. The 31
+    tokens per second against 9 is llama.cpp as it comes, and the page says so.
+  - llama.cpp on a Tesla V100 + RTX 3090: the row gives the later result with both cards on CPU lanes (prompts 22 %
+    faster, generation 7 %) beside the earlier "a few percent either way" with the Tesla V100 behind the chipset.
+  - Five generations in one job: "works, with limits". RTX 40 and RTX 50: not tested, and the page no longer says
+    why they should work. The pair check for two cards behind one chipset: tested with a simulated failure only.
+  - Drivers 580, 595, 615 and 620; three machines of ours and two readers'. "One module of NVIDIA's driver is
+    rebuilt" in place of "nothing is patched".
+  - `which-setup.py` does not count AMD cards yet: the page says where to go with one NVIDIA and one AMD card.
+- [amd.md](docs/amd.md): on an RX 6000 or newer every card-to-card route needs `amdgpu_nv_peer` built with `pahole`,
+  not only `vram2`; after installing `pahole`, run `make -C tools/amd clean` before building again; the module is
+  about 170 lines and hooks more than one function; it was written for kernel 7.0 and does not detect a kernel whose
+  functions take other arguments.
+- [guide.md](docs/guide.md): the PyTorch and vLLM lines say what the llama.cpp lines say about
+  `NCCL_VRAMSHARE_DIRECT=1` (drivers 580 and 615 for now). [nccl.md](docs/nccl.md): with the transport off the fork
+  is NCCL 2.32.7 with the changes that help every route, not stock NCCL.
+
 ## 2026-12-12
 
 - The CUDA layer: with `VRAMSHARE_CUDA_IPC=1`, copies between system RAM and a card, copies within a card and memsets

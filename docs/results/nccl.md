@@ -196,6 +196,10 @@ all-reduce off and the release carrying every sum, generation was 1.5-4.5 % slow
 **Strata** (its `nccl` branch, Qwen3.8-Flash-Next IQ3_S on all three cards), tokens per second, prefill at 8K / 32K /
 128K tokens and decode: NVIDIA's NCCL over CUDA P2P 2,902 / 2,907 / 2,787 and 172.2; the release with VRAMShare's
 transport 3,454 / 3,460 / 3,263 (+19 / +19 / +17 %) and 171.2. As fast as release `.3` there: Strata's sums are large.
+NVIDIA's NCCL through system RAM gave 3,141 / 3,196 / 3,076 in the same run. That is the faster of its two routes on
+this machine, with one card behind the chipset, and against it the release is 6-10 % ahead. The release's
+half-precision sums are added in another order than NVIDIA's, and the model picked other words than with NVIDIA's
+NCCL; both orders are valid arithmetic.
 
 **Against release `.3`**, the release's new kernel built from source on the same machine (2026-12-03), µs per
 all-reduce of f32:
