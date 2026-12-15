@@ -5,7 +5,7 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
-## Release .6 of the NCCL fork (date of publishing)
+## 2026-12-15: release .6 of the NCCL fork
 
 - **`v2.32.7-vramshare.6`** (commit `2be69edb`): release `.5` plus the Intel Core CPU change. On such a CPU the fork
   checks each pair by writing only and runs it in direct mode, with only `NCCL_VRAMSHARE_TRANSPORT=1` set; everywhere
