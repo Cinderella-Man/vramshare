@@ -738,9 +738,11 @@ chipset): 1,580 tokens/s against 1,720 for a 512-token prompt.
 calls of 4 MiB and more go by [copy engine](glossary.md#copy-engine). With a card behind the chipset, the copy engines
 were up to 15 % slower there than direct mode at 4 to 16 MiB, and llama.cpp's prompt sums are 5 to 10 MiB.
 
-**What to do:** set `NCCL_VRAMSHARE_SPLIT_BYTES=16777216` (with `NCCL_VRAMSHARE_DIRECT=1`). Expected: prompts as fast
-as with CUDA P2P (1,720 tokens/s on those three cards), generation unchanged. On two cards in the CPU's slots keep
-`4194304`: there the copy engines are the faster lane from 4 MiB. If unsure, run `llama-bench` with each value.
+**What to do:** take release `.7` or newer: in direct mode (on by itself on drivers 580 closed, 615 and 620) it uses
+the cut `16777216` for three or more cards with one behind a chipset by itself. With `.6`, set
+`NCCL_VRAMSHARE_SPLIT_BYTES=16777216` (with `NCCL_VRAMSHARE_DIRECT=1`). Expected: prompts as fast as with CUDA P2P
+(1,690-1,720 tokens/s on those three cards), generation unchanged. Two cards keep `4194304`, also with one behind a
+chipset: there the copy engines leave the cards' cores to the program. If unsure, run `llama-bench` with each value.
 
 **How it was found:** three RTX 3090s, 2026-12-02, both values and a run with every call direct, two rounds each
 ([results](results/nccl.md)).

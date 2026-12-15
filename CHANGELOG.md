@@ -7,7 +7,7 @@
 
 ## 2026-12-15: release .7 of the NCCL fork: nothing to set
 
-- **`v2.32.7-vramshare.7`** (commit `fff67876`): release `.6` plus three changes.
+- **`v2.32.7-vramshare.7`** (commit `78f9a014`): release `.6` plus five commits.
   - **On by itself.** Where VRAMShare's `nvidia-drm` option is loaded, the fork turns memory sharing on without
     `NCCL_VRAMSHARE_TRANSPORT` (its default is now `auto`); `0` turns it off and `1` forces it, as before. Without the
     option nothing changes. On two RTX 3090s on Ubuntu's stock driver, with no setting at all: large all-reduces 10.9
@@ -15,15 +15,25 @@
   - **Cards that all have CUDA P2P keep NCCL's P2P**, also with VRAMShare's option in the P2P guide's driver: on two
     RTX 3090s P2P alone was 3-10 % faster from 2 MiB and up to 45 % faster at 32-128 KiB than with the transport added.
     A group with a card that NCCL reaches only through system RAM (a third card behind the chipset) gets the transport:
-    3.9 to 6.1 GB/s there; with `NCCL_P2P_LEVEL=SYS` NCCL pairs that card over P2P too, which was faster still (6.3
-    GB/s), and the fork leaves the group to it. `NCCL_VRAMSHARE_TRANSPORT=1` puts the transport into every group.
+    3.9 to 6.1 GB/s there. `NCCL_VRAMSHARE_TRANSPORT=1` puts the transport into every group.
   - **The two lanes by default**: `NCCL_VRAMSHARE_SPLIT_BYTES` is `4194304` while the transport is on, also with
     `NCCL_VRAMSHARE_DIRECT=1`; not on an Intel Core CPU, where one lane in direct mode was measured best. `0` means one
     lane. `NCCL_VRAMSHARE_TRANSPORT=1` without the cut sent every call through system RAM on an AMD host, `.6` too.
+  - **Direct mode by itself** on drivers 580 (closed), 615 and 620, where CUDA's import of the other card's memory had
+    run: small calls card to card instead of through system RAM. llama.cpp's generation 49.5 against 45.7 tokens/s on
+    an RTX 3090 behind a chipset + RTX 3060, prompts the same. `NCCL_VRAMSHARE_DIRECT=0` keeps the copy engines.
+  - **The cut follows the board** in direct mode: 16 MiB for three or more cards with one behind a chipset (prompts
+    8.7 % faster on three RTX 3090s), 4 MiB otherwise (two cards: 2.6 % faster with 4 MiB).
+  - **Three or more cards on an AMD CPU over CUDA P2P**: NVIDIA's NCCL used P2P there only under a common PCIe switch,
+    so the P2P guide had owners set `NCCL_P2P_LEVEL`; the fork now allows P2P up to the CPU wherever the driver offers
+    it. Three RTX 3090s with the P2P guide's driver: llama.cpp's prompts 1,690-1,710 against 1,354-1,363 tokens/s,
+    generation 63-64 against 56. `NCCL_VRAMSHARE_AMD_P2P=0` restores NVIDIA's rule.
 - **Pages**: the lines that set `NCCL_VRAMSHARE_TRANSPORT=1` and `NCCL_VRAMSHARE_SPLIT_BYTES=4194304` are gone from
   [docs/nccl.md](docs/nccl.md), [docs/guide.md](docs/guide.md), [docs/intel.md](docs/intel.md), the reference,
   troubleshooting, the archive README, `which-setup.py` and `tools/vllm-volta`, each with a line for release `.6` and
-  older. The downloads name `.7`, and `tools/nccl-vramshare` is pinned at `fff67876`.
+  older. The settings the pages named for some machines (`NCCL_VRAMSHARE_DIRECT=1`, the cut `16777216`,
+  `NCCL_P2P_LEVEL` for three cards) are now the fork's defaults there. The downloads name `.7`, and
+  `tools/nccl-vramshare` is pinned at `78f9a014`.
 
 ## 2026-12-15: release .6 of the NCCL fork
 

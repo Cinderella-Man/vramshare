@@ -1062,12 +1062,13 @@ def main():
                   ')' + (f': {fork} (from LD_PRELOAD / LD_LIBRARY_PATH)' if fork else '') + ', then:')
             print('            # release .7 and newer: nothing to set, the fork turns VRAMShare on by itself where '
                   'VRAMShare\'s option is loaded' + (' and writes card to card (direct mode) on this Intel desktop CPU'
-                                                     if intel_drm else ''))
+                                                     if intel_drm else ', with direct mode on drivers 580 (closed), 615 '
+                                                                       'and 620'))
             if intel_drm:
                 print('            export NCCL_VRAMSHARE_TRANSPORT=1   # release .6 only')
             else:
                 print('            export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304   # release .6 and older')
-                print('            export NCCL_VRAMSHARE_DIRECT=1     # drivers 580 (closed) and 615: small calls card to card too')
+                print('            export NCCL_VRAMSHARE_DIRECT=1     # release .6 and older, drivers 580 (closed) and 615: small calls card to card too')
             print('            export LD_PRELOAD=<fork>/build/lib/libnccl.so.2   # PyTorch and vLLM bring their own NCCL')
             print('            export VLLM_NCCL_SO_PATH=$LD_PRELOAD                # vLLM only')
             print('  The fork checks every pair before using it (a pair that fails goes through system RAM) and picks '

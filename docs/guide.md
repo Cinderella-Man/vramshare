@@ -213,7 +213,7 @@ route. Programs need no change. Get it once:
 
 ```bash
 R=https://github.com/Cinderella-Man/nccl-vramshare/releases/download/v2.32.7-vramshare.7
-A=nccl-vramshare-2.32.7-fff6787-cuda12.9-x86_64       # or nccl-vramshare-2.32.7-fff6787-cuda13.5-x86_64
+A=nccl-vramshare-2.32.7-78f9a01-cuda12.9-x86_64       # or nccl-vramshare-2.32.7-78f9a01-cuda13.5-x86_64
 wget $R/$A.tar.xz $R/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 tar xf $A.tar.xz
@@ -258,19 +258,19 @@ Put your cards' compute capabilities in `CMAKE_CUDA_ARCHITECTURES`: 50 for a GTX
 
 ```bash
 export LD_LIBRARY_PATH=$NCCL_DIR/lib
-export NCCL_VRAMSHARE_DIRECT=1               # drivers 580 (closed) and 615; leave it out on others for now
 tools/llama.cpp/build-cuda/bin/llama-bench -m model.gguf -ngl 99 -sm tensor -p 2048 -n 128
 ```
 
 Nothing else to set: from release `.7` on, the fork turns VRAMShare on by itself once VRAMShare's option is loaded.
-With release `.6` or older, also `export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304`.
-
-`NCCL_VRAMSHARE_DIRECT=1` sends the small calls card to card too, by NCCL's own kernels instead of system RAM:
-token generation as fast as with CUDA P2P ([direct mode](nccl.md#direct-mode-small-calls-card-to-card-too)).
-
-With three cards and one of them in a slot behind the chipset (the third slot on most X570 and B550 boards), set
-`NCCL_VRAMSHARE_SPLIT_BYTES=16777216` instead. On three RTX 3090s that made prompts about 9 % faster, as fast as with
+On drivers 580 (closed), 615 and 620 it also sends the small calls card to card, by NCCL's own kernels instead of
+system RAM: token generation as fast as with CUDA P2P ([direct mode](nccl.md#direct-mode-small-calls-card-to-card-too)).
+With three cards and one of them in a slot behind the chipset (the third slot on most X570 and B550 boards) it moves
+calls up to 16 MiB that way too. On three RTX 3090s that made prompts about 9 % faster, as fast as with
 CUDA P2P.
+
+With release `.6` or older, set `export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304` as well, plus
+`NCCL_VRAMSHARE_DIRECT=1` on drivers 580 (closed) and 615, and `NCCL_VRAMSHARE_SPLIT_BYTES=16777216` with three cards
+and one behind the chipset.
 
 Check that it is used: with `NCCL_DEBUG=INFO` the log has `VRAMShare:` lines and connections `via VRAM`.
 
@@ -289,7 +289,6 @@ They bring their own NCCL. Point them at the fork:
 ```bash
 export LD_PRELOAD=$NCCL_DIR/lib/libnccl.so.2
 export VLLM_NCCL_SO_PATH=$LD_PRELOAD          # vLLM only: its own NCCL wrapper
-export NCCL_VRAMSHARE_DIRECT=1               # drivers 580 (closed) and 615; leave it out on others for now
 torchrun --nproc_per_node=2 train.py
 ```
 

@@ -141,7 +141,7 @@ these CPUs that check fails, and they send every pair through system RAM.
 
 ```bash
 R=https://github.com/Cinderella-Man/nccl-vramshare/releases/download/v2.32.7-vramshare.7
-A=nccl-vramshare-2.32.7-fff6787-cuda13.5-x86_64       # with a GTX 10 card or a Tesla V100: ...-cuda12.9-x86_64
+A=nccl-vramshare-2.32.7-78f9a01-cuda13.5-x86_64       # with a GTX 10 card or a Tesla V100: ...-cuda12.9-x86_64
 wget $R/$A.tar.xz $R/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 tar xf $A.tar.xz

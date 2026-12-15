@@ -8,7 +8,8 @@ is NCCL @VERSION@ with changes that also help over CUDA P2P and through system R
 own and over more channels; small calls through system RAM without a wait across PCIe at their start; less CPU work
 per call; and a card's PCIe link read at its full speed even when the card was idle at the start. Between RTX 30 cards
 over CUDA P2P on one machine it also picks its own settings (LL128, reads, channels, threads) and runs two-card
-all-reduces of 12 KiB to 1 MiB on a one-shot kernel of its own. Each has a setting to turn it off. The guide, with results and every setting:
+all-reduces of 12 KiB to 1 MiB on a one-shot kernel of its own, and on an AMD CPU it uses P2P among three or more
+cards where NVIDIA's NCCL needs `NCCL_P2P_LEVEL` for it. Each has a setting to turn it off. The guide, with results and every setting:
 [VRAMShare's docs/nccl.md](https://github.com/Cinderella-Man/vramshare/blob/main/docs/nccl.md).
 EXPERIMENTAL, as the guide says.
 
@@ -36,8 +37,10 @@ NCCL=$PWD/@NAME@
 ```
 
 Nothing else to set: with VRAMShare's `nvidia-drm` option loaded, the library turns memory sharing on by itself, with
-calls of 4 MiB and more card to card and smaller ones on NCCL's own route (`NCCL_VRAMSHARE_SPLIT_BYTES`, default
-`4194304`).
+calls of 4 MiB and more card to card by copy engine. On drivers 580 (closed), 615 and 620 the smaller ones go card to
+card too, by NCCL's own kernels (direct mode), and with three or more cards and one behind a chipset calls up to 16 MiB
+as well; elsewhere they take NCCL's own route. Three or more cards on an AMD CPU use CUDA P2P wherever the driver
+offers it, without `NCCL_P2P_LEVEL`.
 
 - **llama.cpp**: build it against this NCCL, `cmake -B build -DGGML_CUDA=ON -DNCCL_ROOT=$NCCL` (CMake prints
   `Found NCCL`), and run with `LD_LIBRARY_PATH=$NCCL/lib`.
