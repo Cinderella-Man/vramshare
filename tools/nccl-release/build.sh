@@ -42,9 +42,9 @@ sm_86 (RTX 30xx, RTX A2000-A6000), sm_89 (Ada: RTX 40xx, L4, L40), sm_90 (H100, 
 (RTX 50xx, RTX PRO Blackwell), plus PTX for compute_120. No Maxwell, Pascal or Volta (CUDA 13 dropped them): with a
 Tesla V100 or a GTX 10xx in the set, take the CUDA 12 build."
 CUDA12_DRIVER="An NVIDIA driver that runs CUDA 12 programs (525.60.13 or newer). VRAMShare's \`nvidia-drm\` option is
-  there for drivers 580, 595 and 615."
+  there for drivers 580 to 620 (VRAMShare's docs/dmabuf-drivers.md)."
 CUDA13_DRIVER="An NVIDIA driver 580 or newer (CUDA 13's minimum). VRAMShare's \`nvidia-drm\` option is there for
-  drivers 580, 595 and 615."
+  drivers 580 to 620 (VRAMShare's docs/dmabuf-drivers.md)."
 
 if [ -n "$(git -C "$src" status --porcelain)" ]; then echo "$src has uncommitted changes" >&2; exit 1; fi
 commit=$(git -C "$src" rev-parse --short=7 HEAD)
