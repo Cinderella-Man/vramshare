@@ -501,7 +501,7 @@ def ver(v):
 
 def nccl_tip_lines(gpus, intel):
     """The NCCL lines for a set CUDA pairs over P2P: with RTX 30 cards only (compute capability 8.6), VRAMShare's NCCL
-    fork first (release v2.32.7-vramshare.6: reads where every pair is on one host bridge of an AMD CPU, all-reduce
+    fork first (release v2.32.7-vramshare.7: reads where every pair is on one host bridge of an AMD CPU, all-reduce
     kernels of its own); then the read setting for stock NCCL as what it is: one board's gain, and a loss on both
     readers' machines that tried it, so something to time and not a setting to take over."""
     lines = []
@@ -510,7 +510,7 @@ def nccl_tip_lines(gpus, intel):
     rtx30 = all(getattr(g, 'cc', None) == (8, 6) for g in gpus)
     if rtx30:
         lines.append('  with RTX 30 cards only, better than stock NCCL: VRAMShare\'s NCCL fork, release '
-                     'v2.32.7-vramshare.6, a drop-in libnccl.so.2 that is faster over P2P with nothing to set. '
+                     'v2.32.7-vramshare.7, a drop-in libnccl.so.2 that is faster over P2P with nothing to set. '
                      + ('It reads instead of writing where every pair of cards is on one host bridge of an AMD CPU '
                         '(two cards in a desktop board\'s CPU slots; it decides that by itself) and adds'
                         if not intel else 'It adds')
@@ -1060,11 +1060,13 @@ def main():
                   (f'release .6 or newer: {VRAMSHARE}/blob/main/docs/intel.md, step 3; release .5 and older send '
                    f'this pair through system RAM' if intel_drm else f'{VRAMSHARE}/blob/main/docs/nccl.md, step 1') +
                   ')' + (f': {fork} (from LD_PRELOAD / LD_LIBRARY_PATH)' if fork else '') + ', then:')
+            print('            # release .7 and newer: nothing to set, the fork turns VRAMShare on by itself where '
+                  'VRAMShare\'s option is loaded' + (' and writes card to card (direct mode) on this Intel desktop CPU'
+                                                     if intel_drm else ''))
             if intel_drm:
-                print('            export NCCL_VRAMSHARE_TRANSPORT=1   # nothing else here: on an Intel desktop CPU the '
-                      'fork writes card to card by itself (direct mode)')
+                print('            export NCCL_VRAMSHARE_TRANSPORT=1   # release .6 only')
             else:
-                print('            export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304')
+                print('            export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304   # release .6 and older')
                 print('            export NCCL_VRAMSHARE_DIRECT=1     # drivers 580 (closed) and 615: small calls card to card too')
             print('            export LD_PRELOAD=<fork>/build/lib/libnccl.so.2   # PyTorch and vLLM bring their own NCCL')
             print('            export VLLM_NCCL_SO_PATH=$LD_PRELOAD                # vLLM only')

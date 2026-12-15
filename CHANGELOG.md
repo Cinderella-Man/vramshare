@@ -5,6 +5,25 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-15: release .7 of the NCCL fork: nothing to set
+
+- **`v2.32.7-vramshare.7`** (commit `fff67876`): release `.6` plus three changes.
+  - **On by itself.** Where VRAMShare's `nvidia-drm` option is loaded, the fork turns memory sharing on without
+    `NCCL_VRAMSHARE_TRANSPORT` (its default is now `auto`); `0` turns it off and `1` forces it, as before. Without the
+    option nothing changes. On two RTX 3090s on Ubuntu's stock driver, with no setting at all: large all-reduces 10.9
+    against 7.0 GB/s through system RAM, vLLM 7 % more tokens per second, every result right.
+  - **Cards that all have CUDA P2P keep NCCL's P2P**, also with VRAMShare's option in the P2P guide's driver: on two
+    RTX 3090s P2P alone was 3-10 % faster from 2 MiB and up to 45 % faster at 32-128 KiB than with the transport added.
+    A group with a card that NCCL reaches only through system RAM (a third card behind the chipset) gets the transport:
+    3.9 to 6.1 GB/s there. `NCCL_VRAMSHARE_TRANSPORT=1` puts it into every group.
+  - **The two lanes by default**: `NCCL_VRAMSHARE_SPLIT_BYTES` is `4194304` while the transport is on, also with
+    `NCCL_VRAMSHARE_DIRECT=1`; not on an Intel Core CPU, where one lane in direct mode was measured best. `0` means one
+    lane. `NCCL_VRAMSHARE_TRANSPORT=1` without the cut sent every call through system RAM on an AMD host, `.6` too.
+- **Pages**: the lines that set `NCCL_VRAMSHARE_TRANSPORT=1` and `NCCL_VRAMSHARE_SPLIT_BYTES=4194304` are gone from
+  [docs/nccl.md](docs/nccl.md), [docs/guide.md](docs/guide.md), [docs/intel.md](docs/intel.md), the reference,
+  troubleshooting, the archive README, `which-setup.py` and `tools/vllm-volta`, each with a line for release `.6` and
+  older. The downloads name `.7`, and `tools/nccl-vramshare` is pinned at `fff67876`.
+
 ## 2026-12-15: release .6 of the NCCL fork
 
 - **`v2.32.7-vramshare.6`** (commit `2be69edb`): release `.5` plus the Intel Core CPU change. On such a CPU the fork

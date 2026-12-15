@@ -2,8 +2,9 @@
 
 NVIDIA's NCCL @VERSION@ with one more transport: VRAMShare's memory sharing between GPUs that CUDA cannot pair (a
 Tesla V100 with an RTX 3090, say). Built from [Cinderella-Man/nccl-vramshare](https://github.com/Cinderella-Man/nccl-vramshare),
-commit `@COMMIT_FULL@`. Without the `NCCL_VRAMSHARE_` settings it is NCCL @VERSION@ with changes that also help over
-CUDA P2P and through system RAM: small all-reduces between two or three cards in fewer messages, on a kernel of their
+commit `@COMMIT_FULL@`. Memory sharing turns itself on where VRAMShare's `nvidia-drm` option is loaded, except
+between cards that all have CUDA P2P, which keep NCCL's P2P; `NCCL_VRAMSHARE_TRANSPORT=0` turns it off. Without it, it
+is NCCL @VERSION@ with changes that also help over CUDA P2P and through system RAM: small all-reduces between two or three cards in fewer messages, on a kernel of their
 own and over more channels; small calls through system RAM without a wait across PCIe at their start; less CPU work
 per call; and a card's PCIe link read at its full speed even when the card was idle at the start. Between RTX 30 cards
 over CUDA P2P on one machine it also picks its own settings (LL128, reads, channels, threads) and runs two-card
@@ -24,7 +25,7 @@ EXPERIMENTAL, as the guide says.
   driver on every card, and your user in the `render` group
   ([what you need](https://github.com/Cinderella-Man/vramshare/blob/main/docs/nccl.md#what-you-need)).
 - On an Intel Core CPU (desktop or laptop), whose slots pass writes between the cards but not reads, the library sees
-  that by itself and has the cards write only: set `NCCL_VRAMSHARE_TRANSPORT=1` and nothing else
+  that by itself and has the cards write only, with nothing to set
   ([VRAMShare's docs/intel.md](https://github.com/Cinderella-Man/vramshare/blob/main/docs/intel.md)).
 
 ## Use
@@ -32,8 +33,11 @@ EXPERIMENTAL, as the guide says.
 ```bash
 tar xf @NAME@.tar.xz
 NCCL=$PWD/@NAME@
-export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304
 ```
+
+Nothing else to set: with VRAMShare's `nvidia-drm` option loaded, the library turns memory sharing on by itself, with
+calls of 4 MiB and more card to card and smaller ones on NCCL's own route (`NCCL_VRAMSHARE_SPLIT_BYTES`, default
+`4194304`).
 
 - **llama.cpp**: build it against this NCCL, `cmake -B build -DGGML_CUDA=ON -DNCCL_ROOT=$NCCL` (CMake prints
   `Found NCCL`), and run with `LD_LIBRARY_PATH=$NCCL/lib`.

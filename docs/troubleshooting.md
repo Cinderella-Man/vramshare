@@ -288,7 +288,8 @@ cards on an Intel CPU on system RAM without it.
 ## A card behind an AM5 chipset: slower than system RAM
 
 **You see:** on an AMD AM5 board (B650, X670, X870) with one card in a CPU slot and one behind the chipset, the NCCL
-fork with `NCCL_VRAMSHARE_TRANSPORT=1` runs slower than without it. llama.cpp reads prompts about a fifth more slowly;
+fork with VRAMShare's transport on (by itself from release `.7` once VRAMShare's option is loaded;
+`NCCL_VRAMSHARE_TRANSPORT=1` before) runs slower than with it off. llama.cpp reads prompts about a fifth more slowly;
 generation stays the same. Every result is still right.
 
 **What it means:** writing into the card behind this chipset is slow: 2.3 GB/s, against 6.6 GB/s the other way, in a
@@ -297,7 +298,8 @@ System RAM does not take that path.
 
 **What to do:**
 
-- Set `NCCL_VRAMSHARE_SPLIT_BYTES=auto` instead of `4194304`. The fork then times both routes when the program starts.
+- Set `NCCL_VRAMSHARE_SPLIT_BYTES=auto` (instead of the default `4194304`). The fork then times both routes when the
+  program starts.
   On that board it chose system RAM for every call (`cut none` in its log) and ran at full speed.
 - Or put the second card on CPU lanes, if the board can split the CPU's lanes between two slots (x8/x8).
 
@@ -642,7 +644,7 @@ removed). Leave it out as in
 <a id="nccl-every-pair-goes-through-host-memory-only-in-a-service"></a>
 ## NCCL: every pair goes through system RAM, only in a service
 
-**You see:** the NCCL fork with `NCCL_VRAMSHARE_TRANSPORT=1` takes VRAMShare when you run a program yourself, but the
+**You see:** the NCCL fork takes VRAMShare when you run a program yourself, but the
 same program started as a systemd service (or in a container) is as slow as through system RAM, and says nothing:
 services often leave `NCCL_DEBUG` unset, and the fork's warning is a WARN line.
 

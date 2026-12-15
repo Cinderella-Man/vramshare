@@ -101,7 +101,7 @@ The full report: [results/nccl.md](results/nccl.md#rtx-3060--rtx-3090-on-the-two
 ## Set it up
 
 The steps are [guide.md](guide.md)'s, with three differences on an Intel desktop CPU: the copy test checks writes only,
-the NCCL fork must be release `.6` or newer, and nothing else needs setting.
+the NCCL fork must be release `.6` or newer, and with release `.7` or newer nothing needs setting.
 
 ### 1. Check your machine
 
@@ -140,8 +140,8 @@ The fork knows these CPUs from release `.6` on. Release `.5` and older check eac
 these CPUs that check fails, and they send every pair through system RAM.
 
 ```bash
-R=https://github.com/Cinderella-Man/nccl-vramshare/releases/download/v2.32.7-vramshare.6
-A=nccl-vramshare-2.32.7-2be69ed-cuda13.5-x86_64       # with a GTX 10 card or a Tesla V100: ...-cuda12.9-x86_64
+R=https://github.com/Cinderella-Man/nccl-vramshare/releases/download/v2.32.7-vramshare.7
+A=nccl-vramshare-2.32.7-fff6787-cuda13.5-x86_64       # with a GTX 10 card or a Tesla V100: ...-cuda12.9-x86_64
 wget $R/$A.tar.xz $R/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 tar xf $A.tar.xz
@@ -164,21 +164,18 @@ Put your cards' compute capabilities in `NVCC_GENCODE`: 7.5 for RTX 20, 8.6 for 
 50 (CUDA 13), each as `-gencode=arch=compute_XY,code=sm_XY`. It needs the CUDA toolkit and Vulkan's headers
 (`sudo apt install libvulkan-dev`); the rest is in [nccl.md](nccl.md#what-you-need).
 
-### 4. Run your program with one setting
+<a id="4-run-your-program-with-one-setting"></a>
+### 4. Run your program
 
-```bash
-export NCCL_VRAMSHARE_TRANSPORT=1
-```
-
-That is all on these CPUs. The fork sees the Intel CPU, checks each pair by writing only, and has NCCL's own code
-write straight into the other card's memory, for small and large exchanges alike
-([direct mode](nccl.md#direct-mode-small-calls-card-to-card-too)). The other settings of [nccl.md](nccl.md) step 3
-are not needed here.
+Nothing to set with release `.7` or newer. The fork sees VRAMShare's option and turns itself on, sees the Intel CPU,
+checks each pair by writing only, and has NCCL's own code write straight into the other card's memory, for small and
+large exchanges alike ([direct mode](nccl.md#direct-mode-small-calls-card-to-card-too)). With release `.6`, set one
+thing: `export NCCL_VRAMSHARE_TRANSPORT=1`. The other settings of [nccl.md](nccl.md) step 3 are not needed here.
 
 - **llama.cpp:** built with NCCL ([nccl.md step 2](nccl.md#2-build-llamacpp-with-nccl)), then
   `LD_LIBRARY_PATH=$NCCL_DIR/lib llama-server -m <model.gguf> -ngl 99 -sm tensor`. With two cards of different memory
   sizes add `-ts`: `-ts 2/1` gave the 24 GB RTX 3090 twice the 12 GB RTX 3060's share.
-- **PyTorch:** `LD_PRELOAD=$NCCL_DIR/lib/libnccl.so.2 NCCL_VRAMSHARE_TRANSPORT=1 torchrun --nproc_per_node=2 train.py`.
+- **PyTorch:** `LD_PRELOAD=$NCCL_DIR/lib/libnccl.so.2 torchrun --nproc_per_node=2 train.py`.
   PyTorch brings its own NCCL, so `LD_PRELOAD` puts the fork first.
 - **Without swapping NCCL:** [the CUDA layer](cuda-layer.md), with `NCCL_P2P_LEVEL=SYS`. It reached the fork's speed
   in PyTorch and in llama.cpp's prompts. A layer built before 2026-12-15 reads across on these CPUs and copies wrong
@@ -192,7 +189,8 @@ Run once with `NCCL_DEBUG=INFO`. Expected, among NCCL's lines:
   1: write mode, ...` with one process per card;
 - `via VRAM (CUDA stores into the peer's memory, VRAMShare)` for each connection between the cards.
 
-`via SHM` means system RAM: the fork is older than release `.6`, or the transport is off, or the program cannot open the
+`via SHM` means system RAM: the fork is older than release `.6`, or the transport is off (`NCCL_VRAMSHARE_TRANSPORT=0`,
+or unset with release `.6`), or VRAMShare's option is not loaded, or the program cannot open the
 cards' render nodes ([nccl.md](nccl.md#what-you-need)).
 
 ## Do not set these on an Intel desktop CPU

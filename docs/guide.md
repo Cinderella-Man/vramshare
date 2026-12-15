@@ -212,8 +212,8 @@ Now your programs can use it. CUDA programs (llama.cpp, PyTorch, vLLM) move data
 route. Programs need no change. Get it once:
 
 ```bash
-R=https://github.com/Cinderella-Man/nccl-vramshare/releases/download/v2.32.7-vramshare.6
-A=nccl-vramshare-2.32.7-2be69ed-cuda12.9-x86_64       # or nccl-vramshare-2.32.7-2be69ed-cuda13.5-x86_64
+R=https://github.com/Cinderella-Man/nccl-vramshare/releases/download/v2.32.7-vramshare.7
+A=nccl-vramshare-2.32.7-fff6787-cuda12.9-x86_64       # or nccl-vramshare-2.32.7-fff6787-cuda13.5-x86_64
 wget $R/$A.tar.xz $R/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 tar xf $A.tar.xz
@@ -258,11 +258,12 @@ Put your cards' compute capabilities in `CMAKE_CUDA_ARCHITECTURES`: 50 for a GTX
 
 ```bash
 export LD_LIBRARY_PATH=$NCCL_DIR/lib
-export NCCL_VRAMSHARE_TRANSPORT=1
-export NCCL_VRAMSHARE_SPLIT_BYTES=4194304    # 2097152 with NCCL_VRAMSHARE_ORDER=release
 export NCCL_VRAMSHARE_DIRECT=1               # drivers 580 (closed) and 615; leave it out on others for now
 tools/llama.cpp/build-cuda/bin/llama-bench -m model.gguf -ngl 99 -sm tensor -p 2048 -n 128
 ```
+
+Nothing else to set: from release `.7` on, the fork turns VRAMShare on by itself once VRAMShare's option is loaded.
+With release `.6` or older, also `export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304`.
 
 `NCCL_VRAMSHARE_DIRECT=1` sends the small calls card to card too, by NCCL's own kernels instead of system RAM:
 token generation as fast as with CUDA P2P ([direct mode](nccl.md#direct-mode-small-calls-card-to-card-too)).
@@ -288,7 +289,6 @@ They bring their own NCCL. Point them at the fork:
 ```bash
 export LD_PRELOAD=$NCCL_DIR/lib/libnccl.so.2
 export VLLM_NCCL_SO_PATH=$LD_PRELOAD          # vLLM only: its own NCCL wrapper
-export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304
 export NCCL_VRAMSHARE_DIRECT=1               # drivers 580 (closed) and 615; leave it out on others for now
 torchrun --nproc_per_node=2 train.py
 ```

@@ -51,7 +51,8 @@
 #   vllm-volta --gpus 1,2 --nccl ~/nccl/build serve Qwen/Qwen2.5-1.5B-Instruct --dtype float16 \
 #     --attention-backend TRITON_ATTN
 #   vllm-volta --gpus 1,2 --nccl ~/nccl/build run python offline.py
-# With VRAMShare's NCCL fork, its settings first: export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304
+# With VRAMShare's NCCL fork: nothing to set from its release .7 on (it turns itself on where VRAMShare's option is
+# loaded); with release .6 and older, first: export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304
 #
 # Needs bash 5.1 or later, nvidia-smi, python3 (for a free port).
 set -euo pipefail
