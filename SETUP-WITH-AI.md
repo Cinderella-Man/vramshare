@@ -101,7 +101,7 @@ Read its section **Your setup** and pick the path:
 
 | `which-setup.py` says | Path | What you follow |
 |---|---|---|
-| VRAMShare + the NCCL fork | VRAMShare | [docs/guide.md](docs/guide.md), steps 2 to 10. When it also says "Not tested on an Intel desktop CPU yet", tell the owner that first: no driver gives CUDA P2P in their slots, and VRAMShare has not run on such a CPU |
+| VRAMShare + the NCCL fork | VRAMShare | [docs/guide.md](docs/guide.md), steps 2 to 10. When it also says "writes only: this Intel desktop CPU", follow [docs/intel.md](docs/intel.md) beside the guide: the copy test with `NO_READ=1`, and the NCCL fork built from commit `2be69edb` on (the release download sends these cards through system RAM). Tell the owner first: no driver gives CUDA P2P in their slots, whatever the cards, and VRAMShare writing only is their route |
 | CUDA P2P (Full CUDA P2P, the P2P guide's patched driver, or NVIDIA's own driver 580 for one generation) | not this repository | stop here. CUDA P2P works for every CUDA program, with no fork. Tell the owner, and with their yes clone https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus and follow its `SETUP-WITH-AI.md` instead of this file |
 | Plain NCCL through system RAM: no faster route | nothing to install | stop. Tell the owner why, in `which-setup.py`'s words |
 | One GPU | nothing to share | stop |

@@ -29,6 +29,7 @@ already works, so this table lists every pair from this repository and from the 
 | [Two Tesla V100s](#two-tesla-v100s) | Volta | works | **works** |
 | [Two Tesla P40s on two CPU sockets](#two-tesla-p40s-on-two-cpu-sockets) | Pascal | not possible (two CPUs) | works, **slower than system RAM** |
 | [RTX 4090 + RTX 3060 behind an AM5 chipset](#rtx-4090--rtx-3060-behind-an-am5-chipset) | Ada + Ampere | not possible (two generations) | works, **slower than system RAM** on that board (a reader's report); `auto` keeps system RAM |
+| [RTX 3060 + RTX 3090 on an Intel desktop CPU](#rtx-3060--rtx-3090-on-an-intel-desktop-cpu) (any two cards in two slots of an Intel Core CPU) | Ampere | **not possible** on any driver: the CPU passes writes between its slots, not reads | **works, writes only** (a reader's machine): NCCL 1.5x, llama.cpp prompts +7 to +13 %, training +6.5 %, every result right; needs the NCCL fork from `2be69edb` on ([intel.md](intel.md)) |
 | [RTX 2060 + RTX 3060](#rtx-2060--rtx-3060) | Turing + Ampere | works with workarounds | **works** |
 | [Three RTX 3090s](#three-rtx-3090s) | Ampere | works | **works** |
 | [Radeon RX 470 + RTX 3080 12 GB](#radeon-rx-470--rtx-3080-12-gb) | AMD Polaris + NVIDIA Ampere | not possible (two vendors) | **works**: each card reads and writes the other's memory; PyTorch and vLLM run across both; the AMD card on CPU lanes, in a slot not split |
@@ -48,7 +49,11 @@ The P2P guide keeps the same list:
 
 ## What decides whether it works on your machine
 
-Four things, beyond the names of the cards:
+Five things, beyond the names of the cards:
+
+- **An Intel desktop or laptop CPU (Core) passes only writes between its slots**, not reads. CUDA P2P is then
+  impossible on any driver, whatever the cards, and VRAMShare works by writing only, with the NCCL fork from commit
+  `2be69edb` on: [intel.md](intel.md). AMD CPUs and Intel Xeon workstation and server CPUs pass both.
 
 - **The board must carry traffic between the two slots**, as for CUDA P2P. On a mining board with PCIe switches
   nothing arrived, and nothing said so ([troubleshooting](troubleshooting.md#on-a-board-that-does-not-carry-peer-traffic);
@@ -184,6 +189,22 @@ Ada + Ampere, on driver 590.48.01 (closed modules), an MSI B650 board with the R
 - **CUDA P2P: not possible.** CUDA refuses peer access between Ada and Ampere cards.
 - Both cards on CPU lanes, and the RTX 3060 fetching the RTX 4090's data itself: not tested.
 
+### RTX 3060 + RTX 3090 on an Intel desktop CPU
+
+Ampere, a reader's Core i9-10900KF with both cards in its CPU slots at PCIe 3.0 x8, the P2P guide's patched driver
+620.73.04 with VRAMShare's `nvidia-drm` ([its issue 10](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/10)).
+
+- **VRAMShare: works, writes only.** Each card writes into the other at 6.6 GB/s, every word right. Every read across
+  comes back as `0xffffffff`, without an error. With the NCCL fork from `2be69edb` on: NCCL's exchanges 1.5 times as
+  fast as through system RAM, llama.cpp's tensor split 11-13 % faster on prompts of a dense 27B model and 7 % on a
+  mixture of experts, PyTorch training 6.5 % faster, every result right
+  ([the report](results/nccl.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only)).
+  The release `.5` download sends such a pair through system RAM.
+- **CUDA P2P: not possible, on any driver.** CUDA's peer access needs reads. The patched driver refuses the pair, and
+  forced to allow writes only it still gives no peer access. This holds for any two cards in two slots of an Intel Core
+  CPU, identical ones too: [intel.md](intel.md).
+- Three or more cards, vLLM, other Intel generations, a card behind the chipset: not tested.
+
 ### RTX 2060 + RTX 3060
 
 Turing + Ampere, on driver 580 (open modules), 595 and 615.
@@ -242,7 +263,6 @@ These are the to-do list. A report from a reader with one of them is welcome.
 | Two P106-090s, in the test rig | Pascal | **works** on the stock 580 | not tested |
 | GTX 1070 Ti + RTX 2060 | Pascal + Turing | **not possible**: two architectures, and Pascal needs 580 | not tested (the V100 works with each of them) |
 | Hopper and Blackwell cards, and Ada cards other than one reader's RTX 4090 | | not tested | not tested (595 and 615 run Ada, Hopper and Blackwell on the same driver code as the cards above) |
-| Any two cards in two slots of an Intel desktop or laptop CPU (Core), for example a reader's RTX 3060 + RTX 3090 on a Core i9-10900KF | any | **not possible**, on any driver: the CPU passes writes from one of its slots to another but not reads, and CUDA's peer access needs both. The P2P guide's patched driver refuses such a pair ([its issue 10](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/10)) | not tested. The fork's pair check writes across and reads back, and sends a pair that fails through system RAM |
 
 ### Radeon RX 470 + RTX 3080 12 GB
 

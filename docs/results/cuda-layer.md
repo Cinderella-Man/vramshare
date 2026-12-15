@@ -16,6 +16,7 @@
 | [Tesla V100, RTX 3090 and RTX 2060, B550](#tesla-v100-rtx-3090-and-rtx-2060-b550-nvidias-closed-driver-580-works) | NVIDIA's closed 580 | **works**: 15-28 % faster than system RAM |
 | [Two RTX 3090s, X570: SeedVR2](#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works) | NVIDIA's stock open 620 | **works**: video upscaling in 12-34 % less time than with the model in system RAM |
 | [RTX 3060 + GTX 1070 Ti, B550: llama.cpp's prompts on the newer card](#rtx-3060--gtx-1070-ti-b550-nvidias-closed-driver-580-llamacpps-prompts-on-the-newer-card-works) | NVIDIA's closed 580 | **works**: prompts 3-5 % faster than through system RAM, 6-35 % ahead of the plain layer split |
+| [RTX 3060 + RTX 3090, Intel Core i9-10900KF: writes only](#rtx-3060--rtx-3090-intel-core-i9-10900kf-the-p2p-guides-patched-driver-620-works-writes-only) | the P2P guide's patched 620 | **works, writes only**, after two fixes: NVIDIA's NCCL through the layer at the NCCL fork's speed, every result right |
 
 ## Three RTX 3090s, X570, NVIDIA's stock driver 615 (works)
 
@@ -258,3 +259,39 @@ remembers a failed mapping and copies the other way. Building for the GTX 1070 T
 **Not tested:** both cards on CPU lanes, where NVIDIA's own copy is slower and the layer's gain larger; llama-server
 through the layer (without it: [the patch's page](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp/patches/sched-offload-peer#two-nvidia-cards-rtx-3060--gtx-1070-ti));
 hours of load.
+
+## RTX 3060 + RTX 3090, Intel Core i9-10900KF, the P2P guide's patched driver 620 (works, writes only)
+
+**In short:** an Intel Core CPU passes writes between its slots but not reads. The layer as released did nothing there
+for a user without root, and once that was fixed it read across and copied wrong data. Both are fixed (2026-12-15): on
+such a CPU the layer now only pushes, and NVIDIA's own NCCL through it reaches the NCCL fork's speed.
+
+| | |
+|---|---|
+| Cards | RTX 3060 12 GB and RTX 3090 24 GB, each in a CPU slot at PCIe 3.0 x8 |
+| Board | Alienware, Intel Core i9-10900KF (10th generation), IOMMU in passthrough |
+| Software | Ubuntu 26.04, kernel 7.0, the P2P guide's patched driver 620.73.04 with VRAMShare's `nvidia-drm` (the pair refused for CUDA P2P, `TNS`); NVIDIA's NCCL 2.32.7, PyTorch's own NCCL 2.27.5, llama.cpp built with NCCL |
+| Who, when | a reader's machine ([the P2P guide's issue 10](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/10)), run by us over SSH, 2026-12-15 |
+
+**Result:**
+
+- `tools/cuda-layer/check.sh`: copies between the cards 6.6 GB/s through the layer against 3.0 through system RAM, every
+  word right. A `cudaIpc` buffer of one card opened on the other by a program other than NCCL is refused (`peer access
+  is not supported between these two devices`, NVIDIA's own answer without P2P): such a program would read across.
+- PyTorch with its own NCCL through the layer, `NCCL_P2P_LEVEL=SYS`: all-reduce 6.0-6.14 GB/s, the NCCL fork's speed,
+  against 4.05 through system RAM.
+- llama.cpp, tensor split, NVIDIA's NCCL through the layer, Qwen3.8-27B Q4_K_M: prompts 1,146-1,189 tokens/s against
+  1,028-1,057 without it (+11-13 %), generation 39.7 against 38.6; Qwen4-35B-A3B: prompts +7 %, generation 94.5 against
+  92.8. The full table: [results/nccl.md](nccl.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only).
+
+**On the way:**
+
+- The option file `/sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` is readable by root only in `nvidia-drm`
+  builds before 2026-12-15. The layer took "cannot read it" for "off" and carried no pair for any other user. It now
+  takes a root-only file as on, and VRAMShare's change makes the file readable by everyone.
+- Then the layer's copies came out wrong: it had the receiving card read from the sender (it pulls where both cards
+  have their own CPU slot), and every such read returns `0xffffffff` on this CPU. It now recognises an Intel Core CPU
+  and pushes every copy there, sets `NCCL_P2P_READ_ENABLE=0`, and opens the other card's `cudaIpc` buffers only for
+  NCCL.
+
+**Not tested:** vLLM, three or more cards, other Intel generations.

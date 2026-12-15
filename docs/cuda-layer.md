@@ -51,7 +51,8 @@ What does not get faster:
 | Cards that already have CUDA P2P (the P2P guide's patched driver, two Tesla V100s) | not needed: the layer leaves those pairs to NVIDIA |
 | An AMD Radeon card beside an NVIDIA card | not this page: [amd.md](amd.md) |
 | Two cards behind the same chipset, or behind a mining board's switches | **does not work**, as VRAMShare itself |
-| RTX 40, RTX 50 cards, Intel CPUs, four or more cards | not tested yet |
+| Any two cards on an Intel Core CPU, which passes writes between its slots but not reads | **works, writes only**, in a layer built on 2026-12-15 or later: an RTX 3060 + RTX 3090 on a Core i9-10900KF, copies at 6.6 GB/s every word right, PyTorch's and llama.cpp's NCCL at the NCCL fork's speed with `NCCL_P2P_LEVEL=SYS`. A layer built before read across there and **copied wrong data**: rebuild it ([intel.md](intel.md)) |
+| RTX 40, RTX 50 cards, four or more cards | not tested yet |
 
 `tools/cuda-layer/check.sh` (step 2) answers this for your machine.
 
@@ -169,7 +170,8 @@ Anything else: [troubleshooting.md](troubleshooting.md), and an issue with the o
 | `VRAMSHARE_CUDA_IPC=1` | `cudaMalloc` memory becomes shareable: `cudaIpc` and copies between cards through VRAMShare (PyTorch, vLLM) |
 | `VRAMSHARE_CUDA_FOR` | which callers hear that cards are paired, by part of their library's file name; default `nccl`; `all` for programs that share memory only through CUDA's VMM calls |
 | `VRAMSHARE_CUDA_PEERCOPY=0` | copies between cards go through system RAM again, as NVIDIA does them |
-| `VRAMSHARE_CUDA_PULL` | `1` (default): a card reads from the other only when both have their own CPU slot; `0` never; `2` always |
+| `VRAMSHARE_CUDA_PULL` | `1` (default): a card reads from the other only when both have their own CPU slot; `0` never; `2` always. Never on an Intel Core CPU, whatever the setting |
+| `VRAMSHARE_CUDA_WRITE_ONLY` | `auto` (default): on an Intel Core CPU every pair on two of its root ports is write-only: copies always pushed, `NCCL_P2P_READ_ENABLE=0` set, and `cudaIpc` buffers of the other card opened only for NCCL (other programs, such as vLLM's own all-reduce, would read through them). `1`: every pair, for tests; `0`: never |
 | `VRAMSHARE_CUDA_DEBUG=1` | one line per action on the error output |
 | `VRAMSHARE_CUDA_REAL`, `VRAMSHARE_NVML_REAL` | where NVIDIA's `libcuda.so.1` and `libnvidia-ml.so.1` are, when not in `/usr/lib/x86_64-linux-gnu` |
 | `VRAMSHARE_NVML=0` | `nvidia-smi topo -p2p` and other NVML callers get NVIDIA's own answers |
@@ -196,6 +198,11 @@ The fork also runs through the layer, with its own route off. Then it is as fast
   and on all three, PyTorch, llama.cpp's perplexity unchanged.
 - **RTX 3060 and GTX 1070 Ti** on a B550 board (the GTX 1070 Ti in the chipset slot), NVIDIA's closed driver 580:
   llama.cpp's layer split with its prompts on the RTX 3060, 3-5 % faster than through system RAM, perplexity unchanged.
+- **RTX 3060 and RTX 3090 on an Intel Core i9-10900KF** (a reader's machine, both in CPU slots at PCIe 3.0 x8), the P2P
+  guide's patched driver 620.73.04 with VRAMShare's option: copies 6.6 GB/s against 3.0 through system RAM, every word
+  right; NVIDIA's NCCL through the layer with `NCCL_P2P_LEVEL=SYS` at 6.0-6.1 GB/s in PyTorch; llama.cpp's tensor split
+  11-13 % faster on prompts of a dense 27B model. The layer as released before 2026-12-15 did nothing there for a user
+  without root, and once that was fixed it copied wrong data, because it read across: both fixed.
 
 Every number, with how it was measured: [results/cuda-layer.md](results/cuda-layer.md).
 

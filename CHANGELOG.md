@@ -5,6 +5,26 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-15
+
+- **Intel Core CPUs: VRAMShare works, by writing only.** On a reader's Core i9-10900KF with an RTX 3060 and an RTX 3090
+  in its CPU slots, each card wrote into the other at 6.6 GB/s, every word right, while every word read across came
+  back as `0xffffffff`. CUDA P2P is impossible on such a CPU on any driver; VRAMShare needs only the writes. New page:
+  [docs/intel.md](docs/intel.md). The report:
+  [results/nccl.md](docs/results/nccl.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only).
+- **The NCCL fork from commit `2be69edb` on** recognises an Intel Core CPU, checks each pair by writing only and runs it
+  in direct mode, with only `NCCL_VRAMSHARE_TRANSPORT=1` set: NCCL 1.5 times as fast as through system RAM,
+  llama.cpp's tensor split 7-13 % faster on prompts, PyTorch training 6.5 %, every result right. Release `.5` and
+  older send such a pair through system RAM. New settings `NCCL_VRAMSHARE_WRITE_ONLY` and, off on these CPUs,
+  `NCCL_VRAMSHARE_ONESHOT_DIRECT` ([nccl-reference.md](docs/nccl-reference.md)).
+- **The CUDA layer** works for users without root (it took VRAMShare's root-only option file for "off") and only
+  writes on an Intel Core CPU: before, it read across there and copied wrong data. New setting
+  `VRAMSHARE_CUDA_WRITE_ONLY`. Rebuild a layer built before this date.
+- **VRAMShare's option is readable by every user** (`0444` in both `nvidia-drm` patches); the pages check it with
+  `sudo cat`, which also works with modules built before.
+- `which-setup.py`, the guide's copy test (`NO_READ=1` on an Intel Core CPU), nccl.md, cuda-layer.md, compatibility,
+  troubleshooting (three entries), the glossary and the README name the Intel route.
+
 ## 2026-12-14
 
 - **A reader's RTX 4090 + RTX 3060 on an AM5 board**

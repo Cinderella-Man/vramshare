@@ -180,8 +180,10 @@ each other at all**.
 
 ### Root port, host bridge, socket
 
-Where a slot enters the CPU. Two CPU slots on one CPU work. Two cards on two CPU sockets of a server are a special
-case: P2P between them was slower than the detour through system RAM.
+Where a slot enters the CPU. Two CPU slots on one AMD CPU, or on one Intel Xeon, carry reads and writes between the
+cards. An Intel Core CPU (desktop or laptop) carries only writes between two of its root ports, so CUDA P2P is
+impossible there and VRAMShare writes only ([intel.md](intel.md)). Two cards on two CPU sockets of a server are a
+special case: P2P between them was slower than the detour through system RAM.
 
 ### `PHB`, `SYS`, `NODE`, `PIX`, `NV2`
 

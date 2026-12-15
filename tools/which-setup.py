@@ -982,7 +982,8 @@ def main():
                       'the NCCL fork does that by itself from commit 2be69edb on. Measured on a Core i9-10900KF with an '
                       'RTX 3060 + RTX 3090 (PCIe 3.0 x8 each): NCCL all-reduce 1.5x faster than through system RAM '
                       '(6.0 against 4.0 GB/s), llama.cpp\'s tensor split +7 % on prompts and +5 % on generation, GPT '
-                      f'training +6.5 %. How it went on yours: {VRAMSHARE}/issues')
+                      f'training +6.5 %. The steps for such a machine: {VRAMSHARE}/blob/main/docs/intel.md; how it '
+                      f'went on yours: {VRAMSHARE}/issues')
             print(f'  {mark(not small and not unlisted)} unlock BAR1 where the card allows it (each card\'s window at '
                   f'least as large as its memory): ' +
                   ('every card' if not small and not unlisted else ', '.join(
@@ -1029,8 +1030,10 @@ def main():
                 cmds.append(('the render group (the NCCL fork needs each process to open its card\'s render node)',
                              ['sudo usermod -aG render $USER   # then log out and in again']))
             fork = find_fork()
-            print(f'  {mark(bool(fork))} the NCCL fork, built for your cards ({VRAMSHARE}/blob/main/docs/nccl.md, '
-                  f'step 1)' + (f': {fork} (from LD_PRELOAD / LD_LIBRARY_PATH)' if fork else '') + ', then:')
+            print(f'  {mark(bool(fork))} the NCCL fork, built for your cards (' +
+                  (f'from commit 2be69edb on: {VRAMSHARE}/blob/main/docs/intel.md, step 3; the release .5 download '
+                   f'sends this pair through system RAM' if intel_drm else f'{VRAMSHARE}/blob/main/docs/nccl.md, step 1') +
+                  ')' + (f': {fork} (from LD_PRELOAD / LD_LIBRARY_PATH)' if fork else '') + ', then:')
             if intel_drm:
                 print('            export NCCL_VRAMSHARE_TRANSPORT=1   # nothing else here: on an Intel desktop CPU the '
                       'fork writes card to card by itself (direct mode)')

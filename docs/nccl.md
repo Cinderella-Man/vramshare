@@ -7,7 +7,8 @@
   nothing, llama.cpp gains more from [its own faster settings](#faster-llamacpp-vramshares-tensor-parallel-changes),
   and not every machine gains ([limits](#limits)).
 - **Who it is for:** you run a CUDA program across cards CUDA will not pair: a Tesla V100 or a GTX 750 Ti beside an
-  RTX 3090, or any older card beside a newer one. Where CUDA pairs your cards (two RTX 3090s, say), follow
+  RTX 3090, any older card beside a newer one, or any two cards on an Intel Core CPU, which passes only writes between
+  its slots ([intel.md](intel.md)). Where CUDA pairs your cards (two RTX 3090s, say), follow
   [the P2P guide](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus): you need no fork there, with
   [one exception](#with-real-cuda-p2p-too-p2p-for-small-calls-read-mode-for-large-ones).
 - **What you need first:** VRAMShare working on your cards, up to
@@ -96,6 +97,10 @@ What each archive holds:
 
 The archive's README lists the cards and drivers again. Its BUILDINFO says how it was built: in NVIDIA's CUDA image on
 Ubuntu 22.04, by [tools/nccl-release/build.sh](../tools/nccl-release/build.sh), which rebuilds it.
+
+**On an Intel Core CPU** these downloads (release `.5`) send every pair through system RAM: their pair check reads
+back across, which such a CPU does not pass. Build the fork from commit `2be69edb` on instead
+([intel.md step 3](intel.md#3-get-the-nccl-fork-from-commit-2be69edb-on)).
 
 The archives are built from the fork's commit that is pinned here as `tools/nccl-vramshare`:
 [Cinderella-Man/nccl-vramshare](https://github.com/Cinderella-Man/nccl-vramshare), branch `2.32.7-vramshare`. That is
@@ -485,6 +490,12 @@ RAM. With a card behind a chipset in the job, every pair writes.
   behind the chipset), and 1-7 % on three cards of the B550. Two cards on CPU lanes alone still read.
   `NCCL_VRAMSHARE_AUTO_PULL=2` lets each pair choose on its own.
 - **Every process decides the same**: each sees every pair's result, so both ends of a connection always agree.
+- **Never on an Intel Core CPU.** Such a CPU passes writes between its slots but not reads: every word read across
+  comes back as `0xffffffff`, without an error. From commit `2be69edb` on, the fork recognises the CPU, checks each
+  pair by writing only, and runs it in [direct mode](#direct-mode-small-calls-card-to-card-too), small and large
+  exchanges alike: `write mode, nothing read across (an Intel client CPU, ...)` in the log
+  ([intel.md](intel.md)). `NCCL_VRAMSHARE_WRITE_ONLY=0` turns that off; such a pair then fails its check and goes
+  through system RAM.
 - **Only between two cards directly on CPU root ports.** With a chipset or a PCIe switch between a card and its root
   port, the fork does not even time reads. Reads through an AMD chipset are slow, and two cards reading each other's
   memory through a B550's chipset reset the machine
@@ -761,6 +772,10 @@ settings. Numbers: [results/nccl.md](results/nccl.md#release-4-final).
   be read across in large bursts: the default `readback` reads 4 bytes per step, and `NCCL_VRAMSHARE_NOREAD` avoids
   even that. Name that card alone: naming both cards of a pair where one is behind an AMD chipset reset a B550 machine
   ([troubleshooting](troubleshooting.md#the-machine-resets-data-fabric-sync-flood)).
+- **An Intel Core CPU: writes only, and no gain in Strata.** The fork's write-only route ran on one such machine, an
+  RTX 3060 + RTX 3090 on a Core i9-10900KF: 1.5x NCCL, every result right. Strata's split engine gained nothing
+  there: it streams a large model from system RAM through the same slots in every prompt
+  ([the report](results/nccl.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only)).
 - **Tested on**: a Tesla V100 + RTX 3090 and a GTX 750 Ti + RTX 3090 on NVIDIA's closed 580, a V100 + GTX 1650 SUPER,
   and rings over three, four and five generations on 580 (Maxwell, Pascal, Volta, Turing, Ampere). Three RTX 3090s on
   driver 615 ran for four hours. One process per GPU ran on three RTX 3090s (615) and on a V100 + RTX 3090 + RTX 2060

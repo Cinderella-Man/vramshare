@@ -2,8 +2,9 @@
 # VRAMShare: NVIDIA and AMD cards share VRAM where CUDA P2P is not possible
 
 You have two or more cards that CUDA will not connect: NVIDIA cards of different generations, such as a Tesla V100
-beside an RTX 3090, or an RTX 2060 with an RTX 3060, or an NVIDIA card beside an AMD Radeon card. When one model runs
-across them, everything one card sends the other takes a detour through system RAM.
+beside an RTX 3090, or an RTX 2060 with an RTX 3060, or an NVIDIA card beside an AMD Radeon card, or any two cards in a
+PC with an Intel Core CPU. When one model runs across them, everything one card sends the other takes a detour through
+system RAM.
 
 VRAMShare lets the cards share video memory directly instead. On most pairs of two cards tested that was faster than
 NCCL through system RAM, and your programs stay as they are: llama.cpp, PyTorch and vLLM. It is not faster on every
@@ -16,7 +17,11 @@ took 20 % less time with the AMD card writing straight into the NVIDIA card's me
 
 - **An NVIDIA card beside an AMD Radeon card?** Your page is [docs/amd.md](docs/amd.md): training, llama.cpp and
   vLLM across both, what each gains, which AMD cards work, and the steps.
-- **Two RTX 3090s, or other cards of one generation?** CUDA P2P is the simpler route for you:
+- **Two cards in a PC with an Intel Core CPU** (desktop or laptop)? CUDA P2P is impossible in its slots on any
+  driver, whatever the cards, two RTX 3090s too: the CPU passes writes between them, not reads. VRAMShare works there
+  by writing only. On an RTX 3060 + RTX 3090 llama.cpp read prompts 11-13 % faster and NCCL ran 1.5 times as fast as
+  through system RAM. Your page is [docs/intel.md](docs/intel.md).
+- **Two RTX 3090s, or other cards of one generation, on an AMD CPU or an Intel Xeon?** CUDA P2P is the simpler route for you:
   [the P2P guide](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus). The command
   [below](#ask-your-machine) tells you which of the two fits your cards.
 - **A word you do not know** (P2P, NCCL, BAR1, chipset slot)? [The glossary](docs/glossary.md) explains each in a
@@ -99,6 +104,7 @@ The exact numbers, with each machine and driver: [docs/results](docs/results/REA
 | Tesla V100 with an RTX 3090, RTX 3080 12 GB, RTX 2060, GTX 1070 Ti or GTX 1650 SUPER | **works** |
 | GTX 750 Ti with an RTX 3090 | **works** |
 | RTX 2060 with an RTX 3060 | **works** |
+| Any two cards in two slots of an Intel Core CPU (tested: a reader's RTX 3060 + RTX 3090 on a Core i9-10900KF) | **works, writes only**: CUDA P2P is impossible there on any driver. NCCL 1.5x, llama.cpp prompts +7 to +13 %, PyTorch training +6.5 %, every result right; with the NCCL fork from `2be69edb` on ([docs/intel.md](docs/intel.md)) |
 | Two Tesla V100s | **works** |
 | Three RTX 3090s | **works**; CUDA P2P works for these too and is the simpler route, and the NCCL fork is faster than NVIDIA's NCCL over it ([nccl.md](docs/nccl.md#faster-over-cuda-p2p-rtx-30-cards-on-one-machine)) |
 | Five cards of five generations in one machine | **works, with limits**: every answer right, but one job across all of them read prompts slower than through system RAM ([results](docs/results/three-generations.md)) |

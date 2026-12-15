@@ -15,6 +15,9 @@
 | A card stops answering: `Xid 119`, `Timeout after 45s of waiting for RPC response from GPU GSP`, then `Xid 154`, `GPU Reset Required` | [Two cards behind one AMD chipset](#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives) |
 | Two cards on two CPU sockets of a server (an X99, X79 or ProLiant with two Xeons): slower with VRAMShare than without it | [Two cards on two CPU sockets](#two-cards-on-two-cpu-sockets-slower-than-system-ram) |
 | One card behind the chipset of an AMD AM5 board (B650, X670, X870): slower with VRAMShare than without it | [A card behind an AM5 chipset](#a-card-behind-an-am5-chipset-slower-than-system-ram) |
+| An Intel Core CPU: the copy test's writes pass but every word read across is wrong (`0xffffffff`), with no error in the kernel log; `nvidia-smi topo -p2p r` says `TNS`, `NS` or `CNS` | [An Intel Core CPU: reads across come back wrong](#an-intel-core-cpu-reads-across-come-back-wrong-writes-pass) |
+| An Intel Core CPU: the NCCL fork says `via SHM` for every pair, not faster than without it | [An Intel Core CPU: NCCL goes through system RAM](#an-intel-core-cpu-the-nccl-fork-goes-through-system-ram) |
+| An Intel Core CPU: wrong results or wrong copies between the cards through the CUDA layer | [An Intel Core CPU: wrong data through the CUDA layer](#an-intel-core-cpu-wrong-data-through-an-older-cuda-layer) |
 | The whole machine freezes and resets; the next boot logs `data fabric sync flood` | [The machine resets](#the-machine-resets-data-fabric-sync-flood) |
 | A card on an x1 riser falls off the bus when the driver starts: `Xid 79`, `GPU has fallen off the bus`, `RmInitAdapter failed` | [A card on a PCIe x1 riser](#a-card-on-a-pcie-x1-riser-falls-off-the-bus-xid-79-when-the-driver-starts-it) |
 | Copies between two cards at 1.7 GB/s (or 3.4, or 6.9) where the slot carries 13, changing from run to run; `nvidia-smi` shows a card in `P8`, link generation 1 | [A card that sat idle](#copies-between-cards-at-17-gbs-where-the-slot-carries-13-a-card-that-sat-idle) |
@@ -218,6 +221,54 @@ Tesla P40s, one on each CPU of a dual-socket X99. VRAMShare wrote into the other
 0.95 GB/s, against 11.4 GB/s through system RAM. CUDA P2P forced across four Xeon E7 v4 CPUs of an HP DL580, with the
 P2P guide's driver, moved the same: 0.24 GB/s writing, 1.3 GB/s reading. The fork's check now refuses a pair whose
 cards sit under two different CPUs of these generations, with the same test as NVIDIA's driver.
+
+## An Intel Core CPU: reads across come back wrong, writes pass
+
+**You see:** on a PC with an Intel Core CPU (desktop or laptop), VRAMShare's copy test (`p2p_dmabuf`) ends with wrong
+words: every word one card read from the other is `0xffffffff`, at an impossible speed (about 10 GB/s on PCIe 3.0 x8).
+The writes are right, and with `NO_READ=1` the test says `ALL OK`. Nothing appears in the kernel log. `nvidia-smi
+topo -p2p r` says the cards cannot read each other (`TNS` with the P2P guide's patched driver).
+
+**What it means:** nothing is broken. Intel's desktop and laptop CPUs pass writes from one of their slots to another,
+not reads. NVIDIA says so for these CPUs
+([NVIDIA/open-gpu-kernel-modules#1253](https://github.com/NVIDIA/open-gpu-kernel-modules/issues/1253)). CUDA's peer
+access needs both, so CUDA P2P is impossible there on any driver.
+
+**What to do:** use VRAMShare by writing only: the copy test with `NO_READ=1`, and the NCCL fork from commit
+`2be69edb` on, which does that by itself. Everything is on [intel.md](intel.md). Never force reads on (`ForceP2P` with
+reads, `NCCL_P2P_READ_ENABLE=1`): every read then returns wrong data, silently.
+
+**Where it was found:** a reader's Core i9-10900KF with an RTX 3060 + RTX 3090 in its two CPU slots
+([the report](results/nccl.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only)), and
+earlier an outside report on a Core i7-11700K.
+
+## An Intel Core CPU: the NCCL fork goes through system RAM
+
+**You see:** with `NCCL_VRAMSHARE_TRANSPORT=1` and `NCCL_DEBUG=INFO` on a PC with an Intel Core CPU, every connection
+between the cards says `via SHM`, and the program is no faster than without the fork. The pair check's line names a
+read-back that failed: release `.5` and older.
+
+**What it means:** the fork is older than commit `2be69edb` (release `.5` and every download before it). Its pair check
+reads 16 bytes back across, which such a CPU does not pass, so it sends the pair through system RAM. That is safe,
+not faster.
+
+**What to do:** build the fork from commit `2be69edb` on ([intel.md step 3](intel.md#3-get-the-nccl-fork-from-commit-2be69edb-on)).
+Expected then: `write mode, nothing read across (an Intel client CPU, ...)` and `via VRAM (CUDA stores into the peer's
+memory, VRAMShare)`. If you set `NCCL_VRAMSHARE_WRITE_ONLY=0`, remove it.
+
+## An Intel Core CPU: wrong data through an older CUDA layer
+
+**You see:** with [the CUDA layer](cuda-layer.md) on a PC with an Intel Core CPU, copies between the cards come out
+wrong, or `tools/cuda-layer/check.sh` reports wrong bytes. Or, as a user without root, the layer does nothing at all:
+NCCL still says `via SHM`.
+
+**What it means:** the layer was built before 2026-12-15. As your own user it could not read VRAMShare's root-only
+option file and took the option for off. As root it had the receiving card read from the sender, and every such read
+returns `0xffffffff` on these CPUs.
+
+**What to do:** rebuild the layer from this repository ([cuda-layer.md step 1](cuda-layer.md#1-build-it)). It now
+recognises an Intel Core CPU and only writes there. Run your program with `NCCL_P2P_LEVEL=SYS`: NVIDIA's NCCL keeps
+cards on an Intel CPU on system RAM without it.
 
 ## A card behind an AM5 chipset: slower than system RAM
 

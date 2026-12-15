@@ -197,6 +197,10 @@ The GPU numbers are `nvidia-smi`'s. The first card owns the memory and the secon
 
 Expected: each run ends with `ALL OK`, and its `dma-buf in the kernel` line says `nvidia_drm`.
 
+**On an Intel Core CPU** (desktop or laptop), run both with `NO_READ=1` in front (`NO_READ=1 ./p2p_dmabuf 0 1 64`).
+Such a CPU passes writes between its slots but not reads, so without it every word read across comes back wrong.
+VRAMShare uses only the writes there: [intel.md](intel.md).
+
 - **`B cannot import A's dma-buf: no common memory type`:** the stock module is loaded. Repeat step 7.
 - **Wrong words:** the board does not carry traffic between these two slots. See
   [troubleshooting](troubleshooting.md#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives).
@@ -218,6 +222,9 @@ export NCCL_DIR=$PWD/$A                              # lib/libnccl.so.2, include
 
 With a Maxwell, Pascal or Volta card in the machine, keep the CUDA 12 build: CUDA 13 dropped them. With Turing or
 newer cards only, either build works.
+
+On an Intel Core CPU this download sends your cards through system RAM: build the fork from commit `2be69edb` on
+instead ([intel.md step 3](intel.md#3-get-the-nccl-fork-from-commit-2be69edb-on)).
 
 **Or keep NVIDIA's own NCCL** and use [the CUDA layer](cuda-layer.md) instead of the fork: one library put first in
 `LD_LIBRARY_PATH`, nothing swapped. It is the simpler route for PyTorch and vLLM, and the only one that turns vLLM's own
