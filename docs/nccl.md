@@ -518,7 +518,9 @@ transport takes the cards there. There are three ways to run on such a machine:
   VRAMShare's option, 250 W) P2P alone moved 3-10 % more from 2 MiB, and up to 45 % more at 32-128 KiB, than with
   VRAMShare's transport added; vLLM (its own all-reduce off) made 1,847 against 1,708 tokens/s. A card that NCCL does
   not pair over P2P, there the third one behind the chipset, makes the fork use VRAMShare for the whole group:
-  all-reduces went from 3.9 to 6.1 GB/s.
+  all-reduces went from 3.9 to 6.1 GB/s. Faster still is to let NCCL pair it: with `NCCL_P2P_LEVEL=SYS`, the P2P
+  guide's setting for three cards on an AMD CPU, every pair goes over P2P and the fork leaves the group to NCCL:
+  6.3 GB/s, and 3.4 against 1.3 GB/s at 32 KiB.
 - **Stock NCCL is the simple route.** On two RTX 3090s in the CPU slots of an AMD board, `NCCL_P2P_READ_ENABLE=1` was
   about 6 % faster on vLLM's prompts and in training. That is one board's result: two readers of the P2P guide who
   set it with every card on CPU lanes read llama.cpp's prompts 45 % and 15 % more slowly, so time it on your machine.
@@ -552,7 +554,9 @@ Where the transport is on, with `NCCL_VRAMSHARE_OVER_P2P=auto`, the default:
 - **Three or more cards on an AMD CPU**: NCCL offers P2P only with `NCCL_P2P_LEVEL`,
   [`PHB`](glossary.md#phb-sys-node-pix-nv2) on one socket and `SYS` across sockets. `SYS` was checked on the X570;
   `PHB` in an outside report on a single-socket EPYC 7302 with three RTX 3090s, at the same speed. Without the setting
-  VRAMShare still takes those connections, in write mode, as on a machine without P2P.
+  VRAMShare still takes those connections, in write mode, as on a machine without P2P. Set it: on three RTX 3090s
+  (X570, the third card behind the chipset) all-reduces ran at 6.3 GB/s over P2P against 6.1 through VRAMShare, and
+  small ones 2.6 times as fast (3.4 against 1.3 GB/s at 32 KiB). With it, release `.7` leaves the group to NCCL.
 - `NCCL_VRAMSHARE_OVER_P2P=0`: P2P first everywhere, VRAMShare only where CUDA refuses a pair. `=1`: VRAMShare first on
   every pair its check passes, read or write mode, for measuring. Set it the same on every rank: two ranks whose
   settings differ keep P2P between them, with a warning.
