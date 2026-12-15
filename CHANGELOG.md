@@ -7,6 +7,11 @@
 
 ## 2026-12-15
 
+- **Linux only, said up front.** The README's title and first screen, its "What it takes", the compatibility page, the
+  glossary (Linux only, WSL2, dual boot) and the setup file for AI agents say that this runs on Linux only: not on
+  Windows, and not in WSL2 under Windows, where Windows' own driver keeps the cards. On a Windows PC: Ubuntu beside
+  Windows (dual boot). A troubleshooting entry covers what WSL2 shows. `tools/which-setup.py` (the same file in both
+  projects) stops on Windows and in WSL2 with a line saying why and what works instead.
 - **Intel Core CPUs: VRAMShare works, by writing only.** On a reader's Core i9-10900KF with an RTX 3060 and an RTX 3090
   in its CPU slots, each card wrote into the other at 6.6 GB/s, every word right, while every word read across came
   back as `0xffffffff`. CUDA P2P is impossible on such a CPU on any driver; VRAMShare needs only the writes. New page:

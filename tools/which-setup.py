@@ -17,7 +17,8 @@ already done, and the commands (Ubuntu's) for what is left. It prints the comman
                                                     results pages use (cards, board, software, each pair): paste it
                                                     into an issue and fill in the lines in [brackets]
 
-Linux, Python 3.8 or newer, nothing to install. CUDA's answers come from the driver's libcuda.so.1, no CUDA toolkit
+Linux only (both setups change NVIDIA's Linux driver; on Windows and in WSL2 it says so and stops), Python 3.8 or
+newer, nothing to install. CUDA's answers come from the driver's libcuda.so.1, no CUDA toolkit
 needed. GPU numbers are nvidia-smi's (PCI order); set CUDA_DEVICE_ORDER=PCI_BUS_ID to get the same numbers in CUDA
 programs.
 
@@ -530,7 +531,32 @@ def nccl_tip_lines(gpus, intel):
     return lines
 
 
+def not_linux():
+    """Why this machine cannot run either setup at all, or None: both change NVIDIA's Linux kernel driver, which neither
+    Windows nor WSL2 (Linux under Windows, where Windows' own driver keeps the cards) loads."""
+    if sys.platform != 'linux':
+        return (f'this is {sys.platform}, not Linux. Both setups change NVIDIA\'s Linux driver (P2P: its kernel modules; '
+                'VRAMShare: one option in nvidia-drm), and there is no Windows or macOS version: Windows\' own driver is '
+                'closed, and Windows has no dma-buf.')
+    try:
+        ver = open('/proc/version').read().lower()
+    except OSError:
+        ver = ''
+    if 'microsoft' in ver or 'wsl' in ver or os.path.exists('/dev/dxg'):
+        return ('this is Linux under Windows (WSL2). Windows\' own NVIDIA driver keeps the cards there; WSL reaches them '
+                'through a virtual device and never loads NVIDIA\'s Linux kernel modules, so there is nothing for either '
+                'setup to change.')
+    return None
+
+
 def main():
+    why = not_linux()
+    if why:
+        print('Linux only: ' + why)
+        print('What works: Ubuntu 26.04 installed beside Windows (dual boot; a second SSD is the simplest), with the cards '
+              'run from there. Then run this script again on that Linux.')
+        print(f'  P2P guide: {P2P_GUIDE}   VRAMShare: {VRAMSHARE}')
+        sys.exit(2)
     ap = argparse.ArgumentParser(description='Which multi-GPU setup fits the NVIDIA cards in this machine, and what '
                                              'is left to install.')
     ap.add_argument('--test', action='store_true', help='copy 64 MiB each way between pairs CUDA offers P2P for and '

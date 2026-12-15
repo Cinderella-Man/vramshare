@@ -1,5 +1,5 @@
-<a id="vramshare-share-video-memory-between-nvidia-gpus-of-different-generations"></a><a id="vramshare-nvidia-cards-share-vram-where-cuda-p2p-is-not-possible"></a>
-# VRAMShare: NVIDIA and AMD cards share VRAM where CUDA P2P is not possible
+<a id="vramshare-share-video-memory-between-nvidia-gpus-of-different-generations"></a><a id="vramshare-nvidia-cards-share-vram-where-cuda-p2p-is-not-possible"></a><a id="vramshare-nvidia-and-amd-cards-share-vram-where-cuda-p2p-is-not-possible"></a>
+# VRAMShare: NVIDIA and AMD cards share VRAM on Linux where CUDA P2P is not possible
 
 You have two or more cards that CUDA will not connect: NVIDIA cards of different generations, such as a Tesla V100
 beside an RTX 3090, or an RTX 2060 with an RTX 3060, or an NVIDIA card beside an AMD Radeon card, or any two cards in a
@@ -9,6 +9,10 @@ system RAM.
 VRAMShare lets the cards share video memory directly instead. On most pairs of two cards tested that was faster than
 NCCL through system RAM, and your programs stay as they are: llama.cpp, PyTorch and vLLM. It is not faster on every
 machine: [where it was level or slower](#where-it-was-not-faster).
+
+**Linux only.** VRAMShare is a change to NVIDIA's Linux driver, and for a Radeon card a small Linux module. It cannot
+work on Windows, and not in [WSL2](docs/glossary.md#linux-only-wsl2-dual-boot) either: there Windows' own driver keeps
+the cards. On a Windows PC, install Ubuntu 26.04 beside Windows (dual boot; a second SSD is the simplest) and run your models from Linux.
 
 It was tested between NVIDIA cards of five generations in one machine: Maxwell, Pascal, Volta, Turing and Ampere, from
 a GTX 750 Ti to an RTX 3090. Every answer was right. It also works across vendors: an NVIDIA card and an AMD Radeon
@@ -141,7 +145,7 @@ The same questions as a picture, with each setup's results at the bottom. The fi
 
 ## What it takes
 
-- **Ubuntu 26.04 and a console or SSH.** The setup is ten steps on one page, with a check after each. It needs a few
+- **Linux: Ubuntu 26.04, and a console or SSH.** Not Windows, not WSL2. The setup is ten steps on one page, with a check after each. It needs a few
   reboots, and the desktop stops once while a module is swapped by hand.
 - **One module of NVIDIA's driver is rebuilt, nothing else.** VRAMShare replaces `nvidia-drm`, the part of the driver
   that ships as source, with a build that has one more option. The driver's core and `libcuda` stay as NVIDIA ships

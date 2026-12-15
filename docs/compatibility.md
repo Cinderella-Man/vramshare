@@ -42,6 +42,7 @@ already works, so this table lists every pair from this repository and from the 
 | [GTX 1070 Ti + RTX 2060](#pairs-vramshare-has-not-run-on) | Pascal + Turing | not possible | not tested |
 | [RTX 3090 + GTX 1650 SUPER, both behind one chipset](#rtx-3090--gtx-1650-super-both-behind-one-amd-b550-chipset) | Ampere + Turing | not tested here | **does not work** there; works on CPU lanes |
 | [P106-090s on a mining board](#p106-090s-behind-the-pcie-switches-of-a-mining-board) | Pascal | does not work | **does not work** |
+| Any cards on Windows, or in Linux under Windows (WSL2) | any | not possible | **not possible**: VRAMShare is a change to NVIDIA's Linux driver; under WSL2 Windows' own driver keeps the cards. Ubuntu beside Windows (dual boot) works |
 | [Other RTX 40 cards, H100, RTX 50](#pairs-vramshare-has-not-run-on) | Ada, Hopper, Blackwell | not tested | not tested |
 
 The P2P guide keeps the same list:

@@ -39,6 +39,12 @@ If you were asked to edit this repository instead of setting up a machine, this 
 
 ## 1. Before anything: where you run, and how root commands run
 
+**Linux, first.** This setup changes NVIDIA's Linux driver, so it runs on Linux only. Before anything else run
+`uname -s; cat /proc/version`. Stop here if `uname -s` is not `Linux` (Windows, macOS), or if `/proc/version` names
+`microsoft` or `WSL`: that is Linux under Windows (WSL2), where Windows' own driver keeps the cards and nothing of this
+can be installed. Tell the owner so, and that what works is Ubuntu 26.04 installed beside Windows (dual boot; a second
+SSD is the simplest), with you started again on that Linux. `which-setup.py` says the same (`Linux only: ...`).
+
 **Where you run.** Step 7 of the guide stops the desktop, and every program started from it. If you run in a terminal
 on this machine's desktop, that ends you mid-step. You need to run inside `tmux`, in a login that is not the
 desktop's:
@@ -105,6 +111,7 @@ Read its section **Your setup** and pick the path:
 | CUDA P2P (Full CUDA P2P, the P2P guide's patched driver, or NVIDIA's own driver 580 for one generation) | not this repository | stop here. CUDA P2P works for every CUDA program, with no fork. Tell the owner, and with their yes clone https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus and follow its `SETUP-WITH-AI.md` instead of this file |
 | Plain NCCL through system RAM: no faster route | nothing to install | stop. Tell the owner why, in `which-setup.py`'s words |
 | One GPU | nothing to share | stop |
+| `Linux only: ...` (Windows, macOS, or Linux under Windows: WSL2) | nothing can be installed here | stop. Tell the owner, in `which-setup.py`'s words, that it needs Linux: Ubuntu 26.04 beside Windows (dual boot), then start again there |
 
 **Check it against the owner.** The owner's prompt usually names their cards. If `which-setup.py` sees other cards,
 fewer cards, or a card marked `NOT RUNNING`, stop and ask before anything else.

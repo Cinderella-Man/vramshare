@@ -15,6 +15,7 @@
 | A card stops answering: `Xid 119`, `Timeout after 45s of waiting for RPC response from GPU GSP`, then `Xid 154`, `GPU Reset Required` | [Two cards behind one AMD chipset](#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives) |
 | Two cards on two CPU sockets of a server (an X99, X79 or ProLiant with two Xeons): slower with VRAMShare than without it | [Two cards on two CPU sockets](#two-cards-on-two-cpu-sockets-slower-than-system-ram) |
 | One card behind the chipset of an AMD AM5 board (B650, X670, X870): slower with VRAMShare than without it | [A card behind an AM5 chipset](#a-card-behind-an-am5-chipset-slower-than-system-ram) |
+| Windows, or WSL2 under Windows: no `nvidia_drm`, `modprobe nvidia-drm` fails, `which-setup.py` says `Linux only` | [Windows, or WSL2](#windows-or-linux-under-windows-wsl2-nothing-to-install-nvidia_drm-missing) |
 | An Intel Core CPU: the copy test's writes pass but every word read across is wrong (`0xffffffff`), with no error in the kernel log; `nvidia-smi topo -p2p r` says `TNS`, `NS` or `CNS` | [An Intel Core CPU: reads across come back wrong](#an-intel-core-cpu-reads-across-come-back-wrong-writes-pass) |
 | An Intel Core CPU: the NCCL fork says `via SHM` for every pair, not faster than without it | [An Intel Core CPU: NCCL goes through system RAM](#an-intel-core-cpu-the-nccl-fork-goes-through-system-ram) |
 | An Intel Core CPU: wrong results or wrong copies between the cards through the CUDA layer | [An Intel Core CPU: wrong data through the CUDA layer](#an-intel-core-cpu-wrong-data-through-an-older-cuda-layer) |
@@ -221,6 +222,20 @@ Tesla P40s, one on each CPU of a dual-socket X99. VRAMShare wrote into the other
 0.95 GB/s, against 11.4 GB/s through system RAM. CUDA P2P forced across four Xeon E7 v4 CPUs of an HP DL580, with the
 P2P guide's driver, moved the same: 0.24 GB/s writing, 1.3 GB/s reading. The fork's check now refuses a pair whose
 cards sit under two different CPUs of these generations, with the same test as NVIDIA's driver.
+
+## Windows, or Linux under Windows (WSL2): nothing to install, `nvidia_drm` missing
+
+**You see:** on Windows there is no `nvidia-drm` and no `/sys`. In WSL2 (Ubuntu under Windows) `nvidia-smi` lists your
+cards, but `/sys/module/nvidia_drm` does not exist, `modprobe nvidia-drm` fails, there is no `/usr/src/nvidia-*` to
+build, and `tools/which-setup.py` prints `Linux only: this is Linux under Windows (WSL2)`.
+
+**What it means:** VRAMShare is a change to NVIDIA's Linux driver. On Windows, and in WSL2, Windows' own closed NVIDIA
+driver keeps the cards: WSL reaches them through a virtual device (`/dev/dxg`) and never loads NVIDIA's Linux kernel
+modules. Windows also has no dma-buf, the way one card imports the other's memory on Linux.
+
+**What to do:** install Ubuntu 26.04 beside Windows (dual boot; a second SSD is the simplest, and Windows stays as it
+is), boot into it, and set VRAMShare up there from [guide.md](guide.md). Your models, the cards and their memory are the
+same; only the system that runs them changes.
 
 ## An Intel Core CPU: reads across come back wrong, writes pass
 
