@@ -23,6 +23,9 @@ EXPERIMENTAL, as the guide says.
 - For memory sharing between the cards: VRAMShare's `nvidia-drm` loaded with `peer_vidmem_dmabuf=1`, NVIDIA's Vulkan
   driver on every card, and your user in the `render` group
   ([what you need](https://github.com/Cinderella-Man/vramshare/blob/main/docs/nccl.md#what-you-need)).
+- On an Intel Core CPU (desktop or laptop), whose slots pass writes between the cards but not reads, the library sees
+  that by itself and has the cards write only: set `NCCL_VRAMSHARE_TRANSPORT=1` and nothing else
+  ([VRAMShare's docs/intel.md](https://github.com/Cinderella-Man/vramshare/blob/main/docs/intel.md)).
 
 ## Use
 

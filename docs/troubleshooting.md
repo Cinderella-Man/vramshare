@@ -249,8 +249,8 @@ not reads. NVIDIA says so for these CPUs
 ([NVIDIA/open-gpu-kernel-modules#1253](https://github.com/NVIDIA/open-gpu-kernel-modules/issues/1253)). CUDA's peer
 access needs both, so CUDA P2P is impossible there on any driver.
 
-**What to do:** use VRAMShare by writing only: the copy test with `NO_READ=1`, and the NCCL fork from commit
-`2be69edb` on, which does that by itself. Everything is on [intel.md](intel.md). Never force reads on (`ForceP2P` with
+**What to do:** use VRAMShare by writing only: the copy test with `NO_READ=1`, and the NCCL fork's release
+`.6` or newer, which does that by itself. Everything is on [intel.md](intel.md). Never force reads on (`ForceP2P` with
 reads, `NCCL_P2P_READ_ENABLE=1`): every read then returns wrong data, silently.
 
 **Where it was found:** a reader's Core i9-10900KF with an RTX 3060 + RTX 3090 in its two CPU slots
@@ -263,11 +263,11 @@ earlier an outside report on a Core i7-11700K.
 between the cards says `via SHM`, and the program is no faster than without the fork. The pair check's line names a
 read-back that failed: release `.5` and older.
 
-**What it means:** the fork is older than commit `2be69edb` (release `.5` and every download before it). Its pair check
+**What it means:** the fork is older than release `.6` (commit `2be69edb`). Its pair check
 reads 16 bytes back across, which such a CPU does not pass, so it sends the pair through system RAM. That is safe,
 not faster.
 
-**What to do:** build the fork from commit `2be69edb` on ([intel.md step 3](intel.md#3-get-the-nccl-fork-from-commit-2be69edb-on)).
+**What to do:** take release `.6` or newer ([intel.md step 3](intel.md#3-get-the-nccl-fork-release-6-or-newer)).
 Expected then: `write mode, nothing read across (an Intel client CPU, ...)` and `via VRAM (CUDA stores into the peer's
 memory, VRAMShare)`. If you set `NCCL_VRAMSHARE_WRITE_ONLY=0`, remove it.
 

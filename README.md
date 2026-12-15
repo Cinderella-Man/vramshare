@@ -108,7 +108,7 @@ The exact numbers, with each machine and driver: [docs/results](docs/results/REA
 | Tesla V100 with an RTX 3090, RTX 3080 12 GB, RTX 2060, GTX 1070 Ti or GTX 1650 SUPER | **works** |
 | GTX 750 Ti with an RTX 3090 | **works** |
 | RTX 2060 with an RTX 3060 | **works** |
-| Any two cards in two slots of an Intel Core CPU (tested: a reader's RTX 3060 + RTX 3090 on a Core i9-10900KF) | **works, writes only**: CUDA P2P is impossible there on any driver. NCCL 1.5x, llama.cpp prompts +7 to +13 %, PyTorch training +6.5 %, every result right; with the NCCL fork from `2be69edb` on ([docs/intel.md](docs/intel.md)) |
+| Any two cards in two slots of an Intel Core CPU (tested: a reader's RTX 3060 + RTX 3090 on a Core i9-10900KF) | **works, writes only**: CUDA P2P is impossible there on any driver. NCCL 1.5x, llama.cpp prompts +7 to +13 %, PyTorch training +6.5 %, every result right; with the NCCL fork's release `.6` or newer ([docs/intel.md](docs/intel.md)) |
 | Two Tesla V100s | **works** |
 | Three RTX 3090s | **works**; CUDA P2P works for these too and is the simpler route, and the NCCL fork is faster than NVIDIA's NCCL over it ([nccl.md](docs/nccl.md#faster-over-cuda-p2p-rtx-30-cards-on-one-machine)) |
 | Five cards of five generations in one machine | **works, with limits**: every answer right, but one job across all of them read prompts slower than through system RAM ([results](docs/results/three-generations.md)) |

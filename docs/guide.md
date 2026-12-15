@@ -212,8 +212,8 @@ Now your programs can use it. CUDA programs (llama.cpp, PyTorch, vLLM) move data
 route. Programs need no change. Get it once:
 
 ```bash
-R=https://github.com/Cinderella-Man/nccl-vramshare/releases/download/v2.32.7-vramshare.5
-A=nccl-vramshare-2.32.7-ddf53fb-cuda12.9-x86_64       # or nccl-vramshare-2.32.7-ddf53fb-cuda13.5-x86_64
+R=https://github.com/Cinderella-Man/nccl-vramshare/releases/download/v2.32.7-vramshare.6
+A=nccl-vramshare-2.32.7-2be69ed-cuda12.9-x86_64       # or nccl-vramshare-2.32.7-2be69ed-cuda13.5-x86_64
 wget $R/$A.tar.xz $R/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 tar xf $A.tar.xz
@@ -223,8 +223,8 @@ export NCCL_DIR=$PWD/$A                              # lib/libnccl.so.2, include
 With a Maxwell, Pascal or Volta card in the machine, keep the CUDA 12 build: CUDA 13 dropped them. With Turing or
 newer cards only, either build works.
 
-On an Intel Core CPU this download sends your cards through system RAM: build the fork from commit `2be69edb` on
-instead ([intel.md step 3](intel.md#3-get-the-nccl-fork-from-commit-2be69edb-on)).
+On an Intel Core CPU this download is all the fork needs: from release `.6` on it has the cards write only
+([intel.md](intel.md)).
 
 **Or keep NVIDIA's own NCCL** and use [the CUDA layer](cuda-layer.md) instead of the fork: one library put first in
 `LD_LIBRARY_PATH`, nothing swapped. It is the simpler route for PyTorch and vLLM, and the only one that turns vLLM's own

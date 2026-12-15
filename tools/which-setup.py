@@ -501,7 +501,7 @@ def ver(v):
 
 def nccl_tip_lines(gpus, intel):
     """The NCCL lines for a set CUDA pairs over P2P: with RTX 30 cards only (compute capability 8.6), VRAMShare's NCCL
-    fork first (release v2.32.7-vramshare.5: reads where every pair is on one host bridge of an AMD CPU, all-reduce
+    fork first (release v2.32.7-vramshare.6: reads where every pair is on one host bridge of an AMD CPU, all-reduce
     kernels of its own); then the read setting for stock NCCL as what it is: one board's gain, and a loss on both
     readers' machines that tried it, so something to time and not a setting to take over."""
     lines = []
@@ -510,7 +510,7 @@ def nccl_tip_lines(gpus, intel):
     rtx30 = all(getattr(g, 'cc', None) == (8, 6) for g in gpus)
     if rtx30:
         lines.append('  with RTX 30 cards only, better than stock NCCL: VRAMShare\'s NCCL fork, release '
-                     'v2.32.7-vramshare.5, a drop-in libnccl.so.2 that is faster over P2P with nothing to set. '
+                     'v2.32.7-vramshare.6, a drop-in libnccl.so.2 that is faster over P2P with nothing to set. '
                      + ('It reads instead of writing where every pair of cards is on one host bridge of an AMD CPU '
                         '(two cards in a desktop board\'s CPU slots; it decides that by itself) and adds'
                         if not intel else 'It adds')
@@ -848,7 +848,7 @@ def main():
             'p2p-580': 'CUDA P2P on NVIDIA\'s driver 580 (two cards of one older generation)',
             'drm': 'VRAMShare + the NCCL fork, card to card' + (
                 ' (writes only: this Intel desktop CPU passes writes between the cards, not reads; the fork from '
-                'commit 2be69edb on checks the pair with writes and has each card write into the other; release .5 '
+                'release .6 on checks the pair with writes and has each card write into the other; release .5 '
                 'and older send this pair through system RAM)' if p.intel else
                 ' (the fork will time both directions and most likely read across: both cards on CPU lanes;'
                 ' in a job with a card behind a chipset every pair writes)'
@@ -1005,7 +1005,7 @@ def main():
                   'memory through a dma-buf; NCCL programs use it through the fork, a drop-in libnccl.so.2.')
             if intel_drm:
                 print('  On this Intel desktop CPU the cards only write into each other (reads across come back wrong); '
-                      'the NCCL fork does that by itself from commit 2be69edb on. Measured on a Core i9-10900KF with an '
+                      'the NCCL fork does that by itself from release .6 on. Measured on a Core i9-10900KF with an '
                       'RTX 3060 + RTX 3090 (PCIe 3.0 x8 each): NCCL all-reduce 1.5x faster than through system RAM '
                       '(6.0 against 4.0 GB/s), llama.cpp\'s tensor split +7 % on prompts and +5 % on generation, GPT '
                       f'training +6.5 %. The steps for such a machine: {VRAMSHARE}/blob/main/docs/intel.md; how it '
@@ -1057,8 +1057,8 @@ def main():
                              ['sudo usermod -aG render $USER   # then log out and in again']))
             fork = find_fork()
             print(f'  {mark(bool(fork))} the NCCL fork, built for your cards (' +
-                  (f'from commit 2be69edb on: {VRAMSHARE}/blob/main/docs/intel.md, step 3; the release .5 download '
-                   f'sends this pair through system RAM' if intel_drm else f'{VRAMSHARE}/blob/main/docs/nccl.md, step 1') +
+                  (f'release .6 or newer: {VRAMSHARE}/blob/main/docs/intel.md, step 3; release .5 and older send '
+                   f'this pair through system RAM' if intel_drm else f'{VRAMSHARE}/blob/main/docs/nccl.md, step 1') +
                   ')' + (f': {fork} (from LD_PRELOAD / LD_LIBRARY_PATH)' if fork else '') + ', then:')
             if intel_drm:
                 print('            export NCCL_VRAMSHARE_TRANSPORT=1   # nothing else here: on an Intel desktop CPU the '

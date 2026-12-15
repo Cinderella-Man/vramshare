@@ -5,6 +5,14 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## Release .6 of the NCCL fork (date of publishing)
+
+- **`v2.32.7-vramshare.6`** (commit `2be69edb`): release `.5` plus the Intel Core CPU change. On such a CPU the fork
+  checks each pair by writing only and runs it in direct mode, with only `NCCL_VRAMSHARE_TRANSPORT=1` set; everywhere
+  else it behaves as `.5`. Downloads for CUDA 12.9 and 13.5 as before. The pages that told Intel owners to build the fork
+  from its branch now name the download ([docs/intel.md](docs/intel.md), [docs/nccl.md](docs/nccl.md), guide.md step 9,
+  `which-setup.py`), and `tools/nccl-vramshare` is pinned at `2be69edb`.
+
 ## 2026-12-15
 
 - **Linux only, said up front.** The README's title and first screen, its "What it takes", the compatibility page, the

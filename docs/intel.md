@@ -7,8 +7,8 @@
 - **Who it is for:** you have two or more NVIDIA cards in a PC with an Intel Core desktop or laptop CPU. Any cards:
   two identical RTX 3090s are in the same spot as an RTX 3060 beside an RTX 3090. Not for Intel Xeon workstation and
   server boards, cards joined by an NVLink bridge, or cards below one PCIe switch ([below](#who-this-is-not-for)).
-- **What you need first:** VRAMShare set up as [guide.md](guide.md) says, up to its copy test, and the NCCL fork from
-  commit `2be69edb` on ([step 3](#3-get-the-nccl-fork-from-commit-2be69edb-on)). About an evening, two reboots at most.
+- **What you need first:** VRAMShare set up as [guide.md](guide.md) says, up to its copy test, and the NCCL fork's
+  release `.6` or newer ([step 3](#3-get-the-nccl-fork-release-6-or-newer)). About an evening, two reboots at most.
 
 ## Why CUDA cannot connect cards on these CPUs
 
@@ -101,7 +101,7 @@ The full report: [results/nccl.md](results/nccl.md#rtx-3060--rtx-3090-on-the-two
 ## Set it up
 
 The steps are [guide.md](guide.md)'s, with three differences on an Intel desktop CPU: the copy test checks writes only,
-the NCCL fork must be from commit `2be69edb` on, and nothing else needs setting.
+the NCCL fork must be release `.6` or newer, and nothing else needs setting.
 
 ### 1. Check your machine
 
@@ -133,25 +133,36 @@ Expected: each run ends with `ALL OK`. Run as root (`sudo env NO_READ=1 ./p2p_dm
 Without `NO_READ=1` the test also reads across, and on these CPUs every word read comes back wrong. That is the CPU,
 not a fault of your setup: the writes are what VRAMShare uses.
 
-### 3. Get the NCCL fork from commit `2be69edb` on
+<a id="3-get-the-nccl-fork-from-commit-2be69edb-on"></a>
+### 3. Get the NCCL fork, release `.6` or newer
 
-The fork knows these CPUs from commit `2be69edb` on. Release `.5` and older check each pair by reading back across:
-on these CPUs that check fails, and they send every pair through system RAM. Until a release carries the change, build
-the fork from its branch:
+The fork knows these CPUs from release `.6` on. Release `.5` and older check each pair by reading back across: on
+these CPUs that check fails, and they send every pair through system RAM.
+
+```bash
+R=https://github.com/Cinderella-Man/nccl-vramshare/releases/download/v2.32.7-vramshare.6
+A=nccl-vramshare-2.32.7-2be69ed-cuda13.5-x86_64       # with a GTX 10 card or a Tesla V100: ...-cuda12.9-x86_64
+wget $R/$A.tar.xz $R/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar xf $A.tar.xz
+export NCCL_DIR=$PWD/$A                              # lib/libnccl.so.2, include/nccl.h
+```
+
+Expected: `sha256sum` prints `OK` for the archive, and `$NCCL_DIR/lib/libnccl.so.2` exists. The CUDA 13.5 build runs
+RTX 20 cards and newer on driver 580 or newer; the CUDA 12.9 build also runs GTX 900, GTX 10 and Tesla V100 cards
+([nccl.md step 1](nccl.md#1-get-the-nccl-fork-download-it-or-build-it) has both).
+
+**Or build it** from the fork's branch, for your cards only:
 
 ```bash
 git clone --depth 1 --branch 2.32.7-vramshare https://github.com/Cinderella-Man/nccl-vramshare
-git -C nccl-vramshare log -1 --format=%h        # 2be69edb or newer
 make -C nccl-vramshare -j8 src.build NVCC_GENCODE="-gencode=arch=compute_86,code=sm_86"
 export NCCL_DIR=$PWD/nccl-vramshare/build       # lib/libnccl.so.2, include/nccl.h
 ```
 
-- Put your cards' compute capabilities in `NVCC_GENCODE`: 7.5 for RTX 20, 8.6 for RTX 30, 8.9 for RTX 40, 12.0 for
-  RTX 50 (CUDA 13), each as `-gencode=arch=compute_XY,code=sm_XY`.
-- It needs the CUDA toolkit and Vulkan's headers (`sudo apt install libvulkan-dev`); the rest of what the fork needs is
-  in [nccl.md](nccl.md#what-you-need). The build takes a few minutes.
-
-Expected: `$NCCL_DIR/lib/libnccl.so.2` exists.
+Put your cards' compute capabilities in `NVCC_GENCODE`: 7.5 for RTX 20, 8.6 for RTX 30, 8.9 for RTX 40, 12.0 for RTX
+50 (CUDA 13), each as `-gencode=arch=compute_XY,code=sm_XY`. It needs the CUDA toolkit and Vulkan's headers
+(`sudo apt install libvulkan-dev`); the rest is in [nccl.md](nccl.md#what-you-need).
 
 ### 4. Run your program with one setting
 
@@ -181,7 +192,7 @@ Run once with `NCCL_DEBUG=INFO`. Expected, among NCCL's lines:
   1: write mode, ...` with one process per card;
 - `via VRAM (CUDA stores into the peer's memory, VRAMShare)` for each connection between the cards.
 
-`via SHM` means system RAM: the fork is older than `2be69edb`, or the transport is off, or the program cannot open the
+`via SHM` means system RAM: the fork is older than release `.6`, or the transport is off, or the program cannot open the
 cards' render nodes ([nccl.md](nccl.md#what-you-need)).
 
 ## Do not set these on an Intel desktop CPU

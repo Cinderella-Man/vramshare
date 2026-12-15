@@ -78,8 +78,8 @@ so one download serves llama.cpp, PyTorch and vLLM. Which one:
 - Both run on x86_64 Linux with glibc 2.35 or newer: Ubuntu 22.04 and newer, Debian 12 and newer.
 
 ```bash
-R=https://github.com/Cinderella-Man/nccl-vramshare/releases/download/v2.32.7-vramshare.5
-A=nccl-vramshare-2.32.7-ddf53fb-cuda12.9-x86_64       # or nccl-vramshare-2.32.7-ddf53fb-cuda13.5-x86_64
+R=https://github.com/Cinderella-Man/nccl-vramshare/releases/download/v2.32.7-vramshare.6
+A=nccl-vramshare-2.32.7-2be69ed-cuda12.9-x86_64       # or nccl-vramshare-2.32.7-2be69ed-cuda13.5-x86_64
 wget $R/$A.tar.xz $R/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 tar xf $A.tar.xz
@@ -92,19 +92,19 @@ What each archive holds:
 
 | Archive | GPU code for | Driver |
 |---|---|---|
-| `nccl-vramshare-2.32.7-ddf53fb-cuda12.9-x86_64.tar.xz` | Maxwell to Ada: GTX 750 Ti and GTX 9xx (sm_50), Pascal (sm_60 and sm_61), Tesla V100 (sm_70), Turing (sm_75), Ampere (sm_80 and sm_86), Ada (sm_89). Newer cards (Hopper, Blackwell) run its PTX, portable code that is compiled the first time a program starts: 5.6 minutes on an RTX 5070 Laptop, then 1 s from CUDA's cache | one that runs CUDA 12 |
-| `nccl-vramshare-2.32.7-ddf53fb-cuda13.5-x86_64.tar.xz` | Turing to Blackwell: sm_75, sm_80, sm_86, sm_89, sm_90 (Hopper), sm_100 and sm_120 (Blackwell: RTX 50xx) | 580 or newer |
+| `nccl-vramshare-2.32.7-2be69ed-cuda12.9-x86_64.tar.xz` | Maxwell to Ada: GTX 750 Ti and GTX 9xx (sm_50), Pascal (sm_60 and sm_61), Tesla V100 (sm_70), Turing (sm_75), Ampere (sm_80 and sm_86), Ada (sm_89). Newer cards (Hopper, Blackwell) run its PTX, portable code that is compiled the first time a program starts: 5.6 minutes on an RTX 5070 Laptop, then 1 s from CUDA's cache | one that runs CUDA 12 |
+| `nccl-vramshare-2.32.7-2be69ed-cuda13.5-x86_64.tar.xz` | Turing to Blackwell: sm_75, sm_80, sm_86, sm_89, sm_90 (Hopper), sm_100 and sm_120 (Blackwell: RTX 50xx) | 580 or newer |
 
 The archive's README lists the cards and drivers again. Its BUILDINFO says how it was built: in NVIDIA's CUDA image on
 Ubuntu 22.04, by [tools/nccl-release/build.sh](../tools/nccl-release/build.sh), which rebuilds it.
 
-**On an Intel Core CPU** these downloads (release `.5`) send every pair through system RAM: their pair check reads
-back across, which such a CPU does not pass. Build the fork from commit `2be69edb` on instead
-([intel.md step 3](intel.md#3-get-the-nccl-fork-from-commit-2be69edb-on)).
+**On an Intel Core CPU** take release `.6` or newer: it knows such a CPU and has the cards write only. Older releases
+check each pair by reading back across, which such a CPU does not pass, and send every pair through system RAM
+([intel.md](intel.md)).
 
 The archives are built from the fork's commit that is pinned here as `tools/nccl-vramshare`:
 [Cinderella-Man/nccl-vramshare](https://github.com/Cinderella-Man/nccl-vramshare), branch `2.32.7-vramshare`. That is
-NVIDIA's `v2.32.7-1` tag plus 79 commits. What each one added is in the [changelog](../CHANGELOG.md).
+NVIDIA's `v2.32.7-1` tag plus 85 commits. What each one added is in the [changelog](../CHANGELOG.md).
 
 **Or build it**, for your cards only:
 
@@ -491,7 +491,7 @@ RAM. With a card behind a chipset in the job, every pair writes.
   `NCCL_VRAMSHARE_AUTO_PULL=2` lets each pair choose on its own.
 - **Every process decides the same**: each sees every pair's result, so both ends of a connection always agree.
 - **Never on an Intel Core CPU.** Such a CPU passes writes between its slots but not reads: every word read across
-  comes back as `0xffffffff`, without an error. From commit `2be69edb` on, the fork recognises the CPU, checks each
+  comes back as `0xffffffff`, without an error. From release `.6` on, the fork recognises the CPU, checks each
   pair by writing only, and runs it in [direct mode](#direct-mode-small-calls-card-to-card-too), small and large
   exchanges alike: `write mode, nothing read across (an Intel client CPU, ...)` in the log
   ([intel.md](intel.md)). `NCCL_VRAMSHARE_WRITE_ONLY=0` turns that off; such a pair then fails its check and goes
