@@ -485,6 +485,10 @@ __attribute__((constructor)) void vs_init() {
 // ---------------------------------------------------------------------------------------------------------------
 // Which pairs the layer carries
 
+// The option's file is root-only in every nvidia-drm built with VRAMShare's change so far (mode 0400): for any other
+// user fopen fails with EACCES, and until 2026-12-15 the layer took that for "off" and carried no pair (found on a
+// reader's machine, as a normal user; our test machines run as root). The file exists only in VRAMShare's nvidia-drm,
+// so a root-only one counts as on; were the option off there, the first import fails and says so.
 bool vramshare_ready() {
   static int ready = -1;
   if (ready < 0) {
@@ -493,6 +497,9 @@ bool vramshare_ready() {
     if (f) {
       if (fread(&v, 1, 1, f) != 1) v = 'N';
       fclose(f);
+    } else if (errno == EACCES) {
+      v = 'Y';
+      dbg("VRAMShare's nvidia-drm option is there, its value root-only: taken as on");
     }
     ready = (v == 'Y' || v == '1');
     if (!ready) dbg("VRAMShare's nvidia-drm option is not on: the layer carries no pair");
@@ -536,7 +543,7 @@ bool for_caller(const void* ra) {
 // 2). NVIDIA's driver refuses CUDA P2P there for that reason (TNS), with the same root ports and
 // test as here (and the NCCL fork's pair check since rc-.4). The default mode carries no such pair; VRAMSHARE_CUDA=2
 // (every pair) still does.
-struct RootPort { bool known = false; unsigned domain = 0, bus = 0, vendor = 0, device = 0; };
+struct RootPort { bool known = false; unsigned domain = 0, bus = 0, slot = 0, fn = 0, vendor = 0, device = 0; };
 // VRAMSHARE_CUDA_TEST_SYSFS=<dir>: <dir>/<bus id> instead of /sys/bus/pci/devices/<bus id> here (a made-up two-socket
 // layout around a machine's real cards, for testing without such a machine), as the NCCL fork's NCCL_VRAMSHARE_TEST_SYSFS.
 static RootPort root_port(CUdevice d) {
@@ -563,7 +570,7 @@ static RootPort root_port(CUdevice d) {
       return ok;
     };
     if (!hex("vendor", &r.vendor) || !hex("device", &r.device)) return r;
-    r.domain = a; r.bus = b; r.known = true;
+    r.domain = a; r.bus = b; r.slot = c; r.fn = f; r.known = true;
     return r;
   }
   return r;
@@ -590,12 +597,91 @@ static bool across_intel_ioh(CUdevice a, CUdevice b) {
   return across;
 }
 
+// Two cards on two root ports of an Intel client CPU (Core, and the Xeon E3, E and W-1x00 on the same dies, Sandy Bridge
+// on): such a CPU passes writes between its root ports but not reads (NVIDIA/open-gpu-kernel-modules#1253). On a Core
+// i9-10900KF with an RTX 3060 and an RTX 3090 on its root ports 00:01.0 and 00:01.1 (2026-12-15) VRAMShare's writes
+// across were right at 6.58 GB/s both ways, and every word read across was wrong, with no kernel line. The CPU list is
+// the P2P guide's patched driver's (_p2pIsIntelClientCpu), the NCCL fork's and which-setup.py's. Cards below one PCIe
+// switch share a root port and read fine. On a write-only pair the layer never pulls (the source card pushes each copy),
+// keeps NCCL off P2P reads (NCCL_P2P_READ_ENABLE=0: NCCL's P2P transport only writes over PCIe otherwise), and opens a
+// cudaIpc buffer of one card on the other only for NCCL: anyone else's kernel would read through it (vLLM's own
+// all-reduce does), so they get NVIDIA's answer without P2P. VRAMSHARE_CUDA_WRITE_ONLY=1 treats every pair so (for
+// tests on a machine that reads), 0 never.
+static const std::string& intel_client_cpu() {
+  static const std::string s = [] {
+    static const int models[] = {0x2a, 0x3a, 0x3c, 0x45, 0x46, 0x3d, 0x47, 0x4e, 0x5e, 0x8e, 0x9e, 0xa5,
+                                 0xa6, 0x66, 0x7d, 0x7e, 0xa7, 0x8c, 0x8d, 0x8a, 0x97, 0x9a, 0xb7, 0xba,
+                                 0xbf, 0xd7, 0xac, 0xaa, 0xc5, 0xc6, 0xb5, 0xbd, 0xcc, 0xd5};
+    FILE* fp = fopen("/proc/cpuinfo", "r");
+    if (!fp) return std::string();
+    char line[512], vendor[64] = "";
+    int family = -1, model = -1;
+    while (fgets(line, sizeof line, fp)) {
+      if (line[0] == '\n') break;  // the first processor's block only
+      char* colon = strchr(line, ':');
+      if (!colon) continue;
+      char* end = colon;
+      while (end > line && isspace((unsigned char)end[-1])) end--;
+      *end = 0;
+      char* v = colon + 1;
+      while (isspace((unsigned char)*v)) v++;
+      v[strcspn(v, "\n")] = 0;
+      if (!strcmp(line, "vendor_id")) snprintf(vendor, sizeof vendor, "%s", v);
+      else if (!strcmp(line, "cpu family")) family = atoi(v);
+      else if (!strcmp(line, "model")) model = atoi(v);
+    }
+    fclose(fp);
+    bool client = false;
+    if (family == 18) client = model == 0x01 || model == 0x03;  // Nova Lake, Nova Lake-L
+    else if (family == 6) for (int m : models) client = client || m == model;
+    char buf[64] = "";
+    if (!strcmp(vendor, "GenuineIntel") && client) snprintf(buf, sizeof buf, "family %d, model 0x%02x", family, model);
+    return std::string(buf);
+  }();
+  return s;
+}
+static bool write_only_pair(CUdevice a, CUdevice b) {
+  if (a == b) return false;
+  const char* e = getenv("VRAMSHARE_CUDA_WRITE_ONLY");
+  if (e && *e && strcmp(e, "auto")) return atoi(e) != 0;
+  if (intel_client_cpu().empty()) return false;
+  static std::map<std::pair<int, int>, bool> cache;
+  std::lock_guard<std::recursive_mutex> lk(g_mu);
+  auto key = std::make_pair((int)std::min(a, b), (int)std::max(a, b));
+  auto it = cache.find(key);
+  if (it != cache.end()) return it->second;
+  RootPort ra = root_port(a), rb = root_port(b);
+  bool wo = ra.known && rb.known && ra.vendor == 0x8086 && rb.vendor == 0x8086 &&
+            (ra.domain != rb.domain || ra.bus != rb.bus || ra.slot != rb.slot || ra.fn != rb.fn);
+  cache[key] = wo;
+  if (wo)
+    dbg("cards %d and %d sit on two root ports of an Intel client CPU (%s; %02x:%02x.%x and %02x:%02x.%x), which pass "
+        "writes between them but not reads: the layer only pushes there, NCCL_P2P_READ_ENABLE=0, and only NCCL opens "
+        "the other card's cudaIpc buffers", (int)a, (int)b, intel_client_cpu().c_str(), ra.bus, ra.slot, ra.fn, rb.bus,
+        rb.slot, rb.fn);
+  return wo;
+}
+// The first write-only pair the layer carries: NCCL's P2P transport reads the other card's memory when told to
+// (NCCL_P2P_READ_ENABLE=1, or NVLink); on these cards every word would be wrong, without an error. Set over a user's
+// value, with a line on the error output when one is overridden.
+static void write_only_first() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  const char* old = getenv("NCCL_P2P_READ_ENABLE");
+  if (old && strcmp(old, "0"))
+    fprintf(stderr, "[vscuda] NCCL_P2P_READ_ENABLE=%s overridden to 0: this CPU does not pass reads between its root "
+            "ports (an Intel client CPU, %s), and NCCL would read wrong data\n", old, intel_client_cpu().c_str());
+  setenv("NCCL_P2P_READ_ENABLE", "0", 1);
+}
+
 bool via_layer(CUdevice a, CUdevice b) {
   if (g_mode == 0 || a == b || !vramshare_ready()) return false;
   int can = 0;
   if (g_mode < 2 && (r_cuDeviceCanAccessPeer(&can, a, b) != CUDA_SUCCESS || can != 0)) return false;
   if (g_mode < 2 && across_intel_ioh(a, b)) return false;
   first_pair();
+  if (write_only_pair(a, b)) write_only_first();
   return true;
 }
 
@@ -2187,6 +2273,18 @@ VS_EXPORT CUresult cuIpcOpenMemHandle_v2(CUdeviceptr* pdptr, CUipcMemHandle hand
       }
     }
   }
+  if (!same && !FOR_CALLER) {  // a write-only pair (write_only_pair): only NCCL, which only writes across, gets the mapping
+    int n = device_count_hint();
+    for (int d = 0; d < n; d++) {
+      CUuuid ud;
+      if (r_cuDeviceGetUuid(&ud, d) == CUDA_SUCCESS && !memcmp(ud.bytes, ih.uuid, 16) && write_only_pair(d, w)) {
+        for (int fd : fds) close(fd);
+        dbg("cuIpcOpenMemHandle: card %d's memory on card %d, a write-only pair (Intel client CPU): refused for this "
+            "caller, whose kernels could read through it", d, (int)w);
+        return CUDA_ERROR_PEER_ACCESS_UNSUPPORTED;
+      }
+    }
+  }
   IpcOpen o;
   o.pid = (pid_t)ih.pid; o.tag = ih.tag; o.id = ih.id; o.dev = w; o.asize = asize; o.refs = 1;
   CUresult r = CUDA_SUCCESS;
@@ -2298,6 +2396,7 @@ static bool direct_port(CUdevice d) {
 // May the destination card read the source card's memory for a copy (a pull)?
 static bool may_pull(CUdevice sd, CUdevice dd) {
   if (g_pull == 0) return false;
+  if (write_only_pair(sd, dd)) return false;  // an Intel client CPU: reads across come back wrong, even with PULL=2
   if (g_pull == 2) return true;
   const bool a = direct_port(sd), b = direct_port(dd);  // both asked: each card's line once
   return a && b;

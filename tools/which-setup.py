@@ -821,8 +821,9 @@ def main():
             'p2p': 'CUDA P2P (stock NCCL through VRAM)',
             'p2p-580': 'CUDA P2P on NVIDIA\'s driver 580 (two cards of one older generation)',
             'drm': 'VRAMShare + the NCCL fork, card to card' + (
-                ' (not tested on an Intel desktop CPU yet: the fork\'s pair check reads back across, and a pair that '
-                'fails it goes through system RAM)' if p.intel else
+                ' (writes only: this Intel desktop CPU passes writes between the cards, not reads; the fork from '
+                'commit 2be69edb on checks the pair with writes and has each card write into the other; release .5 '
+                'and older send this pair through system RAM)' if p.intel else
                 ' (the fork will time both directions and most likely read across: both cards on CPU lanes;'
                 ' in a job with a card behind a chipset every pair writes)'
                 if p.link == 'cpu' else ' (write mode: a card is behind a chipset or switch)'),
@@ -972,12 +973,16 @@ def main():
                    'P2P patch cannot change' if old else
                    'two generations other than RTX 20 + RTX 30: CUDA refuses peer access between them')
             print(f'  CUDA P2P is impossible for these cards ({why}).')
+        intel_drm = any(p.intel and p.route == 'drm' for p in pairs)
         if 'drm' in routes:
             print('  VRAMShare + the NCCL fork: each card copies straight into (or reads straight from) the other\'s '
                   'memory through a dma-buf; NCCL programs use it through the fork, a drop-in libnccl.so.2.')
-            if any(p.intel and p.route == 'drm' for p in pairs):
-                print(f'  Not tested on an Intel desktop CPU yet (the fork\'s pair check, below, keeps a pair that fails '
-                      f'on system RAM). How it went, either way: {VRAMSHARE}/issues')
+            if intel_drm:
+                print('  On this Intel desktop CPU the cards only write into each other (reads across come back wrong); '
+                      'the NCCL fork does that by itself from commit 2be69edb on. Measured on a Core i9-10900KF with an '
+                      'RTX 3060 + RTX 3090 (PCIe 3.0 x8 each): NCCL all-reduce 1.5x faster than through system RAM '
+                      '(6.0 against 4.0 GB/s), llama.cpp\'s tensor split +7 % on prompts and +5 % on generation, GPT '
+                      f'training +6.5 %. How it went on yours: {VRAMSHARE}/issues')
             print(f'  {mark(not small and not unlisted)} unlock BAR1 where the card allows it (each card\'s window at '
                   f'least as large as its memory): ' +
                   ('every card' if not small and not unlisted else ', '.join(
@@ -1026,8 +1031,12 @@ def main():
             fork = find_fork()
             print(f'  {mark(bool(fork))} the NCCL fork, built for your cards ({VRAMSHARE}/blob/main/docs/nccl.md, '
                   f'step 1)' + (f': {fork} (from LD_PRELOAD / LD_LIBRARY_PATH)' if fork else '') + ', then:')
-            print('            export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304')
-            print('            export NCCL_VRAMSHARE_DIRECT=1     # drivers 580 (closed) and 615: small calls card to card too')
+            if intel_drm:
+                print('            export NCCL_VRAMSHARE_TRANSPORT=1   # nothing else here: on an Intel desktop CPU the '
+                      'fork writes card to card by itself (direct mode)')
+            else:
+                print('            export NCCL_VRAMSHARE_TRANSPORT=1 NCCL_VRAMSHARE_SPLIT_BYTES=4194304')
+                print('            export NCCL_VRAMSHARE_DIRECT=1     # drivers 580 (closed) and 615: small calls card to card too')
             print('            export LD_PRELOAD=<fork>/build/lib/libnccl.so.2   # PyTorch and vLLM bring their own NCCL')
             print('            export VLLM_NCCL_SO_PATH=$LD_PRELOAD                # vLLM only')
             print('  The fork checks every pair before using it (a pair that fails goes through system RAM) and picks '
@@ -1035,7 +1044,10 @@ def main():
                   'NCCL_DEBUG=INFO says "via VRAM" and what it chose.')
             print(f'  Or, for PyTorch and vLLM with NVIDIA\'s own NCCL (no fork): VRAMShare\'s CUDA layer, one library '
                   f'first in LD_LIBRARY_PATH ({VRAMSHARE}/blob/main/docs/cuda-layer.md); NCCL_DEBUG=INFO says '
-                  f'"via P2P/CUMEM". The fork stays faster for llama.cpp\'s prompts on slow slots.')
+                  f'"via P2P/CUMEM". The fork stays faster for llama.cpp\'s prompts on slow slots.' +
+                  (' On this Intel desktop CPU: only the layer from 2026-12-15 on (older ones read across here and '
+                   'copied wrong data between the cards), and NCCL_P2P_LEVEL=SYS (NVIDIA\'s NCCL keeps P2P off through '
+                   'an Intel CPU by itself).' if intel_drm else ''))
         for p in pairs:
             if p.route == 'p2p-580':
                 print(f'  {p.a.label} + {p.b.label} ({p.a.arch}): CUDA P2P on NVIDIA\'s 580 with the IOMMU in '

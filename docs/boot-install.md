@@ -114,7 +114,7 @@ Expected: the last line must be
 - Without `sudo` it cannot read the initramfs, which Ubuntu keeps root-only, and says so.
 
 ```bash
-cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf
+sudo cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf
 ```
 
 Expected: `Y`, with the display manager running as usual. If the file is missing, see
@@ -139,7 +139,7 @@ Then run the copy test of V4 or D3, which moves data: the check does not.
   It moves the modules, the depmod.d and modprobe.d files and `/etc/vramshare` to
   `/var/backups/vramshare/<time>-uninstall/`, removes the hooks, the boot check and the tool, and runs `depmod` for
   every kernel. The next boot loads the stock `nvidia-drm`. `vramshare-boot` is gone by then, so check with
-  `cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` (`No such file or directory`) or
+  `sudo cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` (`No such file or directory`) or
   `modinfo -n nvidia-drm` (the stock path, `updates/dkms/...` on a DKMS install).
 
 ## Kernel and driver updates
@@ -288,7 +288,7 @@ BIOS, and Resizable BAR on if it offers it. Secure Boot off. The NVIDIA driver o
    sudo contrib/p2p-install.sh --yes && sudo reboot
    ```
 
-7. **After the reboot**: `cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` prints `Y`;
+7. **After the reboot**: `sudo cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` prints `Y`;
    `sudo contrib/p2p-check.sh` exits 0 with `SETUP OK`; `nvidia-smi topo -p2p r` says `OK` between the cards; then
    VRAMShare's copy test ([dmabuf-615.md D3](dmabuf-615.md)).
 8. **Programs that use VRAMShare** need the cards' render nodes: the `render` group for the user,

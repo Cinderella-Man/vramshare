@@ -36,7 +36,7 @@ index 0785dddf2a..05bdfd4c9e 100644
 +#include <linux/moduleparam.h>
 +
 +static bool nv_drm_peer_vidmem_dmabuf;
-+module_param_named(peer_vidmem_dmabuf, nv_drm_peer_vidmem_dmabuf, bool, 0400);
++module_param_named(peer_vidmem_dmabuf, nv_drm_peer_vidmem_dmabuf, bool, 0444);
 +MODULE_PARM_DESC(peer_vidmem_dmabuf,
 +                 "Export video memory as dma-bufs another GPU can import (memory sharing through BAR1, not CUDA P2P)");
 +

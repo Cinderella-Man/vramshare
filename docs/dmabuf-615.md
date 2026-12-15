@@ -128,7 +128,7 @@ sudo sysctl kernel.panic=10 kernel.panic_on_oops=1
 sudo systemctl stop display-manager
 sudo rmmod nvidia_drm
 sudo insmod ~/nv615-src/nvidia-drm.ko modeset=1 fbdev=1 peer_vidmem_dmabuf=1
-cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf
+sudo cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf
 ```
 
 Expected: `Y`. Undo: reboot, and the stock module loads again.

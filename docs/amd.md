@@ -171,7 +171,7 @@ into the other's memory. The AMD card needs VRAMShare's `nvidia-drm` on the NVID
 
 1. **Load VRAMShare's `nvidia-drm`**: [the guide, steps 5 to 7](guide.md#5-install-the-driver). It replaces NVIDIA's
    until the next reboot.
-   Expected: `cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` says `Y`.
+   Expected: `sudo cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` says `Y`.
 2. **Copy both ways and check every word.** Keep `amdgpu_nv_peer` loaded (step 3 above).
    ```bash
    cd tools/amd

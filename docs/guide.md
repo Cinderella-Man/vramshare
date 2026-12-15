@@ -172,7 +172,7 @@ sudo sysctl kernel.panic=10 kernel.panic_on_oops=1
 sudo systemctl stop display-manager
 sudo rmmod nvidia_drm
 sudo insmod ~/nv580-src/nvidia-drm.ko modeset=1 fbdev=1 peer_vidmem_dmabuf=1
-cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf
+sudo cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf
 ```
 
 Expected: `Y`. A reboot brings the stock module and the desktop back. Step 10 keeps it for every boot.
@@ -322,7 +322,7 @@ sudo scripts/vramshare-boot install --yes
 sudo reboot
 ```
 
-Check after the reboot, with the desktop running: `cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` prints
+Check after the reboot, with the desktop running: `sudo cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` prints
 `Y`, and `sudo vramshare-boot check` ends with `BOOT INSTALL OK`. With the P2P guide's patched driver on the same
 machine, use its boot install instead: [boot-install.md](boot-install.md#with-the-p2p-guides-patched-driver-one-build-one-install).
 

@@ -538,7 +538,7 @@ allocation instead of 73).
 ## Boot install: after a reboot `peer_vidmem_dmabuf` is missing
 
 **You see:** with the [boot install](glossary.md#trial-load-boot-install) ([boot-install.md](boot-install.md)) in
-place, `cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` says `No such file or directory`, and the kernel log
+place, `sudo cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` says `No such file or directory`, and the kernel log
 has `nvidia_drm: unknown parameter 'peer_vidmem_dmabuf' ignored`. The desktop works as before; memory sharing does not
 (the import is refused: `no common memory type`).
 

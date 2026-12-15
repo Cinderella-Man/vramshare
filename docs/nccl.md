@@ -39,7 +39,7 @@ detail of the NCCL fork:
 
 - **Cards CUDA will not pair.** Where CUDA already offers peer access, stock NCCL is the simple route. The fork adds
   something there only in one case: [with real CUDA P2P too](#with-real-cuda-p2p-too-p2p-for-small-calls-read-mode-for-large-ones).
-- **VRAMShare working on your cards.** Check: `cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` prints `Y`,
+- **VRAMShare working on your cards.** Check: `sudo cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` prints `Y`,
   and VRAMShare's copy test passes. Its [`nvidia-drm`](glossary.md#kernel-module-nvidia-drm), a part of NVIDIA's
   driver, is then loaded with `peer_vidmem_dmabuf=1`. [volta-dmabuf.md](volta-dmabuf.md) sets it up for a Tesla V100,
   a Pascal card (GTX 10 series) or a Maxwell card (GTX 750 Ti), and [dmabuf-615.md](dmabuf-615.md) for Turing cards
