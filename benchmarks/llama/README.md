@@ -45,7 +45,7 @@ Two problems turned up on the way, neither caused by memory sharing:
   ([troubleshooting](../../docs/troubleshooting.md#vulkan-the-kernel-log-fills-with-dmaallocmapping_gm107-cant-alloc-va-space)).
   Speeds do not change with the fix.
 - **llama-bench crashes at exit on driver 615** (exit status 139, after printing its results) when the shader cache is
-  cold, in NVIDIA's Vulkan driver; `vulkan-early-exit` from our llama.cpp patches stops it
+  cold, in NVIDIA's Vulkan driver; `vulkan-early-exit` from my llama.cpp patches stops it
   ([below](#llama-bench-crashes-at-exit-on-driver-615)).
 
 ## What is compared
@@ -102,7 +102,7 @@ above takes this repository's. Any text works, as long as both settings read the
 
 ## Test setup
 
-The machine of the recorded runs, our test rig, 2026-11-25:
+The machine of the recorded runs, my test rig, 2026-11-25:
 
 | | |
 |---|---|
@@ -156,7 +156,7 @@ speed.
 `Segmentation fault` (exit status 139) or a glibc message such as `double free or corruption` (exit status 134), after
 it has printed all its results. It happens mostly in the first runs after an update of llama.cpp or the driver.
 **What to do:** nothing is lost, the printed numbers are complete. To stop it, add `vulkan-early-exit` from
-[our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp) to the patches you apply, and build again:
+[my llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp) to the patches you apply, and build again:
 
 ```bash
 git clone https://github.com/Cinderella-Man/patches ~/patches # if not there yet
@@ -165,7 +165,7 @@ cmake -S ~/llama.cpp -B ~/llama.cpp/build-vk -DCMAKE_BUILD_TYPE=Release -DGGML_V
 cmake --build ~/llama.cpp/build-vk -j8 --target llama-server llama-bench
 ```
 
-Without our llama.cpp patches, the same change is [`ggml-vulkan-release-devices-at-exit.diff`](ggml-vulkan-release-devices-at-exit.diff),
+Without my llama.cpp patches, the same change is [`ggml-vulkan-release-devices-at-exit.diff`](ggml-vulkan-release-devices-at-exit.diff),
 made for llama.cpp `4e79b8616` (December 2026): `git -C ~/llama.cpp apply ggml-vulkan-release-devices-at-exit.diff`.
 The `tools/llama.cpp` copy pinned in this repository has the change's first version (`4edab03`), which makes the crash
 rarer but does not stop it.

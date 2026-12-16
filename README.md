@@ -94,7 +94,7 @@ The slot sets the ceiling, not the method: every route between two cards is capp
 | RTX 3090 behind the chipset + RTX 3090 on CPU lanes | 4.0 | 6.2 | 6.3 |
 | two RTX 3090s on CPU lanes | 7.0 | 11.0 | 8.9 as it comes, 10.5 with NCCL's read setting |
 
-On our two RTX 3090s on CPU lanes, NCCL's own setting `NCCL_P2P_READ_ENABLE=1` brought stock NCCL over CUDA P2P to
+On my two RTX 3090s on CPU lanes, NCCL's own setting `NCCL_P2P_READ_ENABLE=1` brought stock NCCL over CUDA P2P to
 10.5, close to the fork. Behind a chipset, and on two readers' machines, the same setting made stock NCCL slower. The
 fork chooses reading or writing for each pair by itself.
 
@@ -165,7 +165,7 @@ If the script or the picture names CUDA P2P for your cards (two RTX 3090s, say),
 
 ## Status
 
-- **The whole project is experimental.** It was tested on three machines of ours and three readers' machines, on
+- **The whole project is experimental.** It was tested on three machines of mine and three readers' machines, on
   drivers 580, 590, 595, 615 and 620, with every copied word checked.
 - **Known problems** ([troubleshooting](docs/troubleshooting.md) has every one). The two to know before you start: a
   Tesla V100 in a chipset slot can freeze when another card reads its memory while a program starts or stops on it.
@@ -205,7 +205,7 @@ It is memory sharing, not CUDA P2P: CUDA itself still sees no peer access ([how 
 
 ## Problems and reports
 
-**Tell us how it went on your cards, working or not.** Every report goes into the compatibility table, and a failure
+**Tell me how it went on your cards, working or not.** Every report goes into the compatibility table, and a failure
 saves the next owner of the same board an evening. Include the output of `python3 tools/which-setup.py --test --report`:
 it ends with a report of your machine in the shape of the results pages.
 
@@ -221,8 +221,8 @@ patched `libcuda`: [the P2P guide's issues](https://github.com/Cinderella-Man/ho
   kernel interface as source, dual MIT/GPLv2.
 - [HetCCL](https://github.com/mcrl/hetccl) (Seoul National University, Moreh, Samsung): the idea of one NCCL-shaped
   library under unchanged PyTorch on NVIDIA and AMD ranks, which the NVIDIA + AMD bridge follows inside one machine.
-- [Schaka/rocm-gfx803](https://github.com/Schaka/rocm-gfx803): the ROCm builds for the Radeon RX 400/500 that our
-  RX 470 image starts from.
+- [Schaka/rocm-gfx803](https://github.com/Schaka/rocm-gfx803): the ROCm builds for the Radeon RX 400/500 that this
+  project's RX 470 image starts from.
 - [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp): tensor parallelism, and the Vulkan all-reduce by pwilkin
   ([PR #25051](https://github.com/ggml-org/llama.cpp/pull/25051)) that the shared-memory all-reduce builds on.
 - [TheBlueMatt](https://github.com/TheBlueMatt/llama.cpp/commit/5eb904aaad6cc865bed2b30aad2559ef90558563): the first

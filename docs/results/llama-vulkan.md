@@ -43,7 +43,7 @@ Other pages call this report V6.
 | Cards | Tesla V100 in the x4 [chipset slot](../glossary.md#cpu-slot-cpu-lanes-chipset-slot), RTX 3090 in the x16 slot |
 | Board | the B550 board of [copies.md](copies.md#test-rigs) |
 | Software | NVIDIA's closed driver 580; llama.cpp's Vulkan backend with the change of [volta-dmabuf.md V6](../volta-dmabuf.md#v6-llamacpp-tensor-parallel-with-an-all-reduce-through-shared-video-memory) |
-| Who, when | our test rig; the comparison with the CUDA backend on 2026-11-26 |
+| Who, when | my test rig; the comparison with the CUDA backend on 2026-11-26 |
 
 **Result, correctness:** Qwen3-0.6B Q8_0, perplexity over 16 chunks of 512 tokens of the P2P guide's own text:
 
@@ -119,7 +119,7 @@ same speed. On this board the fastest setup is the V100 on x16 with the all-redu
 | Cards | Tesla V100 in x16, RTX 3090 in the x4 chipset slot; compared with the layout of the report above |
 | Board | the same board |
 | Software | the same binary in both layouts, the routes alternated |
-| Who, when | our test rig, 2026-11-26 |
+| Who, when | my test rig, 2026-11-26 |
 
 **Result:** the runs of the report above had the V100 in the x4 chipset slot and the RTX 3090 in the x16 slot.
 Measured again on 2026-11-26 in both layouts, same binary, same day, routes alternated (`-p 512,2048 -n 128 -r 3`,
@@ -146,7 +146,7 @@ driver. Tensor parallel itself generates 40 % faster than layer split. Other pag
 | Cards | RTX 2060 6 GB in the chipset slot (PCIe 3.0 x4), RTX 3060 12 GB in the CPU slot (PCIe 4.0 x16) |
 | Board | the B550 board of the test rig; the full setup is in [benchmarks/llama](../../benchmarks/llama/README.md#test-setup) |
 | Software | drivers 580.178.04, 595.99.02 and 615.71.09, all with the open modules; llama.cpp's Vulkan backend |
-| Who, when | our test rig, 2026-11-25 |
+| Who, when | my test rig, 2026-11-25 |
 
 **Result on driver 615:** `-ts 1/2` gives the 6 GB card a third of every layer. Qwen3.8-27B UD-Q3_K_XL (12.2 GiB) on
 driver 615, tokens per second ([benchmarks/llama](../../benchmarks/llama/README.md) has 580 and 595 too, and how to

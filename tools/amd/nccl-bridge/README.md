@@ -44,7 +44,7 @@ headers are not installed.
 the AMD side is built once in each: in this project's gfx803 image `./build.sh hip gfx803` and then
 `mv build-hip build-hip-gfx803`; in AMD's image `./build.sh hip gfx1030`. `run-group.sh` gives each card the build of
 its image (`AMD_BUILD_<i>` names another folder), and each card's container only that card: an image's ROCm counts only
-the cards it supports, so with every card visible our gfx803 image found none beside the newer card.
+the cards it supports, so with every card visible this project's gfx803 image found none beside the newer card.
 
 ## Use
 
@@ -71,7 +71,7 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
   both wait for ever;
 - pipeline parallel on vLLM 0.35 needs the patch `vllm-project/vllm/next/patches/0002-...` of
   [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/vllm-project/vllm) on the NVIDIA side
-  (`patch -p1 -d <site-packages> < 0002-...patch` on an installed vLLM 0.35.0). Our RX 470 image has it;
+  (`patch -p1 -d <site-packages> < 0002-...patch` on an installed vLLM 0.35.0). This project's RX 470 image has it;
 - tensor parallel with a ROCm vLLM for another chip (an RX 6000): `VLLM_ROCM_ALL_GATHER_PYNCCL=1` on both sides and
   the patch `vllm-project/vllm/next/other-chips/0001-...` of the same repository on the AMD side. Otherwise the AMD
   side gathers through a second communicator the NVIDIA side never joins, and both wait at the first logits. That
@@ -287,7 +287,7 @@ operations check.
 one library with NCCL's API, preloaded under unchanged PyTorch on both vendors' ranks, lets CUDA and ROCm processes
 form one `nccl` process group. HetCCL joins machines of one vendor each over InfiniBand and lists one machine with both
 vendors as future work. This library does the same inside one machine, with the data going card to card or through
-system RAM. Other NVIDIA + AMD training we found also joins separate machines over a network
+system RAM. Other NVIDIA + AMD training I found also joins separate machines over a network
 ([the list](../../../docs/amd.md#done-before)).
 
 ## Limits

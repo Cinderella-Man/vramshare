@@ -81,7 +81,7 @@ in the same two slots. Reading the other card's memory is slower than writing in
 V5.
 
 <a id="test-rigs"></a>
-The machine is the right column: our test rig, 2026-11-24. The left column is the second machine, of
+The machine is the right column: my test rig, 2026-11-24. The left column is the second machine, of
 [the two Tesla V100s](#two-tesla-v100s-one-in-a-pcie-20-x4-chipset-slot-works).
 
 | | Two V100s | V100 + RTX 3090 (the test rig) |
@@ -140,7 +140,7 @@ between these two cards without VRAMShare, and it is as fast: the board's PCIe 2
 | Cards | two Tesla V100-PCIE-32GB: one in the CPU slot (PCIe 3.0 x16), one in the chipset slot (PCIe 2.0 x4); 32 GB windows from the factory |
 | Board | ASUS TUF GAMING B450-PLUS II, Ryzen 7 5700X |
 | Software | Ubuntu 24.04.5, kernel 7.0.0-43, `nvidia-driver-580` 580.178.04 (Ubuntu's prebuilt modules), CUDA 12.9, `iommu=pt` |
-| Who, when | a second machine of ours, 2026-11-24 |
+| Who, when | a second machine of mine, 2026-11-24 |
 
 **Result:** two V100s on the second machine: 1.67 / 1.63 GB/s writes, 0.91 / 1.12 GB/s reads, 20/20 soak runs
 byte-exact. NVIDIA's native CUDA P2P between the same two V100s: 1.62 / 1.67 GB/s. Both are capped by that board's
@@ -161,7 +161,7 @@ through memory sharing and a program starts or stops on it
 | Cards | Tesla V100 ([Volta](../glossary.md#card-generations)) still in the chipset slot (PCIe 3.0 x4); an RTX 2060 (Turing, TU104) in the CPU slot (PCIe 3.0 x16) |
 | Board | the same test rig: B550 board, Ryzen 9 3900X |
 | Software | the same driver and steps: NVIDIA's closed 580.178.04 |
-| Who, when | our test rig, 2026-11-24 |
+| Who, when | my test rig, 2026-11-24 |
 
 **Result:** with the window enlarged to 8 GB
 ([machine-setup.md step 3](../machine-setup.md#3-a-window-at-least-as-large-as-each-cards-memory): the boot-time
@@ -197,7 +197,7 @@ small copy (9-12 times shorter) and the same 5.6 GB/s both ways as with the othe
 | Cards | Tesla V100 (Volta) still in the PCIe 3.0 x4 chipset slot; the RTX 2060 swapped for a GTX 1070 Ti (Pascal, GP104) in the CPU slot (PCIe 3.0 x16) |
 | Board | the same test rig: B550 board, Ryzen 9 3900X |
 | Software | the same steps and driver: NVIDIA's closed 580.178.04 |
-| Who, when | our test rig, 2026-11-24 |
+| Who, when | my test rig, 2026-11-24 |
 
 **Result:** the stock `nvidia-drm` refuses the import (`no common memory type`), the changed one allows it.
 
@@ -231,7 +231,7 @@ split across both): this pair shows coverage, not a gain. The copies run at 2.95
 | Cards | the V100 swapped for a **GTX 750 Ti** (GM107, Maxwell, 2 GB) in the same PCIe 3.0 x4 chipset slot; the RTX 3090 (Ampere) in the CPU slot (PCIe 4.0 x16) |
 | Board | the same board as the reports above: B550 board, Ryzen 9 3900X |
 | Software | the same driver, closed 580.178.04; Vulkan 1.4 on both cards |
-| Who | our test rig |
+| Who | my test rig |
 
 **Result:** the steps are [volta-dmabuf.md](../volta-dmabuf.md)'s V1-V4, unchanged, with the GTX 750 Ti (2 GB) in the
 PCIe 3.0 x4 chipset slot and the RTX 3090 in the PCIe 4.0 x16 CPU slot, on the closed 580.178.04. 580 is NVIDIA's last
@@ -277,7 +277,7 @@ directions work at 3.30 GB/s.
 | Cards | three generations at once (2026-11-27): the Tesla V100 in the CPU slot (PCIe 3.0 x16), an RTX 3090 in the chipset's x16-size slot (PCIe 3.0 x4), and a **GTX 1650 SUPER** (TU116, 4 GB, its window 256 MB at most) on a USB-cable [riser](../glossary.md#riser-oculink-bifurcation-splitter) in one of the chipset's x1 slots |
 | Board | the same board as the reports above: B550 board, Ryzen 9 3900X |
 | Software | the same driver, closed 580.178.04, in its default load (the GSP on for the two newer cards) |
-| Who, when | our test rig, 2026-11-27 |
+| Who, when | my test rig, 2026-11-27 |
 
 **Result:** the default driver load (the GSP on for the two newer cards), 64 MiB, every word checked:
 
@@ -321,7 +321,7 @@ system RAM, on NVIDIA's [stock driver](../glossary.md#stock-driver-patched-drive
 ship it. A copy into the RTX 2060 while that card is idle is slower, 1.08 GB/s: its link drops to `Gen1 x4`.
 
 <a id="test-rig"></a>
-The machine, our test rig, 2026-11-24:
+The machine, my test rig, 2026-11-24:
 
 | | |
 |---|---|
@@ -378,7 +378,7 @@ runs, like these, llama.cpp's CUDA backend built with NCCL is faster still: use 
 | Board | another board, an AMD X570 desktop board |
 | Software | Ubuntu's driver 615.71.09 with the open modules, the 615 version of the change |
 | Set for this test | each card's window 32 GiB (enlarged at runtime with [geforce-bar1-resize](../glossary.md#geforce-bar1-resize), `RMForceStaticBar1=0` per card) and the IOMMU in passthrough; the cards ran at a 250 W power cap |
-| Who | another machine of ours |
+| Who | another machine of mine |
 
 **Result**, three RTX 3090 24 GB with one behind the chipset at PCIe 4.0 x4, on driver 615.71.09 with the 615 version
 of the change: every exported buffer is imported by both other cards, every card writes into both others at once, and
@@ -440,7 +440,7 @@ three RTX 3090s with their 256 MB windows: the test ends `ALL OK` in all four di
 | Cards | three RTX 3090s, one card behind the chipset, 256 MB windows |
 | Board | AMD X570 |
 | Software | driver 615, already installed |
-| Who, when | another machine of ours, 2026-11-28 |
+| Who, when | another machine of mine, 2026-11-28 |
 
 **Result:** [D0 to D3](../dmabuf-615.md) were run again as written on 2026-11-28, from a fresh clone, with the cards'
 256 MB windows: D0's checks (615 was already installed), D1 in 27 s, D2 `Y`, and D3 `ALL OK` in all four directions

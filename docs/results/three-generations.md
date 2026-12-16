@@ -48,7 +48,7 @@ fork's card-to-card route. The board decides whether it works at all: one card a
 | Driver | NVIDIA's closed 580.178.04 with VRAMShare's `nvidia-drm` ([volta-dmabuf.md](../volta-dmabuf.md)), the IOMMU in passthrough mode |
 | CUDA | Ubuntu's CUDA 12.4 (CUDA 13 dropped Maxwell, Pascal and Volta), built for sm_50, 61, 70, 75 and 86 in one build; NCCL 2.32.6, the NCCL fork of [nccl.md](../nccl.md), llama.cpp-vramshare |
 
-Who, when: our test rig, 2026-11-27.
+Who, when: my test rig, 2026-11-27.
 
 **On the way:** why the splitter: on the same board without it, two of the cards sat behind the B550 chipset, and
 **two cards behind one chipset cannot reach each other at all**: every word is lost and nothing says so

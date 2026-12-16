@@ -7,7 +7,7 @@
   stock NCCL [through system RAM](../../docs/glossary.md#the-detour-through-system-ram) beside the fork, with the
   results checked.
 - **Who it is for:** you have the fork working ([docs/nccl.md](../../docs/nccl.md)) and want to know what it gains on
-  your cards, or to check one of our numbers. Running your own program through the fork needs nothing from this page.
+  your cards, or to check one of my numbers. Running your own program through the fork needs nothing from this page.
 - **What you need first:** VRAMShare loaded, your user in the `render` group, a CUDA toolkit to build two NCCLs, and
   PyTorch or vLLM for their benchmarks. [Setup](#setup) has each of them.
 

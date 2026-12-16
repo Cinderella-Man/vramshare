@@ -112,7 +112,7 @@ with NVIDIA's NCCL ([release .2 on every route](#every-route-release-2), [final 
 
 ## The reports
 
-One row per report, in the order of the page. Most reports come from our own test machines; a reader's report
+One row per report, in the order of the page. Most reports come from my own test machines; a reader's report
 says so in its row. A new machine or measurement gets a new section and a new row here: to send yours, see
 [Add your machine](README.md#add-your-machine).
 
@@ -151,7 +151,7 @@ Words the reports use:
 | Two RTX 3090s (PCIe 4.0 x8 each, CPU lanes), patched driver 615 | vLLM with CUDA P2P: its own all-reduce on and off, the released fork under it and carrying every sum | keep vLLM's own all-reduce on: generation 10 % (one chat) to 36 % faster than P2P off; the fork under it level, instead of it 5-21 % slower | [vLLM's own all-reduce against the fork](#two-rtx-3090s-with-cuda-p2p-vllms-own-all-reduce-against-the-fork-keep-vllms-own-all-reduce-on) |
 | Two Tesla P40s, each on a different CPU of a dual-socket X99 (PCIe 3.0 x16), closed 580; a reader's report | copies, all-reduce, llama.cpp | works, every result right; much slower than system RAM (prompts -71 %): the fork keeps such a pair on system RAM by itself | [Two Tesla P40s](#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram) |
 | RTX 4090 (PCIe 4.0 x16, CPU slot) + RTX 3060 (PCIe 4.0 x4, behind a B650 chipset), closed 590; a reader's report | copies, all-reduce, llama.cpp: card to card against system RAM and `auto` | works, every result right; card to card slower than system RAM (prompts -19 %), `auto` keeps system RAM | [RTX 4090 + RTX 3060 on a B650](#rtx-4090--rtx-3060-behind-the-chipset-of-a-b650-board-works-slower-than-system-ram) |
-| RTX 3060 + RTX 3090 on the two CPU slots of an Intel Core i9-10900KF (PCIe 3.0 x8 each), the P2P guide's patched driver 620.73.04; a reader's machine, run by us | copies, the fork's write-only route (`2be69edb`) against NVIDIA's NCCL through system RAM: all-reduce, llama.cpp, PyTorch, the CUDA layer, Strata | works, writes only (reads across this CPU come back wrong): all-reduce 1.5x, llama.cpp prompts +7 to +13 %, training +6.5 %, every result right; no gain in Strata | [Core i9-10900KF](#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only) |
+| RTX 3060 + RTX 3090 on the two CPU slots of an Intel Core i9-10900KF (PCIe 3.0 x8 each), the P2P guide's patched driver 620.73.04; a reader's machine, run by me | copies, the fork's write-only route (`2be69edb`) against NVIDIA's NCCL through system RAM: all-reduce, llama.cpp, PyTorch, the CUDA layer, Strata | works, writes only (reads across this CPU come back wrong): all-reduce 1.5x, llama.cpp prompts +7 to +13 %, training +6.5 %, every result right; no gain in Strata | [Core i9-10900KF](#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only) |
 
 <a id="release-4-final"></a>
 ## Three RTX 3090s: release .4 as released, against NVIDIA's NCCL over CUDA P2P (works; small sums a third to almost half faster)
@@ -166,7 +166,7 @@ faster on two cards and 8 % faster on three. Nothing to set.
 | Cards | three RTX 3090s 24 GB: two on CPU lanes at PCIe 4.0 x8 (GPUs 1 and 2), one behind the chipset at PCIe 4.0 x4 (GPU 0) |
 | Board | X570 with a Ryzen 9 5900X |
 | Software | the P2P guide's patched driver 615.71.09; the release's CUDA 13.5 archive; NVIDIA's NCCL 2.32.7 built from its tag with every collective. Both with the P2P guide's settings: `NCCL_P2P_LEVEL=SYS`, and `NCCL_P2P_READ_ENABLE=1` on GPUs 1 + 2 |
-| Who, when | our test machine, 2026-12-04 |
+| Who, when | my test machine, 2026-12-04 |
 
 One process per card, two rounds, the second in reverse order.
 
@@ -215,7 +215,7 @@ cards +3.8 % over CUDA P2P and +4.5 % on VRAMShare's direct mode, on two +1.9 % 
 **Checked:** the release test of both archives over CUDA P2P (the CUDA 12.9 one on a short set) and of the CUDA 13.5
 one on VRAMShare's routes: all-reduce sweeps to 256 MiB, CUDA graphs, re-initialisation, stale buffers, send and
 receive, all-gather, reduce-scatter and broadcast, every result checked, 0 wrong; training runs with the same final
-weights on every rank. Our test with NCCL's product and f16 sums on two and three cards, over CUDA P2P, system RAM and
+weights on every rank. My test with NCCL's product and f16 sums on two and three cards, over CUDA P2P, system RAM and
 VRAMShare: 0 wrong. One communicator called from two CUDA streams that do not wait on each other, with CUDA graphs,
 on every pair and on three cards, every route: every element right (release `.3` gave wrong sums there). A 90-minute
 soak (42 rounds, 1,163 runs, 295 billion elements checked): 0 failures; no driver error logged.
@@ -237,7 +237,7 @@ changes turn on by themselves between RTX 30 cards.
 | Cards | three RTX 3090s 24 GB: two on CPU lanes at PCIe 4.0 x8 (GPUs 1 and 2), one behind the chipset at PCIe 4.0 x4 (GPU 0) |
 | Board | X570 with a Ryzen 9 5900X |
 | Software | the P2P guide's patched driver 615.71.09; the release's CUDA 13.5 archive; NVIDIA's NCCL 2.32.7 built from its tag with every collective. Both with the P2P guide's settings: `NCCL_P2P_LEVEL=SYS`, and `NCCL_P2P_READ_ENABLE=1` on GPUs 1 + 2 |
-| Who, when | our test machine, 2026-12-02 |
+| Who, when | my test machine, 2026-12-02 |
 
 One process per card, two rounds, the second in reverse order.
 
@@ -276,7 +276,7 @@ direct mode (no CUDA P2P there, so the new rules stay off): the CUDA 12.9 archiv
 and two, and llama.cpp at 890 / 47.9 tokens/s (Qwen3.8-27B UD-Q3_K_XL), the same as the same commit built from
 source.
 
-**On the way:** the first soak flagged two runs of a test of ours that compares the cards' results bit for bit. It
+**On the way:** the first soak flagged two runs of a test of mine that compares the cards' results bit for bit. It
 was the test's own upload of its inputs again, still arriving when the call started: only the release's new two-card
 kernel noticed, because it reads its input twice. With the corrected test 0 of 213 runs failed, and a check of every
 call on the cards found 0 wrong in 2 million calls of the size concerned.
@@ -300,7 +300,7 @@ quicker on the smallest calls.
 | Cards | three RTX 3090s 24 GB: two on CPU lanes at PCIe 4.0 x8 (GPUs 1 and 2), one behind the chipset at PCIe 4.0 x4 (GPU 0). On the other machine a Tesla V100 32 GB and an RTX 3090, PCIe 3.0 x4 each on one CPU slot split four ways, and an RTX 2060 at PCIe 3.0 x4 behind the chipset |
 | Board | X570 with a Ryzen 9 5900X (the RTX 3090s); B550 with a Ryzen 9 3900X (the V100 machine) |
 | Software | RTX 3090s: the P2P guide's patched driver 615.71.09 with VRAMShare's option in its `nvidia-drm`. V100 machine: NVIDIA's closed 580.178.04 with VRAMShare's `nvidia-drm`. The release archives themselves (CUDA 13.5 on the RTX 3090s, CUDA 12.9 on the V100 machine); NVIDIA's NCCL 2.32.7 built from its tag with every collective |
-| Who, when | our test machines, 2026-12-01 |
+| Who, when | my test machines, 2026-12-01 |
 
 Four routes, one process per card:
 
@@ -394,7 +394,7 @@ three cards and one behind the chipset, prompts are as fast as CUDA P2P once the
 | Cards | three RTX 3090s 24 GB: two on CPU lanes at PCIe 4.0 x8 (GPUs 1 and 2), one behind the chipset at PCIe 4.0 x4 (GPU 0) |
 | Board | X570 with a Ryzen 9 5900X |
 | Software | the P2P guide's patched driver 615.71.09 with VRAMShare's option in its `nvidia-drm`; the release's CUDA 13.5 archive; NVIDIA's NCCL 2.32.7 built from its tag with every collective |
-| Who, when | our test machine, 2026-12-02 |
+| Who, when | my test machine, 2026-12-02 |
 
 The same four routes as in [the earlier build's report](#every-route-release-2), one process per card, two rounds,
 the second in reverse order.
@@ -447,7 +447,7 @@ every route, two and three cards, 0 wrong of 1.2-1.8 billion elements per run; a
 prompts and training stayed where the earlier build had them. Generation gained a little on every route. The
 three-card prompt gap to CUDA P2P was the lanes' cut, not the release: with 16 MiB it is gone.
 
-**On the way:** a test of ours reported wrong results in calls of 512 KiB to 1 MiB. It was the test's own upload of
+**On the way:** a test of mine reported wrong results in calls of 512 KiB to 1 MiB. It was the test's own upload of
 its inputs, which could still be arriving when the calls started; NVIDIA's own NCCL failed it the same way, and the
 corrected test passes on every build.
 
@@ -699,7 +699,7 @@ both built with CUDA 12 for sm_70 and sm_86. Tokens per second:
 - **No errors:** no kernel refused, no Xid.
 - **Answers:** prefill and one-stream answers were the same in all five rows. At batch 32 and in the mixed workload,
   vLLM's own start answers differently from one process per card, and differently again with the V100 first, as it
-  did with our patch of v0.1.6. That is its scheduler, not the layer: one process per card with every rank through
+  did with my patch of v0.1.6. That is its scheduler, not the layer: one process per card with every rank through
   the layer gave the per-card answers.
 - **As a server**, `vf vllm serve --tensor-parallel-size 2`: ready in 75 seconds, the same answers as
   `tools/vllm-volta serve`, 2,171 tokens/s for 32 requests at once (`tools/vllm-volta serve`: 2,179).
@@ -1208,7 +1208,7 @@ value is in [the P2P guide's vLLM page](https://github.com/Cinderella-Man/how-to
 | Cards | two RTX 3090 24 GB, each on the CPU's lanes at PCIe 4.0 x8; a third RTX 3090 behind the chipset not used |
 | Board | X570, Ryzen 9 5900X |
 | Software | the P2P guide's patched driver 615.71.09 (CUDA P2P on), vLLM 0.34.0 with its own NCCL 2.30.7, release `v2.32.7-vramshare.2` (the CUDA 13.5 archive), Qwen2.5-1.5B-Instruct in bfloat16, tensor parallel 2, CUDA graphs, prefix caching off |
-| Who, when | our second test machine, 2026-12-02 |
+| Who, when | my second test machine, 2026-12-02 |
 
 **Result:** tokens per second, the median of three starts with four timed rounds each, the order rotated between
 starts ([the script](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/benchmarks/vllm/batched.py)).
@@ -1332,7 +1332,7 @@ All five texts were byte-identical. NCCL all-reduce, 32-bit floats, two cards in
 **Why:** with two cards, every all-reduce sends the whole buffer each way, so the slow direction sets the pace: 2.3 GB/s
 into the card behind the chipset. System RAM does not take that path. An RTX 3090 Ti + RTX 3090 on an X870 board, the
 same AMD chipset generation, showed the same split with CUDA P2P and the IOMMU in passthrough: 2.24 against 6.42 GB/s
-([its report](https://github.com/noon-at-cgn/geforce-dynbar1-p2p/issues/10)). So it comes from the chipset, not from driver 590, the IOMMU or VRAMShare. On our X570 board an
+([its report](https://github.com/noon-at-cgn/geforce-dynbar1-p2p/issues/10)). So it comes from the chipset, not from driver 590, the IOMMU or VRAMShare. On my X570 board an
 RTX 3090 behind the chipset was faster card to card than through system RAM (a 256 MiB all-reduce at 6.2 against 4.0
 GB/s).
 
@@ -1354,7 +1354,7 @@ prompts 7-13 % faster and PyTorch trained 6.5 % faster. Every result was right. 
 | Cards | RTX 3060 12 GB (GA106) and RTX 3090 24 GB (GA102), Ampere, each in a CPU slot at PCIe 3.0 x8 (root ports `00:01.0` and `00:01.1`) |
 | Board | Alienware, Intel Core i9-10900KF (Comet Lake, 10th generation), 123 GiB of RAM; IOMMU on in passthrough (`intel_iommu=on iommu=pt`) |
 | Software | Ubuntu 26.04, kernel 7.0; the P2P guide's patched driver 620.73.04 (open modules, built on the machine), VRAMShare's `nvidia-drm` built from the same tree; the NCCL fork at `2be69edb` against NVIDIA's NCCL `v2.32.7-1`, both built there for sm_86 with CUDA 13.5; llama.cpp with NCCL |
-| Who, when | the reader of [the P2P guide's issue 10](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/10) lent the machine; we ran everything over SSH, 2026-12-15 |
+| Who, when | the reader of [the P2P guide's issue 10](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/10) lent the machine; I ran everything over SSH, 2026-12-15 |
 
 **Result:**
 

@@ -808,9 +808,9 @@ in AMD's. Expected: `... checks, 0 failed` from every rank, and rank 0 says the 
 system RAM.
 
 **Cause:** with every card visible, AMD's ROCm image skips the RX 400/500 card, so the newer card becomes its device 0
-whatever ROCm's order outside; our gfx803 image finds no card at all beside the newer one. A bridge built in one image
-links that image's ROCm library, which the other image keeps elsewhere, and has code only for the chips it was built
-for.
+whatever ROCm's order outside; this project's gfx803 image finds no card at all beside the newer one. A bridge built in
+one image links that image's ROCm library, which the other image keeps elsewhere, and has code only for the chips it was
+built for.
 
 **How it was found:** the test rig, 2026-12-10, a Radeon RX 470 and an RX 6800 XT beside an RTX 3080: each message
 in turn, then every check right on all three cards
@@ -972,8 +972,8 @@ Earlier comparisons with the Radeon RX 470 measured stock tensor parallel with t
 
 ## vLLM on a Radeon RX 6000 generates at a third of llama.cpp's speed
 
-**You see:** vLLM runs on a Radeon RX 6800, 6800 XT or 6900 XT (our build for `gfx1030`), the answers are right, but
-it generates far slower than llama.cpp on the same card (Yi-1.5-6B f16: 11 tokens per second against 35).
+**You see:** vLLM runs on a Radeon RX 6800, 6800 XT or 6900 XT (this project's build for `gfx1030`), the answers are
+right, but it generates far slower than llama.cpp on the same card (Yi-1.5-6B f16: 11 tokens per second against 35).
 
 **What it means:** almost all of each step goes to matrix multiplies, and the kernels rocBLAS picks for this chip are
 made for big matrices, not for the single row of a generated token: about 120 GB/s of the card's 512.
@@ -1135,7 +1135,7 @@ bridge ([the steps](amd.md#pytorch-and-vllm-across-both-cards)):
   also for an installed one (`patch -p1 -d <site-packages> < 0001-...patch`):
   `vllm-project/vllm/next/other-chips/0001-...` of
   [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/vllm-project/vllm).
-  Our RX 400/500 image has the same change for its chip already.
+  This project's RX 400/500 image has the same change for its chip already.
 
 **How it was found:** an RTX 3080 and a Radeon RX 470 on the test machine, 2026-12-09
 ([report](results/amd.md#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards)); the tensor-parallel stop

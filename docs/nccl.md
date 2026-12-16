@@ -753,7 +753,7 @@ Where these changes apply, and where they stay off:
 - Only RTX 30 cards (sm_86), all in one machine, every pair over CUDA P2P on PCIe. With a Tesla V100, a Turing or an
   Ada card in the job, or across machines, the fork makes NVIDIA's choices, as release .2 did.
 - LL128 over PCIe only on an AMD CPU, the only host it was tested on. `NCCL_VRAMSHARE_LL128=2` allows it on any host:
-  try it on an Intel machine, compare the results, and tell us.
+  try it on an Intel machine, compare the results, and tell me.
 - The quickest kernel (sums up to 384 KiB, 192 KiB where two cards read) needs LL128, so it follows the same rule. It
   runs for two or three cards; `NCCL_VRAMSHARE_ONESHOTN=2` allows up to eight, not measured.
 - Not where VRAMShare's transport is on, which uses its own settings. From release `.7` on it stays off by itself

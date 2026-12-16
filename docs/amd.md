@@ -2,8 +2,8 @@
 # NVIDIA and AMD cards in one PC, working as one
 
 - **What you get:** an NVIDIA card and an AMD Radeon card train or run one model together. PyTorch and llama.cpp
-  run across both, unchanged; vLLM too, with our build of it for the AMD card. With VRAMShare the AMD card writes
-  straight into the NVIDIA card's memory, instead of going through system RAM.
+  run across both, unchanged; vLLM too, with this project's build of it for the AMD card. With VRAMShare the AMD card
+  writes straight into the NVIDIA card's memory, instead of going through system RAM.
 - **Who it is for:** you have an NVIDIA card and an AMD Radeon card, RX 400 series or newer, in one Linux machine.
   Up to three NVIDIA cards beside one AMD card were tested, and two AMD cards together beside two NVIDIA cards.
 - **What you need first:** Linux (tested on Ubuntu 26.04 with kernel 7.0), the AMD card in a slot wired to the CPU,
@@ -11,14 +11,14 @@
   a ROCm PyTorch for the AMD card (your card's page says where it comes from) and a small library from this
   repository that connects the two vendors' cards.
 
-What it did on our test machine, an RTX 3080 beside a Radeon RX 6800 XT, each on a PCIe 3.0 x4 link:
+What it did on my test machine, an RTX 3080 beside a Radeon RX 6800 XT, each on a PCIe 3.0 x4 link:
 
 | What | Result | Whose gain |
 |---|---|---|
 | Training a model in PyTorch across both cards | 20 % faster card to card than through system RAM | VRAMShare's |
 | A 27B model too big for the RTX 3080, in llama.cpp | 31 tokens per second across both, against 9 with the rest on the CPU | stock llama.cpp: the AMD card's memory makes the room |
 | The same model with llama.cpp's tensor parallel | prompts 14-22 % faster card to card than through system RAM, generation 2-4 % faster | VRAMShare's |
-| vLLM with a model too big for vLLM on the RTX 3080 | 49 tokens per second across both, with our vLLM build for this AMD card | VRAMShare's library lets vLLM run across the two vendors |
+| vLLM with a model too big for vLLM on the RTX 3080 | 49 tokens per second across both, with this project's vLLM build for this AMD card | VRAMShare's library lets vLLM run across the two vendors |
 | The RX 6800 XT with every mix of an RTX 2060, a Tesla V100 and an RTX 3080: seven mixes, up to four cards | every check right: training ends with identical weights on every card, vLLM runs one model across all of them | VRAMShare's library |
 
 **What does not get faster:** VRAMShare adds only 2-4 % to llama.cpp's text generation. In llama.cpp, a model that
@@ -42,8 +42,8 @@ an RX 400/500's values, and the RX 6000 page gives its own.
 
 | Your AMD card | Storage and llama.cpp | PyTorch and vLLM | Tested | Its page |
 |---|---|---|---|---|
-| Radeon RX 470, 480, 570, 580 (also RX 460, 550, 560, 590: AMD's chip code `gfx803`) | yes: Linux's `amdgpu` and Vulkan | our ROCm build: AMD no longer ships one | an RX 470 4 GB beside an RTX 3080, five reports; beside an RX 6800 XT, a Tesla V100 and an RTX 3080, one | [RX 400/500](amd/rx-400-500.md) |
-| Radeon RX 6800, 6800 XT, 6900 XT (`gfx1030`) | yes: `amdgpu` and Vulkan | PyTorch: AMD's own ROCm image; vLLM: our build, one command | an RX 6800 XT 16 GB beside an RTX 3080; with every mix of an RTX 2060, a Tesla V100 and an RTX 3080; beside an RX 470; three reports | [RX 6000](amd/rx-6000.md) |
+| Radeon RX 470, 480, 570, 580 (also RX 460, 550, 560, 590: AMD's chip code `gfx803`) | yes: Linux's `amdgpu` and Vulkan | this project's ROCm build: AMD no longer ships one | an RX 470 4 GB beside an RTX 3080, five reports; beside an RX 6800 XT, a Tesla V100 and an RTX 3080, one | [RX 400/500](amd/rx-400-500.md) |
+| Radeon RX 6800, 6800 XT, 6900 XT (`gfx1030`) | yes: `amdgpu` and Vulkan | PyTorch: AMD's own ROCm image; vLLM: this project's build, one command | an RX 6800 XT 16 GB beside an RTX 3080; with every mix of an RTX 2060, a Tesla V100 and an RTX 3080; beside an RX 470; three reports | [RX 6000](amd/rx-6000.md) |
 | Radeon RX 9060 XT, 9070, 9070 XT, Radeon AI PRO R9700 (`gfx1200`, `gfx1201`) | storage: yes, in a reader's report; llama.cpp not tested | HIP: AMD's own ROCm; PyTorch and vLLM not tested | a reader's Radeon AI PRO R9700 32 GB beside an RTX 3090 Ti, one report | [report](results/amd.md#r9700-rtx-3090-ti) |
 | Other Radeon cards from the RX 400 series on | should | as far as AMD's ROCm supports the card | not tested | |
 
@@ -249,7 +249,7 @@ RX 470 too much. A build with Vulkan alone also works (`-DGGML_VULKAN=ON` only, 
 
 The AMD card speeds up generation as above, and prompts stop slowing down: the NVIDIA card does the prompt work for the
 AMD card's layers too. On an RX 470 beside an RTX 3080, with the same file: prompts 860 tokens per second instead of
-200 (1,090 with bigger batches), generation 25. The patch is `sched-offload-peer` from [our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp),
+200 (1,090 with bigger batches), generation 25. The patch is `sched-offload-peer` from [my llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp),
 applied to the newest llama.cpp. It is experimental and was measured on this machine only. It is for a slow second
 card: beside a fast one (a Radeon RX 6800 XT) it made prompts slower (827 tokens per second against 1,096 without it),
 so leave it off there.
@@ -309,7 +309,7 @@ long prompt with a short answer it finishes first.
 [Tensor parallel](glossary.md#tensor-parallel-tensor-split-layer-split): both cards work on every layer and add up
 their results after each one. VRAMShare lets them add straight into each other's memory instead of through system
 RAM. It needs [both directions](#the-other-direction) working and one patch, `vulkan-allreduce-shared-vram` from
-[our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp), applied to the newest llama.cpp:
+[my llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp), applied to the newest llama.cpp:
 
 ```bash
 unset GGML_VK_VISIBLE_DEVICES      # if set for the stock split above: this mode needs both cards in Vulkan
@@ -344,12 +344,12 @@ this change stopped instead, with `device lost` after `Not enough memory for com
   NVIDIA card runs across both. With an AMD card that computes about as fast as the NVIDIA card, the gain is also
   speed: an RTX 3060 and a Radeon RX 6800 XT trained one LoRA in musubi-tuner 1.76 times as fast as the RTX 3060 alone
   ([below](#a-lora-in-musubi-tuner-on-both-cards)). With an RX 470 beside an RTX 3080: in vLLM 7 times faster than with part of it in
-  system RAM; in training at the NVIDIA card's full speed, 10 % faster than the best we could do with system RAM
+  system RAM; in training at the NVIDIA card's full speed, 10 % faster than the best I could do with system RAM
   ([step 3](#pytorch-and-vllm-step-3)).
 - **Who it is for:** one NVIDIA card and one AMD card, and a model or a training job that does not fit the NVIDIA card.
 - **What you need first:** Docker; a CUDA PyTorch on the machine (and vLLM 0.35.0 for step 4); `nvcc` and the Vulkan
   headers; a ROCm PyTorch for the AMD card, in an image or on the machine. For the Radeon RX 400/500 series AMD no
-  longer ships one: build ours, once ([RX 400/500: what you need](amd/rx-400-500.md#software)). VRAMShare's
+  longer ships one: build this project's, once ([RX 400/500: what you need](amd/rx-400-500.md#software)). VRAMShare's
   `nvidia-drm` change is optional: without it the data goes through system RAM. With both cards on CPU lanes, VRAMShare's routes were faster: the library's all-reduce up to a third faster; vLLM and training
   ran at the same speed either way ([details](#pytorch-and-vllm-limits)).
 
@@ -431,7 +431,7 @@ RX 6800 XT `--amd-layers 6` was the fastest ([its page](amd/rx-6000.md#what-it-g
 
 On an RX 470 beside an RTX 3080 the RTX 3080 alone ran out of memory, and PyTorch's ready-made CPU offload (FSDP2)
 too. With the table on the RX 470 the model trained at 5,060 tokens per second, the RTX 3080's full speed; with the
-table in system RAM at 4,610 (`--mode ram`, the best code we wrote) and 3,220 (`--mode ram-plain`, the obvious code).
+table in system RAM at 4,610 (`--mode ram`, the best code I wrote) and 3,220 (`--mode ram-plain`, the obvious code).
 The loss was the same, step for step. PyTorch's own gloo backend, without this repository's library, did nearly as well
 (`--backend gloo`: 4,970): here the AMD card's memory is what counts, not the link. The table and its optimizer state
 took 3 GB of the RX 470's 4 GB; a model that needs more moved would put layers on the AMD card, at its pace (not
@@ -522,7 +522,7 @@ the rest.
   AMD cards (an RX 6800 XT and an RX 470) with every mix of a V100 and an RTX 3080
   ([results](results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
 - **Tested pairs:** [which AMD card](#which-amd-card). Newer AMD cards would use AMD's own ROCm PyTorch instead of
-  our image.
+  this project's image.
 - **The pair runs at the slower card's pace.** Put most of the model on the NVIDIA card. In data-parallel training a
   count of images per card (musubi-tuner's `--ddp_rank_accumulation`, [above](#a-lora-in-musubi-tuner-on-both-cards))
   lets the faster card do more, so neither waits.
@@ -534,11 +534,11 @@ the rest.
   with `XCCL_TRANSPORT=vram2` (both directions card to card), 7 % faster at 64 MiB with `auto`'s choice there. vLLM's
   generation and DDP training ran at the same speed on every route, within 4 %
   ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
-- **`XCCL_TRANSPORT=vram2` needs `amdgpu_nv_peer` loaded**, and on an RX 400/500 our image built after 2026-12-09
-  ([its page](amd/rx-400-500.md#known-problems)). The library checks it at the start and refuses `vram2` otherwise,
-  with the reason. On an RX 400/500 everything else works without it. On an RX 6000 or newer the other card-to-card
-  routes need it too, loaded and built with `pahole`: without it that card's writes into the NVIDIA card's memory
-  can arrive out of order, and the library does not check for that yet.
+- **`XCCL_TRANSPORT=vram2` needs `amdgpu_nv_peer` loaded**, and on an RX 400/500 this project's image built after
+  2026-12-09 ([its page](amd/rx-400-500.md#known-problems)). The library checks it at the start and refuses `vram2`
+  otherwise, with the reason. On an RX 400/500 everything else works without it. On an RX 6000 or newer the other
+  card-to-card routes need it too, loaded and built with `pahole`: without it that card's writes into the NVIDIA card's
+  memory can arrive out of order, and the library does not check for that yet.
 - **Not tested on this pair:** Strata (it runs all cards in one process), SGLang, DeepSpeed (it ran only with two
   NVIDIA cards in the library's test mode), fp8.
 
@@ -572,7 +572,7 @@ the rest.
    byte, then times both directions. Expected: `RESULT ALL OK` and a line `pushed by the AMD card` with its speed. If
    it says `push: not available`, VRAMShare's `nvidia-drm` option is off: parking still works, the NVIDIA card then
    reads the AMD card's memory itself, which is slow when either card sits behind the chipset (1.0 against 3.0 GiB/s
-   on our machine).
+   on my machine).
 3. **Use it in SeedVR2.** Apply the
    [SeedVR2 patches](https://github.com/Cinderella-Man/patches/tree/main/numz/ComfyUI-SeedVR2_VideoUpscaler) and start
    SeedVR2 with the offload device `cpu`, the parking switch and the library's folder:
@@ -599,7 +599,7 @@ the rest.
 <a id="done-before"></a>
 ## Has this been done before?
 
-Training one job across NVIDIA and AMD cards has been done before, with code you can run. Every case we found joins
+Training one job across NVIDIA and AMD cards has been done before, with code you can run. Every case I found joins
 separate machines over a network, one vendor per machine:
 
 | Project | Cards | How the two vendors connect |
@@ -617,8 +617,8 @@ forum](https://discuss.vllm.ai/t/mixed-gpu-support/2506) say that mixing vendors
 What this page adds: both cards in one PC, with the data going card to card over PCIe (or through system RAM where
 that is faster), PyTorch's usual `nccl` backend on both cards, and vLLM across the two. PyTorch's own `gloo` backend
 also joins the two cards in one PC, through system RAM: in the training test of [step 3](#pytorch-and-vllm-step-3) it
-ran 2 % slower than this repository's library. We found nobody who had published either. We searched in December
-2026; if you know of earlier work, [tell us](https://github.com/Cinderella-Man/vramshare/issues) and it goes here.
+ran 2 % slower than this repository's library. I found nobody who had published either. I searched in December
+2026; if you know of earlier work, [tell me](https://github.com/Cinderella-Man/vramshare/issues) and it goes here.
 
 <a id="for-program-authors"></a>
 ## For program authors

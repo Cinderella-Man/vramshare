@@ -25,7 +25,7 @@
 
 ## Test coverage
 
-Tested on three machines of ours and two readers' machines, on driver versions 580, 595, 615 and 620, every word of
+Tested on three machines of mine and two readers' machines, on driver versions 580, 595, 615 and 620, every word of
 every copy checked. The first
 eight setups (seven pairs, and three RTX 3090s together) had about 21 hours of tests, plus a four-hour stress of the
 NCCL fork on three RTX 3090s with every answer identical to stock NCCL

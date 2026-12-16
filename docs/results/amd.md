@@ -52,7 +52,7 @@ more slowly. On a split CPU slot the RX 470 did not start at all (it did later, 
 | Cards | NVIDIA GeForce RTX 3080 12 GB (BAR1 window 256 MB, Resizable BAR off); Sapphire Radeon RX 470 4 GB (Polaris; `amdgpu` gives it a 4 GB window, all of its video memory) |
 | Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB RAM; NVMe SSD Samsung PM9A1 class (PCIe 4.0 x4, CPU lanes). Two slot layouts, below |
 | Software | Ubuntu 26.04.1, kernel 7.0.0-44 (`CONFIG_PCI_P2PDMA=y`, `CONFIG_DMABUF_MOVE_NOTIFY=y`), `iommu=pt`; NVIDIA 580.178.04 closed, with NVIDIA's own `nvidia-drm` and with VRAMShare's; Mesa 26.0.8 (RADV) for the AMD card; `amdgpu_nv_peer` ([tools/amd](../../tools/amd)); CUDA 13.5 |
-| Who, when | our test rig, 2026-12-07 |
+| Who, when | my test rig, 2026-12-07 |
 
 | Layout | Radeon RX 470 | RTX 3080 |
 |---|---|---|
@@ -177,7 +177,7 @@ own gain over the layer split, not VRAMShare's.
 | Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, **8 GB RAM** (2 x 4 GB DDR4-2667) |
 | Software | as in the first report, NVIDIA 580.178.04 closed with VRAMShare's `nvidia-drm` and `amdgpu_nv_peer`; llama.cpp `aace1f594` (stock, 2026-12-07) built for CUDA, for Vulkan, and for both; llama.cpp-vramshare `c984f7b19` (branch `vk-allreduce-shared-vram`, `GGML_VK_ALLREDUCE_P2P=1`) |
 | Model | Qwen3.8-27B, Unsloth's GGUF files: UD-Q3_K_XL (12.2 GiB), UD-IQ4_XS (13.37 GiB), UD-Q5_K_S (17.48 GiB), UD-IQ3_XXS (10.18 GiB), SHA-256 checked |
-| Who, when | our test rig, 2026-12-07 13:00-18:30 |
+| Who, when | my test rig, 2026-12-07 13:00-18:30 |
 
 **Result.** `llama-bench -p 512 -n 128 -r 3` for short chats; `llama-batched-bench` for long ones (one prompt of the
 given length, then 64 generated tokens, `-ub 512`). Each setup at the most layers and the split that fit without the
@@ -252,7 +252,7 @@ What the numbers say:
 <a id="radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts"></a>
 ## Radeon RX 470 + RTX 3080 12 GB: the offload patch, faster prompts (works)
 
-**In short:** with one patch from [our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp) (`sched-offload-peer`), the RTX 3080 does the prompt work for the
+**In short:** with one patch from [my llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp) (`sched-offload-peer`), the RTX 3080 does the prompt work for the
 RX 470's layers too, copying them over once per batch of prompt tokens. Prompts went from 200 to 860 tokens per second
 (1,090 with 4,096-token batches) with generation unchanged at 25, so the old card no longer costs prompt speed. Against
 the RTX 3080 alone set up for prompts (at best 880 tokens per second, generating at 8) both are faster.
@@ -261,8 +261,8 @@ the RTX 3080 alone set up for prompts (at best 880 tokens per second, generating
 |---|---|
 | Cards | RTX 3080 12 GB in PCI_E3 (B550 chipset, PCIe 3.0 x4); Radeon RX 470 4 GB in PCI_E1 (CPU lanes, PCIe 3.0 x16) |
 | Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB of DDR4-2667 |
-| Software | NVIDIA 580.178.04 closed with NVIDIA's own `nvidia-drm`; llama.cpp `5c28615b8` + our llama.cpp patches (`sched-offload-peer` and `llama-outputs-cap` as of 2026-12-08 03:00), CUDA + Vulkan; for the VRAMShare copy also `amdgpu_nv_peer` |
-| Who, when | our test machine, 2026-12-07 22:57 to 2026-12-08 03:02 |
+| Software | NVIDIA 580.178.04 closed with NVIDIA's own `nvidia-drm`; llama.cpp `5c28615b8` + my llama.cpp patches (`sched-offload-peer` and `llama-outputs-cap` as of 2026-12-08 03:00), CUDA + Vulkan; for the VRAMShare copy also `amdgpu_nv_peer` |
+| Who, when | my test machine, 2026-12-07 22:57 to 2026-12-08 03:02 |
 
 **Result:** Qwen3.8-27B UD-IQ4_XS (13.4 GiB), `-dev CUDA0,Vulkan0 -ts 4,1`, `GGML_SCHED_OFFLOAD_PEER=1`,
 `llama-bench -r 3`, tokens per second, prompt of 2,048 tokens at `-ub 2048` / generation of 128:
@@ -284,7 +284,7 @@ the RTX 3080 alone set up for prompts (at best 880 tokens per second, generating
 `llama-server` (`-np 1`, q8_0 context cache, chat requests): with the patch at `-c 32768 -ub 2048` a 3,366-token prompt at
 672 t/s and answers at 23.7, 80-token messages at 86-100 t/s and answers at 24.1-24.2, all as fast as stock llama.cpp
 except the long prompt (stock 205); at `-c 12288 -b 4096 -ub 4096` the long prompt at 909 (at `-c 16384` a fresh build
-ran out of CUDA's scratch memory on the first long prompt; our development build did not, 873). The RTX 3080 alone with
+ran out of CUDA's scratch memory on the first long prompt; my development build did not, 873). The RTX 3080 alone with
 those settings (46 layers): 625-719 / 6.3-6.5 (a 3,301-token prompt).
 
 After a 30,720-token chat (q8_0 context cache, flash attention), a 2,048-token prompt: stock 106 / 17.7, with the patch
@@ -339,7 +339,7 @@ graphs) against 5 on the RTX 3080 with vLLM's CPU offload, with the RTX 3080's o
 | Cards | NVIDIA GeForce RTX 3080 12 GB, chipset slot (PCI_E3, PCIe 3.0 x4); Sapphire Radeon RX 470 4 GB, CPU slot (PCI_E1, PCIe 3.0 x16) |
 | Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB RAM |
 | Software | Ubuntu 26.04.1, kernel 7.0.0-44; NVIDIA 580.178.04 closed, CUDA 13.0, the stock `nvidia-drm` and VRAMShare's in turn; NVIDIA side: PyTorch 2.14.0+cu130, vLLM 0.35.0 with `vllm-project/vllm/next/patches/0002` of [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main); AMD side: the gfx803 image built from that repository (ROCm 10.2, PyTorch 2.14, vLLM 0.35 with its patches up to `0005`), in Docker, with the three gfx803 settings |
-| Who, when | our test rig, 2026-12-09 |
+| Who, when | my test rig, 2026-12-09 |
 
 **Result:**
 
@@ -421,7 +421,7 @@ BAR on.
 | Cards | NVIDIA GeForce RTX 3080 12 GB and Sapphire Radeon RX 470 4 GB, both through a passive x16-to-4x4 splitter in the CPU slot PCI_E1: the RTX 3080 behind root port 00:03.3, the RX 470 behind 00:03.4, PCIe 3.0 x4 each; the chipset slot empty |
 | Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB RAM. BIOS: PCI_E1 Lanes x4+x4+x4+x4, PCI_E1 Gen Switch Gen3, Re-Size BAR Support Enabled, Above 4G Enabled, ASPM Control for CPU PCIe Disabled |
 | Software | as in the fourth report, plus: the NCCL bridge of `tools/amd/nccl-bridge` with its new NVIDIA to AMD lanes; on the AMD side ROCm's runtime with the patch set's `gfx8-coherent-vram-aperture` (built from the `gfx803` set, mounted over the image's runtime for these runs) |
-| Who, when | our test rig, 2026-12-09 |
+| Who, when | my test rig, 2026-12-09 |
 
 **Starting the RX 470 on a split slot.** One cold boot each:
 
@@ -574,7 +574,7 @@ loss over the first 2,048 tokens was 2.9778 against 2.9786 from transformers. Th
 | RTX 3080 alone, AdamW | out of memory: 10.98 GiB in use when AdamW asked for 594 MiB more | 11.63 GiB card | |
 | RTX 3080, the embedding table in system RAM with PyTorch's FSDP2 CPU offload | out of memory: FSDP2 brings the table and its gradient onto the card for forward and backward | | |
 | RTX 3080, the table in system RAM, plain code (lookup and AdamW on the CPU, dense gradient per micro-batch) | 3,224 | 11.12 GiB; the table's 2.5 GB in RAM | 2.3495 |
-| RTX 3080, the table in system RAM, the best code we wrote (sparse gradient per micro-batch, PyTorch's fused CPU AdamW once per step) | 4,608 (default CPU AdamW: 4,190 / 4,204) | 11.12 GiB | 2.3493 |
+| RTX 3080, the table in system RAM, the best code I wrote (sparse gradient per micro-batch, PyTorch's fused CPU AdamW once per step) | 4,608 (default CPU AdamW: 4,190 / 4,204) | 11.12 GiB | 2.3493 |
 | **RTX 3080 + RX 470, the table on the RX 470** (lookup, gradient and AdamW there; through the NCCL bridge) | **5,056 / 5,057** (`vram`), 5,058 (`host`), 5,051 (`vram2`) | 11.20 GiB; RX 470 3.00 of 4 GiB | 2.3499 |
 | RTX 3080 + RX 470, the same, through PyTorch's own gloo backend instead of the library (`--backend gloo`: each hand-over through system RAM) | 4,965 / 4,969 (the library in the same session: 5,058) | 11.20 GiB; RX 470 3.00 GiB | (random token ids, as below) |
 | RTX 3080 alone, Adafactor instead of AdamW | 5,055 | 7.84 GiB | 2.9702 (went up) |
@@ -589,7 +589,7 @@ loss over the first 2,048 tokens was 2.9778 against 2.9786 from transformers. Th
   (`host`), one way into the RTX 3080's memory (`vram`, `auto`'s choice) and both ways card to card (`vram2`) all ran
   at 5,051-5,058. PyTorch's own gloo backend, without this repository's library, ran at 4,965-4,969, 2 % slower. Here
   the RX 470 serves as memory plus a little work, not as a fast link; what made it usable at all is a PyTorch for the
-  RX 470, which AMD no longer ships (our build).
+  RX 470, which AMD no longer ships (this project's build).
 - **The same training:** the per-step losses of the pair and the system-RAM runs agree within 0.0015 at every step
   (2.91825 at step 0 in all). Adafactor is another optimizer: with the same settings its loss went up (2.97 against
   AdamW's 2.35 at the 12th step); it fits and is fast, but needs its own tuning.
@@ -600,7 +600,7 @@ loss over the first 2,048 tokens was 2.9778 against 2.9786 from transformers. Th
 - **Not measured:** an 8-bit optimizer (bitsandbytes) or LoRA, either of which would let the RTX 3080 train this model
   alone; a model needing more than the RX 470's 4 GB, which would put layers on the RX 470 at its pace.
 
-Our test rig, 2026-12-09, both cards on the CPU's lanes as above, the machine otherwise idle (2 x 4 GB DDR4-2667, dual
+My test rig, 2026-12-09, both cards on the CPU's lanes as above, the machine otherwise idle (2 x 4 GB DDR4-2667, dual
 channel).
 
 <a id="radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes"></a>
@@ -618,7 +618,7 @@ against 9 with the rest on the CPU. An idle card moves its video memory into sys
 | Cards | NVIDIA GeForce RTX 3080 12 GB behind root port 00:03.3; XFX Speedster MERC 319 Radeon RX 6800 XT 16 GB (Navi 21, gfx1030, 72 compute units) behind 00:03.4, its own PCIe switch in front of the GPU; both through the passive x16-to-4x4 splitter in PCI_E1, PCIe 3.0 x4 each (the RX 6800 XT drops to 2.5 GT/s x1 when idle); the chipset slot empty |
 | Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB RAM (2 x 4 GB DDR4-2667). BIOS as in the fifth report: x4+x4+x4+x4, Gen3, Re-Size BAR on (the RX 6800 XT's 16 GB window, all of its memory), Above 4G on, ASPM for CPU PCIe off |
 | Software | Ubuntu 26.04, kernel 7.0, NVIDIA's closed driver 580 (VRAMShare's `nvidia-drm` for the AMD-to-NVIDIA direction); `amdgpu_nv_peer` with the uncached mapping (built with pahole); AMD's `rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0` on the AMD side (PyTorch 2.15.0, ROCm 10.2), PyTorch 2.14.1 (CUDA 12.6) on the NVIDIA side; llama.cpp `aace1f594` stock and llama.cpp-vramshare `c984f7b19` |
-| Who, when | our test rig, 2026-12-09 |
+| Who, when | my test rig, 2026-12-09 |
 
 **Bring-up.** One cold boot; the card came up on the split slot with the BIOS left as for the RX 470. `amdgpu` started
 it without errors. Its PyTorch 2.15 multiplies 4096 x 4096 matrices at 18.4 TFLOPS in fp32, 36.2 in fp16 and 9.6 in
@@ -780,7 +780,7 @@ reached 64 °C, the RX 6800 XT 51 °C.
 - **PyTorch 2.15 and 2.14 did not meet.** 2.15 starts its NCCL group a new way; `TORCH_DIST_USE_NCCL2=0` keeps the
   classic one ([troubleshooting](../troubleshooting.md#pytorch-215-beside-an-older-pytorch-both-sides-wait-at-the-start)).
   2.15's ROCm build also calls `ncclAlltoAllv` for an uneven all-to-all; the bridge now answers it.
-- **AMD's image hides nothing, ours did.** Our RX 470 image sets `HSA_OVERRIDE_GFX_VERSION=8.0.3`, which made ROCm see
+- **AMD's image hides nothing, mine did.** My RX 470 image sets `HSA_OVERRIDE_GFX_VERSION=8.0.3`, which made ROCm see
   no usable card in the RX 6800 XT.
 - **The machine ran out of memory twice** while llama.cpp had 10-14 GB on the card: the idle card suspended itself and
   `amdgpu` copied its video memory into the 8 GB of system RAM. A 0.6 GB model showed the move (687 MiB from VRAM to
@@ -918,7 +918,7 @@ beside this machine's 8 GB of RAM.
 | Cards | RTX 2060 6 GB, Tesla V100 32 GB, RTX 3080 12 GB, Radeon RX 6800 XT 16 GB: all four in the CPU's x16 slot through an x4x4x4x4 splitter, PCIe 3.0 x4 each |
 | Board | MSI B550 board, Ryzen 9 3900X, 8 GB of RAM, 850 W supply: power caps 125 / 114 / 160 / 239 W (the RX 6800 XT goes no lower than 239 W) |
 | Software | NVIDIA's closed driver 580.178.04 with VRAMShare's `nvidia-drm`; amdgpu; PyTorch 2.14.1 (CUDA) on the NVIDIA cards, AMD's PyTorch 2.15 image on the RX 6800 XT; the NCCL bridge (the NVIDIA cards among themselves through the NCCL fork); llama.cpp `64aa64d1d` (Vulkan) |
-| Who, when | our test machine, 2026-12-10 |
+| Who, when | my test machine, 2026-12-10 |
 
 **Result:**
 
@@ -1006,8 +1006,8 @@ vLLM on the 4 GB RX 470 needs the small-card settings.
 |---|---|
 | Cards | Radeon RX 6800 XT 16 GB in the chipset's x4 slot; Tesla V100 32 GB, RTX 3080 12 GB and Radeon RX 470 4 GB in the CPU's x16 slot through an x4x4x4x4 splitter, PCIe 3.0 x4 each |
 | Board | MSI B550 board, Ryzen 9 3900X, 8 GB of RAM, 850 W supply: power caps V100 124 W, RTX 3080 173 W, RX 470 45 W, RX 6800 XT 239 W (581 W) |
-| Software | NVIDIA's closed driver 580.178.04 with VRAMShare's `nvidia-drm`; amdgpu with `amdgpu_nv_peer`; PyTorch 2.14.1 (CUDA) on the NVIDIA cards, AMD's PyTorch 2.15 image on the RX 6800 XT, this project's gfx803 image (PyTorch 2.14.0) on the RX 470; vLLM 0.35 on every card (the V100 under volta-forever, the RX 6800 XT in our gfx1030 build, the RX 470 in the gfx803 image) |
-| Who, when | our test machine, 2026-12-10 |
+| Software | NVIDIA's closed driver 580.178.04 with VRAMShare's `nvidia-drm`; amdgpu with `amdgpu_nv_peer`; PyTorch 2.14.1 (CUDA) on the NVIDIA cards, AMD's PyTorch 2.15 image on the RX 6800 XT, this project's gfx803 image (PyTorch 2.14.0) on the RX 470; vLLM 0.35 on every card (the V100 under volta-forever, the RX 6800 XT in this project's gfx1030 build, the RX 470 in the gfx803 image) |
+| Who, when | my test machine, 2026-12-10 |
 
 **Result:** the same checks as [every mix](#four-cards-every-mix) of the four-card set, one job per mix: the bridge's
 test suite, PyTorch's distributed operations, DDP and FSDP2 (the parameters compared across the cards after training),
@@ -1053,8 +1053,8 @@ exited cleanly.
   atomics`), so PyTorch and vLLM did not see it. The RX 6800 XT in the same slot was fine
   ([troubleshooting](../troubleshooting.md#an-rx-400500-card-is-missing-from-pytorch-and-rocm-pci-rejects-atomics)).
 - **Each AMD card's container sees only its own card now**, and each image gets the bridge built in it. With every card
-  visible, our gfx803 image found no card at all beside the RX 6800 XT; a bridge built in one image did not load in
-  the other (`run-group.sh`, `run-pair.sh`;
+  visible, this project's gfx803 image found no card at all beside the RX 6800 XT; a bridge built in one image did not
+  load in the other (`run-group.sh`, `run-pair.sh`;
   [troubleshooting](../troubleshooting.md#two-amd-cards-of-two-families-a-rank-finds-no-card-or-the-bridge-does-not-load)).
 - **vLLM on the RX 470** first found no room for its cache: at vLLM's default memory share (0.6), and again at 0.92 with
   vLLM sizing the cache itself (1.3 GB left after the model). With the small-card values of
@@ -1076,7 +1076,7 @@ too. vLLM does not run on a Maxwell card, so these mixes have no vLLM step.
 | Cards | GTX 750 Ti 2 GB in place of the Tesla V100 of [the eighth report](#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080), on a splitter port with no power cable (all its power through the slot); RTX 3080 12 GB and Radeon RX 470 4 GB on the splitter; Radeon RX 6800 XT 16 GB in the chipset's x4 slot |
 | Board | as the eighth; power caps GTX 750 Ti 30 W, RTX 3080 223 W, RX 470 58 W, RX 6800 XT 239 W (550 W) |
 | Software | as the eighth; the GTX 750 Ti on the same PyTorch 2.14.1 as the RTX 3080 (built for Maxwell and newer) |
-| Who, when | our test machine, 2026-12-10 |
+| Who, when | my test machine, 2026-12-10 |
 
 **Result:**
 
@@ -1113,7 +1113,7 @@ memory. vLLM does not run on Pascal or Maxwell, so these mixes have no vLLM step
 | Cards | GTX 1070 Ti 8 GB on the RTX 3080's splitter port and power cable; GTX 750 Ti 2 GB (no power cable) and Radeon RX 470 4 GB on the splitter; Radeon RX 6800 XT 16 GB in the chipset's x4 slot |
 | Board | as the eighth; power caps GTX 750 Ti 31 W, GTX 1070 Ti 149 W, RX 470 76 W, RX 6800 XT 239 W (495 W) |
 | Software | as the eighth; both NVIDIA cards on the same PyTorch 2.14.1 (built for Maxwell and newer) |
-| Who, when | our test machine, 2026-12-10 |
+| Who, when | my test machine, 2026-12-10 |
 
 **Result:**
 
@@ -1150,7 +1150,7 @@ precaution; no driver error.
 | Cards | GTX 1650 SUPER 4 GB on a splitter port (the V100's power cable), GTX 1070 Ti 8 GB and Radeon RX 470 4 GB on the splitter; Radeon RX 6800 XT 16 GB in the chipset's x4 slot |
 | Board | as the eighth; power caps GTX 1650 SUPER 74 W, GTX 1070 Ti 134 W, RX 470 68 W, RX 6800 XT 239 W (515 W) |
 | Software | as the eighth, NVIDIA's driver loaded with `NVreg_EnableGpuFirmware=0` (GSP off); vLLM 0.35 on the GTX 1650 SUPER (it does not run on the GTX 1070 Ti) |
-| Who, when | our test machine, 2026-12-10 |
+| Who, when | my test machine, 2026-12-10 |
 
 **Result:**
 
@@ -1190,7 +1190,7 @@ of each mix, all four in the last, the same tokens as one card. With this run ev
 | Cards | RTX 2060 6 GB on the GTX 1070 Ti's splitter port and power cable; GTX 1650 SUPER 4 GB and Radeon RX 470 4 GB on the splitter; Radeon RX 6800 XT 16 GB in the chipset's x4 slot |
 | Board | as the eighth; power caps GTX 1650 SUPER 76 W, RTX 2060 129 W, RX 470 70 W, RX 6800 XT 239 W (514 W) |
 | Software | as the eleventh (GSP off) |
-| Who, when | our test machine, 2026-12-10 |
+| Who, when | my test machine, 2026-12-10 |
 
 **Result:**
 
@@ -1225,7 +1225,7 @@ RTX 2060 together with each AMD card and with both, passed every check, and vLLM
 | Cards | Tesla V100 32 GB, RTX 2060 6 GB and Radeon RX 470 4 GB on the splitter; Radeon RX 6800 XT 16 GB in the chipset's x4 slot |
 | Board | as the eighth; power caps V100 153 W, RTX 2060 125 W, RX 470 56 W, RX 6800 XT 239 W (573 W) |
 | Software | as the eighth, GSP on; vLLM on the V100 under volta-forever |
-| Who, when | our test machine, 2026-12-10 |
+| Who, when | my test machine, 2026-12-10 |
 
 **Result:**
 
@@ -1253,7 +1253,7 @@ passed every check, and vLLM ran one model across every card of each.
 | Cards | RTX 3060 12 GB, RTX 3090 24 GB and Radeon RX 470 4 GB on the splitter; Radeon RX 6800 XT 16 GB in the chipset's x4 slot |
 | Board | as the eighth; power caps RTX 3060 100 W, RTX 3090 189 W, RX 6800 XT 239 W, RX 470 49 W (577 W) |
 | Software | as the eighth, GSP on |
-| Who, when | our test machine, 2026-12-10 |
+| Who, when | my test machine, 2026-12-10 |
 
 **Result:**
 
@@ -1321,7 +1321,7 @@ route between the cards at about 13-14 GB/s.
   NVIDIA card's memory goes to the AMD card through VRAMShare's Vulkan export.
 
 **Not tested:** PyTorch, vLLM and llama.cpp across the pair; the NCCL bridge; the RX 9060 and RX 9070 cards (the same
-chip family). Our test machines have no RDNA 4 card; the change still passes there on the RX 6800 XT.
+chip family). My test machines have no RDNA 4 card; the change still passes there on the RX 6800 XT.
 
 <a id="rtx-3060-rx-6800-xt-seedvr2"></a>
 ## RTX 3060 + Radeon RX 6800 XT: SeedVR2's model parked on the Radeon (works)
@@ -1336,8 +1336,8 @@ for bit.
 |---|---|
 | Cards | RTX 3060 12 GB on the CPU slot's x4x4x4x4 splitter (PCIe 3.0 x4), doing the work; Radeon RX 6800 XT 16 GB behind the chipset (PCIe 3.0 x4), holding the blocks; an RTX 3090 on the splitter for the comparison |
 | Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB of RAM, 4 GB of swap, an NVMe SSD |
-| Software | Ubuntu 26.04, kernel 7.0.0-44, NVIDIA's closed 580.178.04 with VRAMShare's `nvidia-drm` (peer_vidmem_dmabuf=1, for the Radeon writing); `amdgpu_nv_peer`; Mesa's RADV; PyTorch 2.14.1; ComfyUI 0.48.0 with SeedVR2 `f736211` and [our four patches](https://github.com/Cinderella-Man/patches/tree/main/numz/ComfyUI-SeedVR2_VideoUpscaler); [`tools/amd/park`](../amd.md#park-a-models-weights-on-the-amd-card) |
-| Who, when | our test machine, 2026-12-11 |
+| Software | Ubuntu 26.04, kernel 7.0.0-44, NVIDIA's closed 580.178.04 with VRAMShare's `nvidia-drm` (peer_vidmem_dmabuf=1, for the Radeon writing); `amdgpu_nv_peer`; Mesa's RADV; PyTorch 2.14.1; ComfyUI 0.48.0 with SeedVR2 `f736211` and [my four patches](https://github.com/Cinderella-Man/patches/tree/main/numz/ComfyUI-SeedVR2_VideoUpscaler); [`tools/amd/park`](../amd.md#park-a-models-weights-on-the-amd-card) |
+| Who, when | my test machine, 2026-12-11 |
 
 **Result.** A 480x272 clip upscaled to 720p, 33 frames per batch, all 36 blocks swapped, VAE in 512 px tiles, the
 model loaded while the VAE encodes (patch 0002). Seconds:
@@ -1357,7 +1357,7 @@ model loaded while the VAE encodes (patch 0002). Seconds:
 - **Reading across the chipset is slow, writing is not**: the RTX 3060 read the Radeon's memory at 1.04 GiB/s, the
   Radeon wrote into the RTX 3060 at 2.98 GiB/s (`park_test.py`, a block's 465 MiB; every byte checked). Under the
   3060's own load a block's reads took 748 ms, the Radeon's writes 584 ms, the 3060's matmuls 558.
-- **Both fast rows need our SeedVR2 patches**: SeedVR2 as released copies every block back into RAM after it runs,
+- **Both fast rows need my SeedVR2 patches**: SeedVR2 as released copies every block back into RAM after it runs,
   more than 8 GB of RAM can hold (not tried), and streams nothing ahead. The Radeon row needs patch 0003 and this
   repository's library.
 - **Checks**: every output video the same, bit for bit, whichever place held the blocks (md5 2014c393 at 33 frames,
@@ -1369,7 +1369,7 @@ model loaded while the VAE encodes (patch 0002). Seconds:
   read).
 - At first the RTX 3060 read the parked blocks itself: 34 s per batch. Locking its clocks changed nothing (it stayed
   at PCIe 3.0); reads crossing the chipset are slow. The Radeon writing instead brought it to 19.3.
-- **The NVMe row was first measured at 28.5 s, and the Radeon at 32 % less time: that was our patch's fault.** Our
+- **The NVMe row was first measured at 28.5 s, and the Radeon at 32 % less time: that was my patch's fault.** My
   BlockSwap prefetch issued the file's copies from the main thread, where CUDA's copy from pageable memory held back
   the computation, though the drive reads the file at 5.7 GB/s. With the copies issued from a worker thread through
   pinned buffers (patch 0001 as published now), the NVMe reaches the 3060's own speed too. The first numbers were
@@ -1394,7 +1394,7 @@ speeds added together.
 | Cards | RTX 3060 12 GB on the CPU slot's x4x4x4x4 splitter (PCIe 3.0 x4, 100 W power cap), rank 0; Radeon RX 6800 XT 16 GB behind the chipset (PCIe 3.0 x4), rank 1 |
 | Board | as the sixteenth: MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB of RAM |
 | Software | NVIDIA's closed 580.178.04 with its own `nvidia-drm` (so the data went through system RAM); this repository's library for PyTorch across both vendors, built from `main` as [amd.md step 1](../amd.md#pytorch-and-vllm-step-1) says; PyTorch 2.14.1 (CUDA 13.0) on the RTX 3060, AMD's `rocm/pytorch` 2.15.0 image (ROCm 10.2) on the RX 6800 XT; musubi-tuner `f8a1b03` with [two patches](https://github.com/Cinderella-Man/patches/tree/main/kohya-ss/musubi-tuner) and their `musubi_pair.py`, started by `examples/run-pair.sh` |
-| Who, when | our test machine, 2026-12-12 |
+| Who, when | my test machine, 2026-12-12 |
 
 **Result.** A Wan 2.1 T2V 1.3B LoRA (rank 32, fp16, 16 images at 480x272, latents and text cached, gradient
 checkpointing). Images per second, from the step times of steps 10 to 24:

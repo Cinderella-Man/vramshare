@@ -29,7 +29,7 @@ Three hours of load ended with every answer the same and nothing leaked.
 | Cards | three RTX 3090 24 GB: one behind the X570 chipset (PCIe 4.0 x4), two on CPU lanes (PCIe 4.0 x8 each) |
 | Board | Gigabyte X570 AORUS ULTRA, Ryzen 9 5900X, 121 GB RAM; Resizable BAR off, the memory window raised to 32 GB by geforce-bar1-resize; IOMMU in passthrough |
 | Software | Ubuntu 26.04, kernel 7.0.0-44, Ubuntu's `nvidia-driver-615-open` 615.71.09 with VRAMShare's `nvidia-drm`; NVIDIA's NCCL 2.32.7, PyTorch 2.14 (vLLM 0.34) and 2.15, llama.cpp built with NCCL |
-| Who, when | our test machine, 2026-12-03 and 2026-12-04 |
+| Who, when | my test machine, 2026-12-03 and 2026-12-04 |
 
 **Result.** Each against the same program with NVIDIA's NCCL through system RAM, which is what it does on this driver.
 "Real P2P" is the P2P guide's patched driver on the same cards, the same day.
@@ -90,7 +90,7 @@ system RAM. The NCCL fork's copy-engine route stays faster on prompts on these s
 | Cards | Tesla V100-PCIE-32GB and RTX 3090 on the CPU slot's x4/x4 splitter (PCIe 3.0 x4 each); RTX 2060 in the chipset slot (x4) |
 | Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 8 GB RAM; the V100 at 1053 MHz memory for the speed runs |
 | Software | Ubuntu 26.04, NVIDIA's closed 580.178.04 with VRAMShare's `nvidia-drm`; NVIDIA's NCCL 2.32.7, PyTorch 2.14.1 (CUDA 12.6), llama.cpp built with NCCL |
-| Who, when | our test machine, 2026-12-03 |
+| Who, when | my test machine, 2026-12-03 |
 
 **Result**, V100 + RTX 3090, a process per card:
 
@@ -129,7 +129,7 @@ video was the same, bit for bit.
 | Cards | two RTX 3090 24 GB on CPU lanes (PCIe 4.0 x8 each): one does the work, the other holds the model's blocks; a third RTX 3090 stayed idle |
 | Board | Gigabyte X570 AORUS ULTRA, Ryzen 9 5900X, 121 GB RAM; memory window 32 GB (geforce-bar1-resize); each card capped at 250 W |
 | Software | Ubuntu 26.04, kernel 7.0.0-48, Ubuntu's `nvidia-driver-620-open` 620.73.04 with VRAMShare's `nvidia-drm`; ComfyUI 0.48.0 with the SeedVR2 node ([numz/ComfyUI-SeedVR2_VideoUpscaler](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler) `f736211`), PyTorch 2.14.1; the layer built from this repository |
-| Who, when | our test machine, 2026-12-11 |
+| Who, when | my test machine, 2026-12-11 |
 
 **Result.** SeedVR2's 7B model (fp16, 15 GB) with all 36 of its blocks parked, upscaling a 480x272 clip, 33 frames per
 batch, through SeedVR2's own command line (the code its ComfyUI node runs). Each cell gives SeedVR2's three phases in
@@ -214,7 +214,7 @@ of the plain layer split, with the same answers.
 | Cards | RTX 3060 12 GB in the CPU slot (PCIe 4.0 x16); GTX 1070 Ti 8 GB (Pascal) in the chipset slot (PCIe 3.0 x4) |
 | Board | MSI MPG B550 GAMING PLUS, Ryzen 9 3900X, 32 GB RAM |
 | Software | Ubuntu 26.04, kernel 7.0.0-48, NVIDIA's closed 580.178.04 with VRAMShare's `nvidia-drm`; llama.cpp `0528f5a21` with sched-offload-peer, built with CUDA 12.9 for both cards; the layer with `VRAMSHARE_CUDA_IPC=1` |
-| Who, when | our test machine, 2026-12-12 |
+| Who, when | my test machine, 2026-12-12 |
 
 **Result**, Qwen3.8-27B UD-IQ4_XS (13.4 GiB, more than the RTX 3060 holds), `llama-bench`, layer split with
 `GGML_SCHED_OFFLOAD_PEER=1`, prompt tokens per second, 3 repetitions each:
@@ -271,7 +271,7 @@ such a CPU the layer now only pushes, and NVIDIA's own NCCL through it reaches t
 | Cards | RTX 3060 12 GB and RTX 3090 24 GB, each in a CPU slot at PCIe 3.0 x8 |
 | Board | Alienware, Intel Core i9-10900KF (10th generation), IOMMU in passthrough |
 | Software | Ubuntu 26.04, kernel 7.0, the P2P guide's patched driver 620.73.04 with VRAMShare's `nvidia-drm` (the pair refused for CUDA P2P, `TNS`); NVIDIA's NCCL 2.32.7, PyTorch's own NCCL 2.27.5, llama.cpp built with NCCL |
-| Who, when | a reader's machine ([the P2P guide's issue 10](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/10)), run by us over SSH, 2026-12-15 |
+| Who, when | a reader's machine ([the P2P guide's issue 10](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/10)), run by me over SSH, 2026-12-15 |
 
 **Result:**
 

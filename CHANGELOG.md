@@ -108,7 +108,7 @@
     faster, generation 7 %) beside the earlier "a few percent either way" with the Tesla V100 behind the chipset.
   - Five generations in one job: "works, with limits". RTX 40 and RTX 50: not tested, and the page no longer says
     why they should work. The pair check for two cards behind one chipset: tested with a simulated failure only.
-  - Drivers 580, 595, 615 and 620; three machines of ours and two readers'. "One module of NVIDIA's driver is
+  - Drivers 580, 595, 615 and 620; three machines of mine and two readers'. "One module of NVIDIA's driver is
     rebuilt" in place of "nothing is patched".
   - `which-setup.py` does not count AMD cards yet: the page says where to go with one NVIDIA and one AMD card.
 - [amd.md](docs/amd.md): on an RX 6000 or newer every card-to-card route needs `amdgpu_nv_peer` built with `pahole`,
@@ -148,7 +148,7 @@
 ## 2026-12-11
 
 - Correction: the first version of the RTX 3060 + RX 6800 XT report had the Radeon at 32 % less time than the NVMe.
-  Our own SeedVR2 patch had slowed the NVMe row; measured again with it fixed, the two tie (19.3 against 20.0 s). The
+  My own SeedVR2 patch had slowed the NVMe row; measured again with it fixed, the two tie (19.3 against 20.0 s). The
   report says how it happened.
 - `tools/amd/park`: a spare AMD card holds a model's weights for the NVIDIA card that runs it, and writes each part
   into the NVIDIA card when it is needed ([amd.md](docs/amd.md#park-a-models-weights-on-the-amd-card)). Results:
@@ -367,12 +367,12 @@
 - **`train_big.py --amd-layers N`**: the AMD card also trains the first N decoder layers (a two-stage pipeline). With an
   RX 6800 XT, six layers made the pair 6-7 % faster than the embedding table alone, the same losses in the same
   precision.
-- **Has NVIDIA + AMD training been done before?** [docs/amd.md](docs/amd.md#done-before) lists the earlier work we
+- **Has NVIDIA + AMD training been done before?** [docs/amd.md](docs/amd.md#done-before) lists the earlier work I
   found, with code (HetCCL, gpubridge, HeteroShard, a PyTorch + UCC setup on AWS) and without: all of it joins separate
   machines over a network, one vendor per machine. HetCCL and Schaka/rocm-gfx803 are in the README's credits.
 - **The AMD pages, ready for more than one AMD card**: [docs/amd.md](docs/amd.md) is the guide for any AMD card, with
-  a table "Will it work with my AMD card?" by card family; what the Radeon RX 400/500 series needs (our ROCm build,
-  its settings, values for a 4 GB card) and what an RX 470 gave are on
+  a table "Will it work with my AMD card?" by card family; what the Radeon RX 400/500 series needs (this project's ROCm
+  build, its settings, values for a 4 GB card) and what an RX 470 gave are on
   [docs/amd/rx-400-500.md](docs/amd/rx-400-500.md); the AMD results page has an index of its reports. Old links work.
 - **PyTorch and vLLM across an NVIDIA and an AMD card**: `tools/amd/nccl-bridge`, a library that answers NCCL's calls
   on both cards, so PyTorch training and vLLM run one job across them unchanged; steps on
@@ -384,7 +384,7 @@
   `tools/amd/nccl-bridge/examples/train_big.py`, steps on [docs/amd.md](docs/amd.md#training-a-model-too-big-for-the-nvidia-card).
   On the test machine a 0.75-billion-parameter model (12 GB of AdamW training state) ran out of memory on the RTX
   3080 alone and trained at its full speed with the RX 470 beside it, 5,060 tokens per second, against 4,610 with the
-  table in system RAM (the best code we wrote) and 3,220 with plain code; PyTorch's own gloo backend instead of the
+  table in system RAM (the best code I wrote) and 3,220 with plain code; PyTorch's own gloo backend instead of the
   library: 4,970 ([every way, measured](docs/results/amd.md#training-a-model-too-big-for-the-rtx-3080-every-way-measured)).
 - **The Radeon RX 400/500 software** for it, ROCm, PyTorch and vLLM built from upstream sources with reviewed patches:
   [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/tools/gfx803-build).
@@ -394,16 +394,16 @@
   ([tools/amd/nccl-bridge](tools/amd/nccl-bridge/README.md#measured)).
 - **NVIDIA to AMD card to card**: `XCCL_TRANSPORT=vram2` now works with an AMD card: the NVIDIA card writes into the
   AMD card's video memory and the AMD card into the NVIDIA card's, so neither direction touches system RAM. An RX
-  400/500 needs ROCm with the patch set's `gfx8-coherent-vram-aperture` (our image built from it); the library checks
-  at the start that the AMD card sees the writes. `XCCL_N2A=vram` is the other way round (the AMD card reads the NVIDIA
-  card's memory). A transfer that times out now says what each GPU block waited for.
+  400/500 needs ROCm with the patch set's `gfx8-coherent-vram-aperture` (this project's image built from it); the
+  library checks at the start that the AMD card sees the writes. `XCCL_N2A=vram` is the other way round (the AMD card
+  reads the NVIDIA card's memory). A transfer that times out now says what each GPU block waited for.
 - **Both cards on one CPU slot through a splitter**: the RX 470 starts there with the BIOS's Re-Size BAR on
   ([troubleshooting](docs/troubleshooting.md#an-amd-card-does-not-come-up-in-a-split-cpu-slot)); every route measured
   there, RAM against VRAMShare ([results](docs/results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 
 ## 2026-12-08
 
-- **Our llama.cpp patches have a new address**: [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches),
+- **My llama.cpp patches have a new address**: [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches),
   one folder per project, the llama.cpp ones in `ggml-org/llama.cpp`. The commands on these pages say
   `~/patches/ggml-org/llama.cpp/apply.sh`. A clone made before still pulls (GitHub forwards the old address), and its
   old `apply.sh` forwards to the new one.
@@ -415,7 +415,7 @@
   `=2` also sends a pair through system RAM where that measured at least twice as fast
   ([reference](docs/nccl-reference.md)).
 - **Faster prompts with an old AMD card** ([docs/amd.md](docs/amd.md#both-cards-with-the-offload-patch)): a patch for
-  llama.cpp, `sched-offload-peer` from [our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp), lets
+  llama.cpp, `sched-offload-peer` from [my llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp), lets
   the NVIDIA card do the prompt work for the AMD card's layers. RTX 3080 + Radeon RX 470, Qwen3.8-27B: prompts 200 →
   860 tokens per second (1,090 with 4,096-token batches), generation unchanged at 25; in `llama-server` short messages
   and generation as fast as without the patch
@@ -423,7 +423,7 @@
   A second patch, `offload-peer-vramshare`, copies the AMD card's layers through VRAMShare (no CPU, no system RAM):
   as fast as the copy through RAM on the test machine's slot.
 - **VRAMShare's tensor parallel in llama.cpp now comes as a patch** (`vulkan-allreduce-shared-vram` in
-  [our llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp)), applied to the
+  [my llama.cpp patches](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp)), applied to the
   newest llama.cpp with one script, instead of llama.cpp-vramshare's branch. Without
   VRAMShare's `nvidia-drm` it now says so and adds up through system RAM, where the older copy stopped with
   `device lost`.
@@ -534,7 +534,7 @@
   580 (closed) and 615. The same release carries the new names above.
 - **vLLM on a Tesla V100 beside a newer card, in one process, with volta-forever's `main`**
   ([nccl.md](docs/nccl.md#vllm-on-a-tesla-v100-through-volta-forever)): volta-forever fixed on its `main` (since
-  `c37caa2`) the bug we reported, [nbald/volta-forever#27](https://github.com/nbald/volta-forever/issues/27) (v0.1.6
+  `c37caa2`) the bug I reported, [nbald/volta-forever#27](https://github.com/nbald/volta-forever/issues/27) (v0.1.6
   broke cuBLAS on the newer card), so vLLM's own start runs every card through `vf`, with the NCCL given by
   `VF_AUDIT_MAP` alone. Tested at `2cd5e9b` on the V100 + RTX 3090 with stock NCCL: as fast as one process per card,
   prefill about 1 % faster, `vf vllm serve --tensor-parallel-size 2` too

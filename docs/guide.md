@@ -338,7 +338,8 @@ To go back to the stock module: `sudo vramshare-boot uninstall --yes`, then rebo
 
 [troubleshooting.md](troubleshooting.md) lists every problem seen so far, by what you see on the screen.
 
-## Tell us how it went
+<a id="tell-us-how-it-went"></a>
+## Tell me how it went
 
 Working or not, your cards and board help the next reader: every report goes into
 [the compatibility table](compatibility.md). Send the output of `python3 ~/vramshare/tools/which-setup.py` and what
