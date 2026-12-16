@@ -55,7 +55,7 @@ amd_render() {  # the render node (/dev/dri/renderD<n>) of AMD card $1 in ROCm's
 }
 # Each AMD container sees only its own card's render node, so the card is device 0 inside whatever the image's ROCm
 # supports. With all of /dev/dri, an image counts only the cards it knows: AMD's skips an RX 400/500, so an RX 6800 XT
-# moves to index 0, and our gfx803 image found no card at all beside a newer one ("no ROCm-capable device";
+# moves to index 0, and this project's gfx803 image found no card at all beside a newer one ("no ROCm-capable device";
 # 2026-12-10, an RX 470 beside an RX 6800 XT).
 amd_dri() {  # docker --device arguments for AMD card $1
   local m; m=$(amd_render "$1")
