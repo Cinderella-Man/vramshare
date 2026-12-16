@@ -7,6 +7,8 @@
 
 ## 2026-12-16
 
+- [Machine setup](docs/machine-setup.md): the USB-C step for RTX 20 and GTX 16 cards links its own guide,
+  [how-to-enable-resizable-bar-on-rtx-20-and-gtx-16-gpus](https://github.com/Cinderella-Man/how-to-enable-resizable-bar-on-rtx-20-and-gtx-16-gpus).
 - **A setup page of its own:** [cinderella-man.github.io/vramshare](https://cinderella-man.github.io/vramshare/) asks
   the compatibility page's questions one by one (an Intel GPU, the CPUs, the chipset, a switch, the cards), shows the
   result with its source, and gives one message for your AI agent. The README pointed to the P2P guide's page before.

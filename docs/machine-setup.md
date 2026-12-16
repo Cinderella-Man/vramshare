@@ -218,7 +218,9 @@ sudo update-initramfs -u -k "$(uname -r)"
 
 A Turing card's USB-C controller and UCSI function sit in the same window as BAR1 and block the resize
 (`No space left on device`). [`scripts/gpu-usbc-off`](../scripts/gpu-usbc-off) removes only those NVIDIA functions
-before the resize. The card's USB-C port then does not work until the next boot without it.
+before the resize. The card's USB-C port then does not work until the next boot without it. This step also has a
+guide of its own, with the background and every check:
+[how-to-enable-resizable-bar-on-rtx-20-and-gtx-16-gpus](https://github.com/Cinderella-Man/how-to-enable-resizable-bar-on-rtx-20-and-gtx-16-gpus).
 
 ```bash
 cd ~/vramshare   # this repository
