@@ -4,8 +4,9 @@
   to card, instead of [through system RAM](glossary.md#the-detour-through-system-ram). Nothing is rebuilt and no NCCL
   fork is needed: one library is put in front of NVIDIA's. On three RTX 3090s with NVIDIA's stock driver, GPT training
   ran 30 % faster, vLLM 10-39 % faster, and llama.cpp's prompts 26 % faster.
-- **Who it is for:** NVIDIA cards that CUDA will not pair: GeForce cards on NVIDIA's stock driver, cards of different
-  generations, a Tesla V100 beside an RTX 3090. Not for an AMD card: that is [amd.md](amd.md).
+- **Who it is for:** NVIDIA cards that CUDA will not pair: any two cards on an Intel Core CPU, GeForce cards on
+  NVIDIA's stock driver, cards of different generations, a Tesla V100 beside an RTX 3090. Not for an AMD card: that
+  is [amd.md](amd.md).
 - **What you need first:** VRAMShare working on your cards, up to
   [the copy test of guide.md](guide.md#8-copy-between-the-two-cards); a C++ compiler, CUDA's toolkit and Vulkan's
   headers. Nothing is installed: it is one setting before you start a program, and gone when you leave it out.

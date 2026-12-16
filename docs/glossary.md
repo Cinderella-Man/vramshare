@@ -55,8 +55,9 @@ switches it on.
 
 ### Memory sharing, VRAMShare
 
-A second way to remove the detour, for cards CUDA will not pair: cards of different generations, a Tesla V100 or
-older card beside a newer one, or an NVIDIA card beside an AMD Radeon card. One card's video memory is handed to the other card, which then copies into it
+A second way to remove the detour, wherever CUDA P2P does not work: any two cards on an Intel Core CPU (it passes only
+writes between its slots), cards of different generations, a Tesla V100 or older card beside a newer one, or an
+NVIDIA card beside an AMD Radeon card. One card's video memory is handed to the other card, which then copies into it
 directly. CUDA itself still sees no peer access, so programs reach it through Vulkan, through VRAMShare's NCCL
 fork, or through its CUDA layer. [VRAMShare](https://github.com/Cinderella-Man/vramshare) sets it up.
 
