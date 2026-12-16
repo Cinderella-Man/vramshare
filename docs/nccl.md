@@ -780,8 +780,8 @@ settings. Numbers: [results/nccl.md](results/nccl.md#release-4-final).
   faster than the card-to-card route alone. There the
   [channel mix](#faster-on-cpu-lanes-both-routes-at-once) makes the fork a few per cent faster than stock. The large
   gains come where a card's link to system RAM is the narrow one.
-- **A pair that cannot carry peer traffic goes through system RAM.** Two cards behind one AMD or Intel chipset cannot
-  reach each other ([troubleshooting](troubleshooting.md#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives)).
+- **A pair that cannot carry peer traffic goes through system RAM.** Two cards behind one chipset could not reach each
+  other on an AMD B550 and an Intel Z390 ([troubleshooting](troubleshooting.md#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives)).
   The pair check finds that and sends that pair through NCCL's shared memory on the large lane, the others card to
   card. This was tested with one pair refused on purpose and with every import failing. Two real cards behind one
   chipset were not in the machine for this test. With every size card to card and `NCCL_SHM_DISABLE=1`, NCCL stops

@@ -64,8 +64,9 @@ Five things, beyond the names of the cards:
   nothing arrived, and nothing said so ([troubleshooting](troubleshooting.md#on-a-board-that-does-not-carry-peer-traffic);
   what is known per board: the P2P guide's
   [boards page](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/boards.md)).
-  The same between two cards behind one AMD [chipset](glossary.md#cpu-slot-cpu-lanes-chipset-slot): keep at most one
-  card there, the others on CPU lanes
+  The same between two cards behind the [chipset](glossary.md#cpu-slot-cpu-lanes-chipset-slot) of an AMD B550 (and of
+  an Intel Z390, with CUDA P2P; an AMD X570 passed with it, in a reader's report): keep at most one card there, the
+  others on CPU lanes
   ([troubleshooting](troubleshooting.md#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives)).
 - **A card shares only what fits its [memory window](glossary.md#bar1-the-memory-window)** (BAR1), and that needs
   **Above 4G Decoding** on in the BIOS ([BIOS](machine-setup.md#1-bios)). RTX 30 cards and newer show all their memory
@@ -247,7 +248,10 @@ Ampere + Turing.
   ring over all three generations runs
   ([copies](results/copies.md#v100--gtx-1650-super-volta--turing-tu116-three-cards-in-one-machine)).
 - **CUDA P2P: not tested here.** On an Intel Z390, CUDA P2P between two chipset cards lost every write (outside
-  report, [P2P guide issue #5](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/5)).
+  report, [P2P guide issue #5](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/5)). On an
+  AMD X570, two RTX 3060s behind the chipset passed CUDA P2P's integrity test both ways (outside report,
+  [the P2P guide's results](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/results/outside-reports.md#outside-report-three-rtx-3060s-two-chips-on-a-gigabyte-x570-ud));
+  VRAMShare has not run on that pair.
 
 ### P106-090s behind the PCIe switches of a mining board
 

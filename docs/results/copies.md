@@ -7,7 +7,8 @@
   read a 2048-token prompt 45 % faster, with generation unchanged. In copy speed, a Tesla V100 + RTX 3090 reach
   2.96 / 3.26 GB/s against 2.50 / 2.79 GB/s through [system RAM](../glossary.md#system-ram). The limits: the slot
   sets the top speed, not the method; a card whose [memory window](../glossary.md#bar1-the-memory-window) is 256 MB
-  shares only buffers of up to 224 MiB; and two cards behind the same chipset cannot share with each other at all.
+  shares only buffers of up to 224 MiB; and two cards behind this board's B550 chipset cannot share with each other at
+  all.
 - **Who it is for:** you own cards like these and want to know what they would get, or you want to check the number
   behind a claim. To set up your own cards, follow [the guide](../guide.md). What a faster copy does for a model, in
   tokens per second, is in [llama-vulkan.md](llama-vulkan.md) and [nccl.md](nccl.md).

@@ -11,8 +11,8 @@
 |---|---|
 | A Tesla V100 stops answering and `nvidia-smi` hangs: `Xid 62`, in the kernel log `NVRM: Xid (PCI:...): 62` | [A Tesla V100 in a chipset slot freezes](#a-tesla-v100-in-a-chipset-slot-freezes-xid-62-while-another-card-reads-its-memory) |
 | A card reads wrong data for a moment (`0xffffffff`), or a Tesla V100 logs `Xid 32` | [A Tesla V100 in a chipset slot freezes](#a-tesla-v100-in-a-chipset-slot-freezes-xid-62-while-another-card-reads-its-memory) |
-| A copy finishes without an error, but nothing arrived | [Two cards behind one AMD chipset](#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives), [a board that does not carry traffic between cards](#a-board-that-does-not-carry-traffic-between-cards-the-copy-finishes-nothing-arrives) |
-| A card stops answering: `Xid 119`, `Timeout after 45s of waiting for RPC response from GPU GSP`, then `Xid 154`, `GPU Reset Required` | [Two cards behind one AMD chipset](#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives) |
+| A copy finishes without an error, but nothing arrived | [Two cards behind one chipset (AMD B550)](#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives), [a board that does not carry traffic between cards](#a-board-that-does-not-carry-traffic-between-cards-the-copy-finishes-nothing-arrives) |
+| A card stops answering: `Xid 119`, `Timeout after 45s of waiting for RPC response from GPU GSP`, then `Xid 154`, `GPU Reset Required` | [Two cards behind one chipset (AMD B550)](#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives) |
 | Two cards on two CPU sockets of a server (an X99, X79 or ProLiant with two Xeons): slower with VRAMShare than without it | [Two cards on two CPU sockets](#two-cards-on-two-cpu-sockets-slower-than-system-ram) |
 | One card behind the chipset of an AMD AM5 board (B650, X670, X870): slower with VRAMShare than without it | [A card behind an AM5 chipset](#a-card-behind-an-am5-chipset-slower-than-system-ram) |
 | Windows, or WSL2 under Windows: no `nvidia_drm`, `modprobe nvidia-drm` fails, `which-setup.py` says `Linux only` | [Windows, or WSL2](#windows-or-linux-under-windows-wsl2-nothing-to-install-nvidia_drm-missing) |
@@ -109,7 +109,8 @@ cards did not trigger it.
 ([closed](glossary.md#closed-driver-open-kernel-modules)) with a Tesla V100 in the chipset slot of two AMD desktop
 boards (B550 and B450), with an RTX 3090 or another V100 reading its memory through memory sharing.
 
-## Two cards behind one AMD chipset: the copy finishes, nothing arrives
+<a id="two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives"></a>
+## Two cards behind one chipset (AMD B550): the copy finishes, nothing arrives
 
 **You see:** the import works and the [copy engine](glossary.md#copy-engine), the part of a card that does the
 copying, reports the copy done. But nothing lands, with nothing in the kernel log. With the driver's GSP firmware on,
@@ -121,7 +122,7 @@ series and newer cards ([Turing](glossary.md#card-generations) and newer).
 **What it means:** both cards sit in slots of the board's chipset, and the chipset does not pass data from one of its
 slots to another. Every pair that goes through the CPU works.
 
-**What to do:** at most one card behind an AMD chipset; the others on CPU lanes, in slots wired to the CPU. For more
+**What to do:** at most one card behind such a chipset; the others on CPU lanes, in slots wired to the CPU. For more
 cards than one CPU slot takes, use a [bifurcation splitter](glossary.md#riser-oculink-bifurcation-splitter) in the
 CPU slot (one slot divided into several narrower ones), with the board's lane setting to match. Test every new pair with
 [V4](volta-dmabuf.md#v4-test-each-card-writes-and-reads-the-others-memory)'s test, which checks every word: a program
@@ -190,7 +191,7 @@ steps. Writes only (`NO_READ=1`), 64 MiB, both directions:
 The software side works on Pascal cards such as the P106-090 too: the stock module refused the import, the changed
 one accepted it. Then the copy engine "finished" (0.21 GB/s) and nothing arrived, on every path.
 
-Two cards behind one AMD chipset fail the same silent way
+Two cards behind an AMD B550's chipset fail the same silent way
 ([above](#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives)).
 
 ## Two cards on two CPU sockets: slower than system RAM

@@ -106,10 +106,11 @@ The fork does two things on its own:
 
 - **It checks every pair before using it.** Before the first connection between two cards, each card writes 4 MiB into
   the other's memory, reads the end of it back across, and the other card checks its own memory word for word. A pair
-  that fails is named in a warning and **goes through system RAM** instead: two cards behind one chipset (their writes
-  to each other vanish without an error), or a card whose memory cannot be imported (VRAMShare's module not loaded).
-  This works on the two lanes' large lane (`NCCL_VRAMSHARE_SPLIT_BYTES`); with every size card to card and
-  `NCCL_SHM_DISABLE=1` there is no other route, and NCCL stops with an error instead of giving wrong results.
+  that fails is named in a warning and **goes through system RAM** instead: two cards behind a chipset that does not
+  pass traffic between its slots, as an AMD B550's (their writes to each other vanish without an error), or a card whose
+  memory cannot be imported (VRAMShare's module not loaded). This works on the two lanes' large lane
+  (`NCCL_VRAMSHARE_SPLIT_BYTES`); with every size card to card and `NCCL_SHM_DISABLE=1` there is no other route, and
+  NCCL stops with an error instead of giving wrong results.
 - **It uses `readback` for every pair.** `release` stays as an opt-in (`NCCL_VRAMSHARE_ORDER=release`), for machines
   where every card's link is fast.
 

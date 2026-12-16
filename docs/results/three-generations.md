@@ -51,7 +51,7 @@ fork's card-to-card route. The board decides whether it works at all: one card a
 Who, when: my test rig, 2026-11-27.
 
 **On the way:** why the splitter: on the same board without it, two of the cards sat behind the B550 chipset, and
-**two cards behind one chipset cannot reach each other at all**: every word is lost and nothing says so
+**two cards behind that chipset cannot reach each other at all**: every word is lost and nothing says so
 ([troubleshooting](../troubleshooting.md#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives)). With the
 board's default settings the splitter's cards were not found at all (no picture, the VGA debug light on): set the two
 options first with one card straight in the slot.

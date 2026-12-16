@@ -28,6 +28,7 @@
   .slow { border-color: #e2b33c; background: #fffaeb; } .slow .badge { background: #a86b00; }
   .no   { border-color: #e79a92; background: #fdf1ef; } .no .badge { background: #b42318; }
   .nt   { border-color: #d5dae2; background: #ffffff; } .nt .badge { background: #8a93a3; }
+  .mixed { border-color: #e2b33c; background: #fffaeb; } .mixed .badge { background: #a86b00; }
 </style></head><body>
 <div id="card">
   <h1>Will VRAMShare work on your machine?</h1>
@@ -87,7 +88,7 @@ const put = (id, html) => document.getElementById(id).insertAdjacentHTML("before
 put("a0", leaf("l0", "Any setup with an Intel GPU", NT));
 put("a1", leaf("l1a", "Two Intel Xeon CPUs", ["slow", "WORKS, SLOWER THAN SYSTEM RAM", "User report: two Tesla P40s on an X99 server|The NCCL fork switches such a pair to system RAM by itself"]));
 put("a1", leaf("l1b", "Two AMD CPUs", NT));
-put("a2", leaf("l2", "", ["no", "DOES NOT WORK", "My tests: B550 board (AMD CPU), nothing arrives and no error is shown|User report: Z390 board (Intel CPU), nothing arrives|Fix: keep at most one card behind the chipset, the others on CPU lanes|Tip: a PCIe splitter card puts up to four cards on CPU lanes, if the BIOS can split the x16 slot (x4x4x4x4). In my tests it worked with three NVIDIA cards and one AMD card. An AMD card there needs Re-Size BAR on in the BIOS; if it still does not show up, plug it into another of the splitter's four connectors"]));
+put("a2", leaf("l2", "", ["mixed", "FAILED ON 2 OF 3 BOARDS", "My tests: B550 board (AMD CPU), nothing arrives and no error is shown|User report: Z390 board (Intel CPU), nothing arrives with CUDA P2P|User report: X570 board (AMD CPU), two RTX 3060s passed with CUDA P2P; VRAMShare not tried there yet|Fix: keep at most one card behind the chipset, the others on CPU lanes|Tip: a PCIe splitter card puts up to four cards on CPU lanes, if the BIOS can split the x16 slot (x4x4x4x4). In my tests it worked with three NVIDIA cards and one AMD card. An AMD card there needs Re-Size BAR on in the BIOS; if it still does not show up, plug it into another of the splitter's four connectors"]));
 put("a3", leaf("l3a", "A mining board's switches", ["no", "DOES NOT WORK", "My tests: nine P106-090s on a mining board with a Celeron CPU, nothing arrives"]));
 put("a3", leaf("l3b", "A PCIe switch card", NT));
 put("a4", leaf("l4", "Intel Xeon", NT));

@@ -238,7 +238,7 @@ upstream's, so the arithmetic is identical.
 ## Limits
 
 - **The board must carry the data between the two slots** (peer traffic), as for CUDA P2P. On a mining board with
-  PCIe switches nothing arrived, and nothing said so. The same holds between two cards behind one AMD chipset
+  PCIe switches nothing arrived, and nothing said so. The same holds between two cards behind an AMD B550's chipset
   ([troubleshooting](troubleshooting.md#on-a-board-that-does-not-carry-peer-traffic)).
 - **Vulkan does the copies.** CUDA on the closed 580 driver cannot import a dma-buf, and memory Vulkan imported this
   way cannot be handed on to CUDA. CUDA programs reach it only through the NCCL fork, whose transport copies with

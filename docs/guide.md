@@ -7,8 +7,8 @@
   Step 1 tells you in a minute whether your cards need this page or [CUDA P2P](glossary.md#p2p-peer-to-peer-peer-access)
   instead.
 - **What you need first:** at least one card in a [slot wired to the CPU](glossary.md#cpu-slot-cpu-lanes-chipset-slot)
-  (two cards behind the same chipset cannot share), and a console or SSH (step 7 stops the desktop until the next
-  reboot).
+  (two cards behind the same chipset could not share on two of the three boards tried), and a console or SSH (step 7
+  stops the desktop until the next reboot).
 
 This one page goes from the BIOS to your program running. Where a step differs by card, it says so. Each step ends
 with a check, and links to a page with every detail for when your machine differs. Steps 2 to 8 make the cards share

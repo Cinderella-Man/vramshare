@@ -855,7 +855,8 @@ def main():
                 if p.link == 'cpu' else ' (write mode: a card is behind a chipset or switch)'),
             'ram': 'plain NCCL through system RAM' + (
                 ': the data did not arrive, so neither P2P nor VRAMShare between these two' if bad else
-                ': two cards behind one chipset cannot reach each other, with P2P or with VRAMShare'
+                ': two cards behind one chipset got nothing through on an Intel Z390 and an AMD B550, with P2P or with '
+                'VRAMShare (an AMD X570 passed with P2P)'
                 if p.link == 'same-chipset' else ': mining-board ASMedia switches carried no peer traffic'),
         }[p.route]
         print(f'    -> {route}')

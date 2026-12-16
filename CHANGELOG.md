@@ -7,6 +7,10 @@
 
 ## 2026-12-16
 
+- **Two cards behind one chipset:** the pages that said it never works name the boards where it failed (an AMD B550,
+  and with CUDA P2P an Intel Z390); on an AMD X570 two RTX 3060s passed with CUDA P2P, in a reader's report (the P2P
+  guide's), and VRAMShare has not run there. The compatibility page's decision tree, the README's picture and
+  `tools/which-setup.py` say the same.
 - [Compatibility](docs/compatibility.md#find-your-answer): a decision tree from your machine to a result (works, slower
   than system RAM, does not work, not tested yet), each result with its source: my tests or a user's report.
 - `tools/staged_baseline.cu` no longer prints `CUDA peer access` where CUDA only offers it. The tool never turns

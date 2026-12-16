@@ -116,7 +116,7 @@ The exact numbers, with each machine and driver: [docs/results](docs/results/REA
 | One or two AMD Radeon cards with up to three NVIDIA cards in one job (tested: an RX 6800 XT, alone or with an RX 470, with mixes of a GTX 750 Ti, GTX 1070 Ti, GTX 1650 SUPER, RTX 2060, Tesla V100, RTX 3060, RTX 3080 and RTX 3090: 52 mixes) | **works**: PyTorch training across all the cards of each mix, every check right, and vLLM wherever the cards run it ([results](docs/results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)) |
 | RTX 4090 with an RTX 3060 behind the chipset (a reader's report) | **works**, every result right. On that AM5 board it was slower than system RAM: set `NCCL_VRAMSHARE_SPLIT_BYTES=auto` ([troubleshooting](docs/troubleshooting.md#a-card-behind-an-am5-chipset-slower-than-system-ram)) |
 | Other RTX 40 cards, RTX 50 and H100 cards | not tested yet. The change builds for their driver, but no such card has run it |
-| Two cards behind the same chipset | **does not work**: nothing arrives, and nothing says so. Keep at most one card there |
+| Two cards behind the same chipset | **failed on two of three boards**: on an AMD B550 (VRAMShare) and an Intel Z390 (CUDA P2P, a reader's report) nothing arrived, and nothing said so. On an AMD X570 two RTX 3060s passed with CUDA P2P (a reader's report); VRAMShare has not run there yet. Keep at most one card there |
 | Cards behind the PCIe switches of a mining board | **does not work**: the board drops the traffic |
 
 Beyond the card names, the motherboard decides: at least one card must sit in a slot wired to the CPU. Every pair
@@ -169,7 +169,8 @@ If the script or the picture names CUDA P2P for your cards (two RTX 3090s, say),
   drivers 580, 590, 595, 615 and 620, with every copied word checked.
 - **Known problems** ([troubleshooting](docs/troubleshooting.md) has every one). The two to know before you start: a
   Tesla V100 in a chipset slot can freeze when another card reads its memory while a program starts or stops on it.
-  Two cards behind the same AMD chipset cannot share at all, and nothing says so. The NCCL fork is built to check
+  Two cards behind one chipset got nothing through on an AMD B550 and an Intel Z390, and nothing said so (on an AMD
+  X570 they passed with CUDA P2P, in a reader's report). The NCCL fork is built to check
   every pair and send such a pair through system RAM; that check was tested with a simulated failure, not yet with
   two real cards behind one chipset.
 - The changed module loads by hand until the next reboot, or at every boot through `scripts/vramshare-boot`.
