@@ -1,5 +1,5 @@
 <a id="vramshare-share-video-memory-between-nvidia-gpus-of-different-generations"></a><a id="vramshare-nvidia-cards-share-vram-where-cuda-p2p-is-not-possible"></a><a id="vramshare-nvidia-and-amd-cards-share-vram-where-cuda-p2p-is-not-possible"></a>
-# VRAMShare: NVIDIA and AMD cards share VRAM on Linux where CUDA P2P is not possible
+# VRAMShare: NVIDIA and AMD cards share VRAM on Linux
 
 You have two or more cards that CUDA will not connect: NVIDIA cards of different generations, such as a Tesla V100
 beside an RTX 3090, or an RTX 2060 with an RTX 3060, or an NVIDIA card beside an AMD Radeon card, or any two cards in a
