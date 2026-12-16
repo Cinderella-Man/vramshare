@@ -11,6 +11,8 @@
   peer access on, so its copies always go through system RAM. The same file as the P2P guide's.
 - [Troubleshooting](docs/troubleshooting.md): after writing `RMForceStaticBar1=0`, how to check that the driver read
   it (`grep Registry /proc/driver/nvidia/params`).
+- [Glossary](docs/glossary.md#the-shim-the-patched-copy-of-libcuda): the P2P guide's chip shim also pairs two
+  different Ampere chips (an RTX 3060 GA106 with a GA104, in a reader's report there), not only Turing.
 
 ## 2026-12-15: release .7 of the NCCL fork: nothing to set
 

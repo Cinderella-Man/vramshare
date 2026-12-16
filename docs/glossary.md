@@ -277,7 +277,8 @@ and driver updates.
 ### The shim, the patched copy of `libcuda`
 
 CUDA refuses peer access between two different chips even when the driver offers it. The P2P guide has two
-workarounds: for two different Turing chips, a small library loaded before the program (the shim); for two
+workarounds: for two different chips of one generation (two Turing, two Ampere or two Blackwell chips so far), a
+small library loaded before the program (the shim); for two
 generations, a copy of NVIDIA's `libcuda` with four bytes changed. Both are loaded per program. The installed driver
 files stay as they are.
 
