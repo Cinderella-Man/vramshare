@@ -11,6 +11,10 @@ Each pair is a short row here and a section [further down](#each-pair-in-detail)
 grows: a new pair, mine or a reader's, working or not, gets a row and a section. To add yours, see
 [the results page](results/README.md#add-your-machine).
 
+## Find your answer
+
+[![Will VRAMShare work on your machine? A decision tree: questions on an Intel GPU, the number of CPUs, cards behind the chipset or a PCIe switch, the CPU and the cards lead to a result (works, slower than system RAM, does not work, not tested yet), each with its source.](assets/will-it-work/will-it-work.png)](assets/will-it-work/will-it-work.png)
+
 ## Every pair so far
 
 The goal is for VRAMShare to work on every pair, including those where [CUDA P2P](glossary.md#p2p-peer-to-peer-peer-access)

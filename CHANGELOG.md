@@ -7,6 +7,8 @@
 
 ## 2026-12-16
 
+- [Compatibility](docs/compatibility.md#find-your-answer): a decision tree from your machine to a result (works, slower
+  than system RAM, does not work, not tested yet), each result with its source: my tests or a user's report.
 - `tools/staged_baseline.cu` no longer prints `CUDA peer access` where CUDA only offers it. The tool never turns
   peer access on, so its copies always go through system RAM. The same file as the P2P guide's.
 - [Troubleshooting](docs/troubleshooting.md): after writing `RMForceStaticBar1=0`, how to check that the driver read

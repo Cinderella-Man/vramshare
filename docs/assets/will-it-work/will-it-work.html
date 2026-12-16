@@ -1,0 +1,153 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Will VRAMShare work</title><style>
+  body { margin: 0; background: #ffffff; font-family: "Ubuntu Sans", "Ubuntu", "Segoe UI", system-ui, sans-serif; color: #151a24; }
+  #card { width: 1500px; padding: 40px 44px 44px; box-sizing: border-box; background: #ffffff; position: relative; }
+  h1 { margin: 0 0 6px; font-size: 36px; font-weight: 800; letter-spacing: -0.01em; }
+  .sub { font-size: 18px; color: #4d5768; margin-bottom: 30px; }
+  #wires { position: absolute; left: 0; top: 0; pointer-events: none; }
+  .row { display: grid; grid-template-columns: 400px 120px minmax(0, 1fr); align-items: center; margin-bottom: 58px; }
+  .answers { display: flex; flex-direction: column; gap: 10px; }
+  .q { background: #fff7e6; border: 2px solid #e2b33c; border-radius: 12px; padding: 14px 18px; }
+  .q .t { font-size: 19px; font-weight: 800; line-height: 1.3; }
+  .q .h { font-size: 14px; color: #6b5a33; margin-top: 5px; line-height: 1.4; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; margin-top: 64px; align-items: start; }
+  .col > .cpu { margin-bottom: 46px; }
+  .cpu { background: #fff; border: 3px solid; border-radius: 12px; padding: 10px 14px; text-align: center; }
+  .cpu .t { font-size: 19px; font-weight: 800; } .cpu .s { font-size: 14px; color: #4d5768; margin-top: 3px; }
+  .cpu.amd { border-color: #c8102e; } .cpu.amd .t { color: #a50d26; }
+  .cpu.intel { border-color: #0071c5; } .cpu.intel .t { color: #005a9e; }
+  .crow { display: grid; grid-template-columns: 250px 74px minmax(0, 1fr); align-items: center; margin-bottom: 52px; }
+  .crow:last-child { margin-bottom: 0; }
+  .leaf { border: 2px solid; border-radius: 10px; padding: 9px 12px 10px 14px; }
+  .leaf .top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .leaf .t { font-size: 15.5px; font-weight: 800; }
+  .badge { font-size: 12.5px; font-weight: 800; letter-spacing: .03em; border-radius: 999px; padding: 4px 11px; color: #fff; white-space: nowrap; }
+  .note { font-size: 13px; color: #4d5768; line-height: 1.38; margin-top: 5px; }
+  .note + .note { margin-top: 2px; }
+  .note b { color: #151a24; font-weight: 700; }
+  .ok   { border-color: #8cc56f; background: #f4fbf0; } .ok .badge { background: #2f7d1a; }
+  .slow { border-color: #e2b33c; background: #fffaeb; } .slow .badge { background: #a86b00; }
+  .no   { border-color: #e79a92; background: #fdf1ef; } .no .badge { background: #b42318; }
+  .nt   { border-color: #d5dae2; background: #ffffff; } .nt .badge { background: #8a93a3; }
+</style></head><body>
+<div id="card">
+  <h1>Will VRAMShare work on your machine?</h1>
+  <div class="sub">Start at the top and follow your answers down to a result.</div>
+
+  <div class="row">
+    <div class="q" id="q0"><div class="t">Is one of your GPUs an Intel GPU?</div><div class="h">Intel Arc or Arc Pro</div></div>
+    <div></div>
+    <div class="answers" id="a0"></div>
+  </div>
+  <div class="row">
+    <div class="q" id="q1"><div class="t">How many CPUs are on your board?</div><div class="h">two sockets: a server or workstation board</div></div>
+    <div></div>
+    <div class="answers" id="a1"></div>
+  </div>
+  <div class="row">
+    <div class="q" id="q2"><div class="t">Are two or more cards behind the chipset?</div><div class="h">chipset slots go through a second chip on the board instead of straight to the CPU, usually the lower ones: the board's manual lists them</div></div>
+    <div></div>
+    <div class="answers" id="a2"></div>
+  </div>
+  <div class="row">
+    <div class="q" id="q3"><div class="t">Are the cards behind a PCIe switch?</div><div class="h">a switch card in one slot, or the switches of a mining board</div></div>
+    <div></div>
+    <div class="answers" id="a3"></div>
+  </div>
+  <div class="row" style="margin-bottom: 0">
+    <div class="q" id="q4"><div class="t">Which CPU?</div></div>
+    <div></div>
+    <div class="answers" id="a4"></div>
+  </div>
+
+  <div class="cols">
+    <div class="col">
+      <div class="cpu amd" id="cpuA"><div class="t">AMD Ryzen</div><div class="s">passes reads and writes between its slots</div></div>
+      <div class="crow"><div class="q" id="qA5"><div class="t">Is one card behind the chipset?</div><div class="h">All the other GPUs are on CPU lanes.</div></div><div></div><div class="answers" id="aA5"></div></div>
+      <div class="crow"><div class="q" id="qA6"><div class="t">Which cards do you have?</div><div class="h">All your GPUs are on CPU lanes.</div></div><div></div><div class="answers" id="aA6"></div></div>
+    </div>
+    <div class="col">
+      <div class="cpu intel" id="cpuI"><div class="t">Intel Core, desktop or laptop</div><div class="s">passes only writes between its slots</div></div>
+      <div class="crow"><div class="q" id="qI5"><div class="t">Is one card behind the chipset?</div><div class="h">All the other GPUs are on CPU lanes.</div></div><div></div><div class="answers" id="aI5"></div></div>
+      <div class="crow"><div class="q" id="qI6"><div class="t">Which cards do you have?</div><div class="h">All your GPUs are on CPU lanes.</div></div><div></div><div class="answers" id="aI6"></div></div>
+    </div>
+  </div>
+</div>
+<script>
+const NT = ["nt", "NOT TESTED YET", ""];
+// a result box: title (may be empty), status, badge text, source lines separated by "|"
+function leaf(id, t, [s, badge, note]) {
+  const notes = (note || "").split("|").filter(Boolean).map(l => {
+    const i = l.indexOf(": ");
+    return `<div class="note">${i > 0 ? `<b>${l.slice(0, i + 1)}</b>${l.slice(i + 1)}` : l}</div>`;
+  }).join("");
+  return `<div class="leaf ${s}" id="${id}"><div class="top">${t ? `<div class="t">${t}</div>` : ""}<div class="badge">${badge}</div></div>${notes}</div>`;
+}
+const put = (id, html) => document.getElementById(id).insertAdjacentHTML("beforeend", html);
+
+put("a0", leaf("l0", "Any setup with an Intel GPU", NT));
+put("a1", leaf("l1a", "Two Intel Xeon CPUs", ["slow", "WORKS, SLOWER THAN SYSTEM RAM", "User report: two Tesla P40s on an X99 server|The NCCL fork switches such a pair to system RAM by itself"]));
+put("a1", leaf("l1b", "Two AMD CPUs", NT));
+put("a2", leaf("l2", "", ["no", "DOES NOT WORK", "My tests: B550 board (AMD CPU), nothing arrives and no error is shown|User report: Z390 board (Intel CPU), nothing arrives|Fix: keep at most one card behind the chipset, the others on CPU lanes|Tip: a PCIe splitter card puts up to four cards on CPU lanes, if the BIOS can split the x16 slot (x4x4x4x4). In my tests it worked with three NVIDIA cards and one AMD card. An AMD card there needs Re-Size BAR on in the BIOS; if it still does not show up, plug it into another of the splitter's four connectors"]));
+put("a3", leaf("l3a", "A mining board's switches", ["no", "DOES NOT WORK", "My tests: nine P106-090s on a mining board with a Celeron CPU, nothing arrives"]));
+put("a3", leaf("l3b", "A PCIe switch card", NT));
+put("a4", leaf("l4", "Intel Xeon", NT));
+put("aA5", leaf("lA5", "", ["ok", "WORKS", "My tests: X570 and B550 boards|User report: B650 board, works but slower than system RAM"]));
+put("aA6", leaf("lA6a", "Two NVIDIA cards", ["ok", "WORKS", "My tests: many pairs, from a GTX 750 Ti to an RTX 3090 and a Tesla V100"]));
+put("aA6", leaf("lA6b", "An NVIDIA and an AMD card", ["ok", "WORKS", "My tests: RX 470 and RX 6800 XT, each with an RTX 3080|User report: Radeon AI PRO R9700 with an RTX 3090 Ti"]));
+put("aA6", leaf("lA6c", "Three or more cards", ["ok", "WORKS", "My tests: four cards on one x16 slot split in four: three NVIDIA, one AMD"]));
+put("aI5", leaf("lI5", "", NT));
+put("aI6", leaf("lI6a", "Two NVIDIA cards", ["ok", "WORKS, WRITES ONLY", "User report: RTX 3060 + RTX 3090 on a Core i9-10900KF"]));
+put("aI6", leaf("lI6b", "An NVIDIA and an AMD card", NT));
+put("aI6", leaf("lI6c", "Three or more cards", NT));
+
+// edges: [from, [targets], kind, label]; "r" = to the right (answers stacked), "d" = straight down, "f" = fork down
+const E = [
+  ["q0", ["l0"], "r", "Yes"], ["q0", ["q1"], "d", "No"],
+  ["q1", ["l1a", "l1b"], "r", "Two"], ["q1", ["q2"], "d", "One"],
+  ["q2", ["l2"], "r", "Yes"], ["q2", ["q3"], "d", "No"],
+  ["q3", ["l3a", "l3b"], "r", "Yes"], ["q3", ["q4"], "d", "No"],
+  ["q4", ["l4"], "r", "Intel Xeon"], ["q4", ["cpuA", "cpuI"], "f", ""],
+  ["cpuA", ["qA5"], "d", ""], ["qA5", ["lA5"], "r", "Yes"], ["qA5", ["qA6"], "d", "No"], ["qA6", ["lA6a", "lA6b", "lA6c"], "r", ""],
+  ["cpuI", ["qI5"], "d", ""], ["qI5", ["lI5"], "r", "Yes"], ["qI5", ["qI6"], "d", "No"], ["qI6", ["lI6a", "lI6b", "lI6c"], "r", ""],
+];
+function draw() {
+  const card = document.getElementById("card"), base = card.getBoundingClientRect();
+  const R = id => { const q = document.getElementById(id).getBoundingClientRect();
+    return { l: q.left - base.left, r: q.right - base.left, t: q.top - base.top, b: q.bottom - base.top,
+             cx: (q.left + q.right) / 2 - base.left, cy: (q.top + q.bottom) / 2 - base.top }; };
+  let p = "", heads = "", labels = "";
+  const arrowR = (x, y) => { heads += `M${x - 9} ${y - 5} L${x} ${y} L${x - 9} ${y + 5} Z `; };
+  const arrowD = (x, y) => { heads += `M${x - 5} ${y - 9} L${x} ${y} L${x + 5} ${y - 9} Z `; };
+  const label = (x, y, t, anchor = "start") => { if (t) labels += `<text x="${x}" y="${y}" text-anchor="${anchor}" font-size="14" font-weight="800" fill="#4d5768" letter-spacing=".04em">${t.toUpperCase()}</text>`; };
+  E.forEach(([a, ts, k, lab]) => {
+    const A = R(a), T = ts.map(R);
+    if (k === "r") {
+      const xm = A.r + 46;
+      if (T.length === 1 && Math.abs(T[0].cy - A.cy) < 4) { p += `M${A.r} ${A.cy} H${T[0].l - 1} `; arrowR(T[0].l, A.cy); }
+      else {
+        p += `M${A.r} ${A.cy} H${xm} `;
+        const ys = T.map(t => Math.min(t.cy, t.t + 22));
+        p += `M${xm} ${Math.min(A.cy, ...ys)} V${Math.max(A.cy, ...ys)} `;
+        T.forEach((t, i) => { p += `M${xm} ${ys[i]} H${t.l - 1} `; arrowR(t.l, ys[i]); });
+      }
+      label(A.r + 10, A.cy - 9, lab);
+    } else if (k === "d") {
+      const x = T[0].cx;
+      p += `M${x} ${A.b} V${T[0].t - 1} `; arrowD(x, T[0].t);
+      label(x + 10, (A.b + T[0].t) / 2 + 5, lab);
+    } else {
+      const y = (A.b + Math.min(...T.map(t => t.t))) / 2 + 6;
+      p += `M${A.cx} ${A.b} V${y} M${Math.min(A.cx, ...T.map(t => t.cx))} ${y} H${Math.max(A.cx, ...T.map(t => t.cx))} `;
+      T.forEach(t => { p += `M${t.cx} ${y} V${t.t - 1} `; arrowD(t.cx, t.t); });
+    }
+  });
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.id = "wires"; svg.setAttribute("width", base.width); svg.setAttribute("height", base.height);
+  svg.innerHTML = `<path d="${p}" stroke="#8d96a6" stroke-width="2.5" fill="none" stroke-linejoin="round"/>
+    <path d="${heads}" fill="#8d96a6"/>${labels}`;
+  card.insertBefore(svg, card.firstChild);
+  const d = document.createElement("div"); d.id = "done"; document.body.appendChild(d);
+}
+document.fonts.ready.then(draw);
+</script>
+</body></html>
