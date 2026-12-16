@@ -532,7 +532,9 @@ echo "options nvidia NVreg_RegistryDwordsPerDevice=\"$LINE\"" | sudo tee /etc/mo
 ```
 
 If the initramfs carries the NVIDIA driver ([machine-setup.md step 3](machine-setup.md#3-a-window-at-least-as-large-as-each-cards-memory)
-shows how to check), run `sudo update-initramfs -u` too, or the driver loads with the old options.
+shows how to check), run `sudo update-initramfs -u` too, or the driver loads with the old options. After the
+reboot, `grep Registry /proc/driver/nvidia/params` shows the options the driver read: `""` means it loaded without
+the new line.
 
 **If geforce-bar1-resize is installed**, it writes that file: its default `DRIVER_OPTION=auto` covers only the cards
 it enlarged itself; a card with a large window of its own (most RTX 30 and newer with

@@ -1,5 +1,6 @@
-// Host-RAM baseline for a pair CUDA will not pair: cudaMemcpyPeer from B into A (CUDA stages it through host RAM
-// when it offers no peer access), bandwidth and one 4-byte copy, timed on B's GPU with events.
+// Host-RAM baseline: cudaMemcpyPeer from B into A, bandwidth and one 4-byte copy, timed on B's GPU with events.
+// CUDA stages these copies through host RAM: this tool never turns peer access on (cudaDeviceEnablePeerAccess),
+// also where CUDA offers it.
 // Build: nvcc -O2 -gencode=arch=compute_70,code=sm_70 -gencode=arch=compute_86,code=sm_86 staged_baseline.cu -o staged_baseline
 // usage: staged_baseline <A> <B> [MiB]   (CUDA device numbers; set CUDA_DEVICE_ORDER=PCI_BUS_ID)
 #include <cuda_runtime.h>
@@ -26,7 +27,8 @@ int main(int argc, char** argv) {
   cudaDeviceProp pa, pb;
   CK(cudaGetDeviceProperties(&pa, A));
   CK(cudaGetDeviceProperties(&pb, B));
-  printf("A = %s, B = %s; CUDA peer access B->A: %s\n", pa.name, pb.name, can ? "yes" : "no");
+  printf("A = %s, B = %s; CUDA offers peer access B->A: %s (not turned on here)\n", pa.name, pb.name,
+         can ? "yes" : "no");
 
   void *srcB, *dstA;
   CK(cudaSetDevice(B));
@@ -51,8 +53,7 @@ int main(int argc, char** argv) {
   CK(cudaEventRecord(e1, s));
   CK(cudaEventSynchronize(e1));
   CK(cudaEventElapsedTime(&ms, e0, e1));
-  printf("cudaMemcpyPeer B -> A: %6.2f GB/s (%s)\n", reps * (double)bytes / (ms * 1e-3) / 1e9,
-         can ? "CUDA peer access" : "staged through host RAM");
+  printf("cudaMemcpyPeer B -> A: %6.2f GB/s (staged through host RAM)\n", reps * (double)bytes / (ms * 1e-3) / 1e9);
 
   std::vector<unsigned char> h(bytes);
   CK(cudaSetDevice(A));

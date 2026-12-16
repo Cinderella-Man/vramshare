@@ -5,6 +5,13 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-16
+
+- `tools/staged_baseline.cu` no longer prints `CUDA peer access` where CUDA only offers it. The tool never turns
+  peer access on, so its copies always go through system RAM. The same file as the P2P guide's.
+- [Troubleshooting](docs/troubleshooting.md): after writing `RMForceStaticBar1=0`, how to check that the driver read
+  it (`grep Registry /proc/driver/nvidia/params`).
+
 ## 2026-12-15: release .7 of the NCCL fork: nothing to set
 
 - **`v2.32.7-vramshare.7`** (commit `78f9a014`): release `.6` plus five commits.
