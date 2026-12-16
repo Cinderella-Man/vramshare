@@ -7,6 +7,9 @@
 
 ## 2026-12-16
 
+- **A setup page of its own:** [cinderella-man.github.io/vramshare](https://cinderella-man.github.io/vramshare/) asks
+  the compatibility page's questions one by one (an Intel GPU, the CPUs, the chipset, a switch, the cards), shows the
+  result with its source, and gives one message for your AI agent. The README pointed to the P2P guide's page before.
 - **Two cards behind one chipset:** the pages that said it never works name the boards where it failed (an AMD B550,
   and with CUDA P2P an Intel Z390); on an AMD X570 two RTX 3060s passed with CUDA P2P, in a reader's report (the P2P
   guide's), and VRAMShare has not run there. The compatibility page's decision tree, the README's picture and

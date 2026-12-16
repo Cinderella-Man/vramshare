@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VRAMShare for your cards</title>
+<meta name="description" content="Answer a few questions about your machine: see whether VRAMShare lets your cards share video memory, what was measured on machines like it, and get one message for your AI agent that sets it up.">
+<style>
+:root {
+  --bg: #fbfaf8; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a65; --line: #e6e3dc;
+  --accent: #1f6f50; --accent-ink: #ffffff; --code: #f3f1ec;
+  --ok: #1f6f50; --ok-bg: #e3f2ea; --exp: #8a5a00; --exp-bg: #fbefd6;
+  --no: #9b2c2c; --no-bg: #f9e3e3; --info: #2b4f8a; --info-bg: #e4ecf8; --off-bg: #efede8;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161614; --panel: #1f1f1c; --ink: #ecebe6; --muted: #a3a199; --line: #34332f;
+    --accent: #5cc59a; --accent-ink: #0d1f17; --code: #2a2926;
+    --ok: #7fd6ad; --ok-bg: #1d3329; --exp: #f0c264; --exp-bg: #3a2f17;
+    --no: #f19a9a; --no-bg: #3d2121; --info: #9dbcf0; --info-bg: #1f2b40; --off-bg: #2a2926;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif; }
+main { max-width: 640px; margin: 0 auto; padding: 40px 16px 56px; }
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 6px; letter-spacing: -0.01em; }
+h2 { font-size: .8rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; }
+p { margin: 0 0 8px; }
+a { color: var(--accent); }
+.lede { color: var(--muted); margin-bottom: 24px; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 12px 0; }
+.question { padding: 2px 0 12px; }
+.question + .question { border-top: 1px solid var(--line); padding-top: 12px; }
+.q { font-weight: 600; margin: 0 0 2px; }
+.hint { color: var(--muted); font-size: .92rem; margin: 0 0 8px; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.choices label { border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; cursor: pointer; background: var(--bg); }
+input[type=radio] { position: absolute; opacity: 0; pointer-events: none; }
+.choices label:has(input:checked) { border-color: var(--accent); background: var(--ok-bg); }
+label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+input[type=text] { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 10px; width: 100%; margin-top: 6px; }
+.muted { color: var(--muted); font-size: .92rem; }
+.verdict { display: inline-block; font-weight: 700; border-radius: 6px; padding: 2px 10px; margin-bottom: 6px; }
+.v-ok { color: var(--ok); background: var(--ok-bg); } .v-exp { color: var(--exp); background: var(--exp-bg); }
+.v-no { color: var(--no); background: var(--no-bg); } .v-info { color: var(--info); background: var(--info-bg); }
+.head { font-weight: 600; }
+.src { font-size: .92rem; margin: 0 0 4px; }
+details { margin-top: 8px; }
+summary { cursor: pointer; color: var(--accent); font-size: .92rem; }
+details > div { margin-top: 8px; font-size: .92rem; }
+details ul { margin: 4px 0 8px; padding-left: 20px; }
+pre { background: var(--code); border-radius: 8px; padding: 12px; white-space: pre-wrap; word-break: break-word;
+  font: .88rem/1.5 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; margin: 0 0 10px; }
+.copy { font: inherit; font-weight: 600; background: var(--accent); color: var(--accent-ink); border: 0;
+  border-radius: 8px; padding: 10px 18px; cursor: pointer; }
+.copied { margin-left: 10px; color: var(--muted); }
+.again { font: inherit; font-size: .92rem; border: 0; background: none; color: var(--accent); padding: 4px 0; cursor: pointer; }
+footer { color: var(--muted); font-size: .88rem; margin-top: 24px; text-align: center; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>VRAMShare for your cards</h1>
+  <p class="lede">Answer a few questions about your machine. See whether your cards can share video memory with
+    VRAMShare, and get one message for your AI that sets it up.</p>
+  <p class="muted"><strong>Linux only</strong> (Ubuntu 26.04): VRAMShare changes NVIDIA's Linux driver. Not Windows,
+    and not WSL2 under Windows, where Windows' own driver keeps the cards. On a Windows PC, install Ubuntu beside it
+    (dual boot) first.</p>
+  <p class="muted">Two cards of one generation, such as two RTX 3090s, on an AMD CPU or an Intel Xeon? CUDA P2P is the
+    simpler route for them: <a href="https://cinderella-man.github.io/how-to-enable-p2p-on-nvidia-gpus/">the P2P guide's setup page</a>.</p>
+
+  <section aria-labelledby="q-machine">
+    <h2 id="q-machine">Your machine</h2>
+    <div id="questions"></div>
+    <button class="again" id="again" type="button" hidden>Start again</button>
+  </section>
+
+  <section aria-live="polite" id="result" hidden></section>
+
+  <section aria-labelledby="q-run" id="run-panel" hidden>
+    <h2 id="q-run">What you run</h2>
+    <div class="choices" id="run"></div>
+    <p class="q" style="margin-top:14px">Your cards, if you know their names</p>
+    <input type="text" id="names" placeholder="for example RTX 3080 + Radeon RX 6800 XT" aria-label="Your cards">
+  </section>
+
+  <section aria-labelledby="q-prompt" id="prompt-panel" hidden>
+    <h2 id="q-prompt">Give your AI this</h2>
+    <p class="muted" id="prompt-missing" hidden></p>
+    <pre id="prompt"></pre>
+    <button class="copy" id="copy" type="button">Copy</button><span class="copied" id="copied" role="status"></span>
+    <p class="muted" style="margin-top:10px">Claude Code, Codex or a similar agent, on the machine with the cards, running Linux.</p>
+  </section>
+
+  <footer>
+    Before you run it:
+    <a href="https://github.com/Cinderella-Man/vramshare#readme">README</a> ·
+    <a href="https://github.com/Cinderella-Man/vramshare/blob/main/docs/compatibility.md">every setup tried</a> ·
+    <a href="https://github.com/Cinderella-Man/vramshare/blob/main/docs/guide.md">the steps by hand</a> ·
+    <a href="https://github.com/Cinderella-Man/vramshare/blob/main/docs/troubleshooting.md">troubleshooting</a>
+  </footer>
+</main>
+
+<script>
+// ---------------------------------------------------------------- data (kept in step with docs/compatibility.md and
+// its decision tree, docs/assets/will-it-work/will-it-work.html: the same questions, the same results)
+const REPO = 'https://github.com/Cinderella-Man/vramshare';
+const AGENT_FILE = 'SETUP-WITH-AI.md';
+const doc = (p) => `${REPO}/blob/main/docs/${p}`;
+const R = (k) => ({ result: k });
+
+// Each question: its text, a hint, and its answers; an answer leads to the next question or to a result.
+// "Not sure" goes on as "No"; the message then asks the AI to check the slots first.
+const QUESTIONS = {
+  intel: { q: 'Is one of your GPUs an Intel GPU?', hint: 'Intel Arc or Arc Pro.',
+    a: [['yes', 'Yes', R('intelgpu')], ['no', 'No', 'cpus']] },
+  cpus: { q: 'How many CPUs are on your board?', hint: 'Two sockets means a server or workstation board.',
+    a: [['one', 'One', 'chip2'], ['two', 'Two', 'sockets']] },
+  sockets: { q: 'Which CPUs, with one card on each?',
+    a: [['xeon', 'Two Intel Xeons', R('xeon2')], ['amd', 'Two AMD CPUs', R('amd2')]] },
+  chip2: { q: 'Are two or more cards behind the chipset?',
+    hint: "Chipset slots go through a second chip on the board instead of straight to the CPU, usually the lower ones: the board's manual lists them.",
+    a: [['yes', 'Yes', R('chip2')], ['no', 'No', 'switch'], ['unsure', 'Not sure', 'switch']] },
+  switch: { q: 'Are the cards behind a PCIe switch?', hint: 'A switch card in one slot, or the switches of a mining board.',
+    a: [['no', 'No', 'cpu'], ['card', 'A switch card', R('switchcard')], ['mining', 'A mining board', R('mining')], ['unsure', 'Not sure', 'cpu']] },
+  cpu: { q: 'Which CPU?',
+    a: [['amd', 'AMD Ryzen', 'chipA'], ['core', 'Intel Core, desktop or laptop', 'chipI'], ['xeon', 'Intel Xeon', R('xeon1')]] },
+  chipA: { q: 'Is one card behind the chipset?', hint: 'All the other GPUs are on CPU lanes.',
+    a: [['yes', 'Yes', R('amdChip')], ['no', 'No', 'cardsA'], ['unsure', 'Not sure', 'cardsA']] },
+  cardsA: { q: 'Which cards do you have?', hint: 'All your GPUs are on CPU lanes.',
+    a: [['nn', 'Two NVIDIA cards', R('amdNN')], ['na', 'An NVIDIA and an AMD card', R('amdNA')], ['three', 'Three or more cards', R('amd3')]] },
+  chipI: { q: 'Is one card behind the chipset?', hint: 'All the other GPUs are on CPU lanes.',
+    a: [['yes', 'Yes', R('coreChip')], ['no', 'No', 'cardsI'], ['unsure', 'Not sure', 'cardsI']] },
+  cardsI: { q: 'Which cards do you have?', hint: 'All your GPUs are on CPU lanes.',
+    a: [['nn', 'Two NVIDIA cards', R('coreNN')], ['na', 'An NVIDIA and an AMD card', R('coreNA')], ['three', 'Three or more cards', R('core3')]] },
+};
+const FIRST = 'intel';
+
+const WHAT_IT_TAKES = [
+  "NVIDIA's own driver 580, 595, 615 or 620, with one opt-in option in its nvidia-drm part, rebuilt by your AI. The rest of the driver stays as NVIDIA ships it.",
+  'BIOS settings only you can make, and one kernel setting, with a reboot. About three reboots in all.',
+  'A second computer (a laptop is fine): the desktop stops once while the rebuilt part loads. A reboot undoes it until you install it for every boot.',
+  "Programs use it through VRAMShare's NCCL build (PyTorch and vLLM included), or llama.cpp built with NCCL. Experimental.",
+];
+const AMD_TAKES = 'For the AMD card: a small Linux module (amdgpu_nv_peer) and, for PyTorch or vLLM, a ROCm build: docs/amd.md.';
+const NOT_TESTED_NOTE = 'Nobody has run VRAMShare on a machine like this yet. Your AI can run the checks up to the copy test, which changes nothing for good, and show you the result. A report is welcome either way.';
+const GENERIC_GAIN = 'On most pairs of two cards tested, faster than NCCL through system RAM: PyTorch training 20-26 %, vLLM prompts about 15 %, llama.cpp prompts 22 % (Tesla V100 + RTX 3090).';
+
+// setup: 'full' (the whole setup), 'check' (the whole setup, one pair checked first), 'test' (up to the copy test), '' (nothing to set up)
+const RESULTS = {
+  intelgpu: { v: ['Not tested yet', 'v-info'], what: 'No Intel GPU has run VRAMShare yet, in any setup.', setup: '',
+    src: [], page: ['every setup tried', doc('compatibility.md')] },
+  xeon2: { v: ['Works, slower than system RAM', 'v-exp'], what: 'Every result right, but the cards reach each other across the link between the two CPUs very slowly.',
+    head: "The NCCL fork switches such a pair to system RAM by itself, so VRAMShare gains nothing here.", setup: '',
+    src: ['User report: two Tesla P40s on an X99 server, llama.cpp prompts 71 % slower card to card'],
+    extra: 'Both cards on the same CPU of such a board: not tested yet.', page: ['the report', doc('results/nccl.md') + '#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram'] },
+  amd2: { v: ['Not tested yet', 'v-info'], what: NOT_TESTED_NOTE, setup: 'test', src: [],
+    extra: 'Two Intel Xeons with one card each were slower card to card than through system RAM.', page: ['every setup tried', doc('compatibility.md')] },
+  chip2: { v: ['Failed on 2 of 3 boards', 'v-exp'], what: 'Two cards behind one chipset could not reach each other on two of the three boards tried.',
+    head: 'Keep at most one card behind the chipset, the others on CPU lanes.', setup: 'check',
+    src: ['My tests: B550 board (AMD CPU), nothing arrives and no error is shown',
+          'User report: Z390 board (Intel CPU), nothing arrives with CUDA P2P',
+          'User report: X570 board (AMD CPU), two RTX 3060s passed with CUDA P2P; VRAMShare not tried there yet'],
+    extra: "Tip: a PCIe splitter card puts up to four cards on CPU lanes, if the BIOS can split the x16 slot (x4x4x4x4). In my tests it worked with three NVIDIA cards and one AMD card. An AMD card there needs Re-Size BAR on in the BIOS; if it still does not show up, plug it into another of the splitter's four connectors.",
+    page: ['troubleshooting', doc('troubleshooting.md') + '#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives'] },
+  switchcard: { v: ['Not tested yet', 'v-info'], what: NOT_TESTED_NOTE, setup: 'test', src: [],
+    extra: 'Behind one switch the traffic between the cards stays inside the switch, so the CPU does not matter there.', page: ['every setup tried', doc('compatibility.md')] },
+  mining: { v: ['Does not work', 'v-no'], what: "A mining board's switches drop the traffic between the cards. Nothing arrives, and no error is shown.", setup: '',
+    src: ['My tests: nine P106-090s on a mining board with a Celeron CPU, nothing arrives'],
+    head: "Put the cards in a board's own slots, at most one behind the chipset.", page: ['troubleshooting', doc('troubleshooting.md') + '#on-a-board-that-does-not-carry-peer-traffic'] },
+  xeon1: { v: ['Not tested yet', 'v-info'], what: 'An Intel Xeon passes reads and writes between its slots, as an AMD CPU does, but VRAMShare has not run on one yet. Your AI can run the checks up to the copy test and show you the result.',
+    setup: 'test', src: [], page: ['every setup tried', doc('compatibility.md')] },
+  amdChip: { v: ['Works', 'v-ok'], what: 'One card behind the chipset, the others on CPU lanes.',
+    head: 'NCCL with an RTX 3090 behind the chipset and one on CPU lanes: 6.2 GB/s against 4.0 through system RAM. llama.cpp: a few percent either way.',
+    setup: 'full', src: ['My tests: X570 and B550 boards', 'User report: B650 board, works but slower than system RAM'],
+    extra: 'On an AM5 board (B650, X670 and the like), set NCCL_VRAMSHARE_SPLIT_BYTES=auto: the fork then keeps system RAM where it is faster.',
+    page: ['every setup tried', doc('compatibility.md')] },
+  amdNN: { v: ['Works', 'v-ok'], what: 'Two NVIDIA cards on CPU lanes that CUDA will not connect: different generations, or a Tesla V100 beside a newer card.',
+    head: null, setup: 'full', src: ['My tests: many pairs, from a GTX 750 Ti to an RTX 3090 and a Tesla V100'],
+    page: ['every setup tried', doc('compatibility.md')] },
+  amdNA: { v: ['Works', 'v-ok'], what: 'An NVIDIA card and an AMD Radeon card train and run one model together.',
+    head: 'PyTorch training across an RTX 3080 and a Radeon RX 6800 XT: a step took 20 % less time than through system RAM.',
+    setup: 'full', amd: true, src: ['My tests: RX 470 and RX 6800 XT, each with an RTX 3080', 'User report: Radeon AI PRO R9700 with an RTX 3090 Ti'],
+    extra: 'The AMD card belongs in a slot wired to the CPU. On a split slot it needs Re-Size BAR on in the BIOS.',
+    page: ['the AMD page', doc('amd.md')] },
+  amd3: { v: ['Works', 'v-ok'], what: 'Every result right across three or four cards, NVIDIA and AMD mixed.',
+    head: 'One PyTorch job across every mix of up to four cards, every check right. llama.cpp across three or more cards of different generations read prompts 8-19 % slower than through system RAM, with an early version of the fork.',
+    setup: 'full', amd: 'maybe', src: ['My tests: four cards on one x16 slot split in four: three NVIDIA, one AMD'],
+    page: ['three to five generations', doc('results/three-generations.md')] },
+  coreChip: { v: ['Not tested yet', 'v-info'], what: NOT_TESTED_NOTE, setup: 'test', src: [],
+    extra: 'An outside report on a B460 board: between a CPU-slot card and a chipset card, writes arrived and reads came back wrong, as between two CPU slots.', page: ['Intel CPUs', doc('intel.md')] },
+  coreNN: { v: ['Works, writes only', 'v-ok'], what: 'An Intel Core CPU passes writes between its slots, not reads, so CUDA P2P is impossible there on any driver. VRAMShare uses only the writes.',
+    head: 'RTX 3060 + RTX 3090: llama.cpp prompts 11-13 % faster, NCCL 1.5 times as fast as through system RAM, PyTorch training 6.5 % faster, every result right.',
+    setup: 'full', src: ['User report: RTX 3060 + RTX 3090 on a Core i9-10900KF'],
+    extra: "Needs the NCCL fork's release .6 or newer.", page: ['Intel CPUs', doc('intel.md')] },
+  coreNA: { v: ['Not tested yet', 'v-info'], what: NOT_TESTED_NOTE, setup: 'test', amd: true, src: [], page: ['the AMD page', doc('amd.md')] },
+  core3: { v: ['Not tested yet', 'v-info'], what: NOT_TESTED_NOTE, setup: 'test', amd: 'maybe', src: [], page: ['Intel CPUs', doc('intel.md')] },
+};
+const RUNS = [['llama', 'llama.cpp'], ['vllm', 'vLLM'], ['torch', 'PyTorch training'], ['vulkan', 'A Vulkan program'], ['other', 'Something else']];
+const AMD_NN_GAIN = {
+  llama: 'llama.cpp on a Tesla V100 + RTX 3090, both on CPU lanes: prompts 22 % faster, generation 7 %, against stock NCCL through system RAM.',
+  vllm: 'vLLM on a Tesla V100 + RTX 3090: prompts about 15 % faster, 32 answers at once about 7 %. A single stream gains nothing.',
+  torch: 'PyTorch training on a Tesla V100 with an RTX 3090 or an RTX 2060: 20-26 % faster, when the cards exchange after every step.',
+};
+
+// ---------------------------------------------------------------- state, in the URL so an answer can be shared
+const state = { answers: {}, run: '', names: '' };
+function walk() {  // the questions on the reader's path, in order, and the result if they reached one
+  const path = []; let id = FIRST, result = null;
+  while (id && !result) {
+    path.push(id);
+    const ans = QUESTIONS[id].a.find(([k]) => k === state.answers[id]);
+    if (!ans) break;
+    if (typeof ans[2] === 'string') id = ans[2]; else result = ans[2].result;
+  }
+  return { path, result };
+}
+function readHash() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  state.answers = {};
+  Object.keys(QUESTIONS).forEach(id => { const v = h.get(id); if (v && QUESTIONS[id].a.some(([k]) => k === v)) state.answers[id] = v; });
+  state.run = RUNS.some(([k]) => k === h.get('run')) ? h.get('run') : '';
+  state.names = (h.get('cards') || '').slice(0, 120);
+}
+function writeHash(path) {  // only the answers on the current path; no fragment before the first answer
+  const h = new URLSearchParams();
+  path.forEach(id => { if (state.answers[id]) h.set(id, state.answers[id]); });
+  if (state.run) h.set('run', state.run);
+  if (state.names) h.set('cards', state.names);
+  const s = h.toString();
+  history.replaceState(null, '', s ? '#' + s : location.pathname + location.search);
+}
+
+// ---------------------------------------------------------------- rendering
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+const srcLine = (l) => { const i = l.indexOf(': '); return i > 0 ? `<p class="src"><b>${esc(l.slice(0, i + 1))}</b>${esc(l.slice(i + 1))}</p>` : `<p class="src">${esc(l)}</p>`; };
+
+let shownPath = '';
+function renderQuestions(path) {
+  const key = path.map(id => id + '=' + (state.answers[id] || '')).join('&');
+  if (key === shownPath) return;  // redraw only when the path changes, so a click keeps its focus
+  shownPath = key;
+  $('questions').innerHTML = path.map(id => {
+    const Q = QUESTIONS[id];
+    return `<div class="question" role="radiogroup" aria-label="${esc(Q.q)}"><p class="q">${esc(Q.q)}</p>` +
+      (Q.hint ? `<p class="hint">${esc(Q.hint)}</p>` : '') +
+      `<div class="choices">${Q.a.map(([k, label]) =>
+        `<label><input type="radio" name="${id}" value="${k}" ${state.answers[id] === k ? 'checked' : ''}>${esc(label)}</label>`).join('')}</div></div>`;
+  }).join('');
+  $('questions').querySelectorAll('input').forEach(inp => inp.onchange = () => { state.answers[inp.name] = inp.value; update(); });
+  $('again').hidden = !Object.keys(state.answers).length;
+}
+
+function gainLine(k) {
+  const r = RESULTS[k];
+  if (k === 'amdNN') return AMD_NN_GAIN[state.run] || GENERIC_GAIN;
+  return r.head || '';
+}
+
+function renderResult(k) {
+  const r = RESULTS[k];
+  let html = `<span class="verdict ${r.v[1]}">${esc(r.v[0])}</span><p>${esc(r.what)}</p>`;
+  const head = gainLine(k);
+  if (head) html += `<p class="head">${esc(head)}</p>`;
+  html += r.src.map(srcLine).join('');
+  if (r.extra) html += `<p class="muted">${esc(r.extra)}</p>`;
+  let more = '';
+  if (r.setup === 'full' || r.setup === 'check') {
+    const takes = r.amd ? [...WHAT_IT_TAKES, AMD_TAKES] : WHAT_IT_TAKES;
+    more += `<p><b>What it takes:</b></p><ul>${takes.map(c => `<li>${esc(c)}</li>`).join('')}</ul>`;
+  }
+  if (Object.values(state.answers).includes('unsure')) more += '<p>You were not sure where your cards sit: your AI checks the slots first, without changing anything, and tells you.</p>';
+  if (r.page) more += `<p>All of it: <a href="${r.page[1]}">${esc(r.page[0])}</a>.</p>`;
+  if (!r.setup) html += `<p class="muted">Nothing to set up on this machine as it is.</p>`;
+  if (more) html += `<details><summary>Details</summary><div>${more}</div></details>`;
+  const open = $('result').querySelector('details') && $('result').querySelector('details').open;
+  $('result').innerHTML = html;
+  if (open && $('result').querySelector('details')) $('result').querySelector('details').open = true;
+}
+
+function renderRuns() {
+  $('run').innerHTML = RUNS.map(([k, label]) =>
+    `<label><input type="radio" name="run" value="${k}" ${state.run === k ? 'checked' : ''}>${esc(label)}</label>`).join('');
+  $('run').querySelectorAll('input').forEach(inp => inp.onchange = () => { state.run = inp.value; update(); });
+  $('names').value = state.names;
+}
+
+function machineText(path) {  // the reader's answers, in words, for the message
+  const a = state.answers, parts = [];
+  if (a.cpus === 'two') parts.push(a.sockets === 'amd' ? 'two AMD CPUs, one card on each' : 'two Intel Xeon CPUs, one card on each');
+  else {
+    parts.push(a.cpu === 'amd' ? 'one AMD Ryzen CPU' : a.cpu === 'core' ? 'one Intel Core CPU' : a.cpu === 'xeon' ? 'one Intel Xeon CPU' : 'one CPU');
+    if (a.chip2 === 'yes') parts.push('two or more cards behind the chipset');
+    if (a.switch === 'card') parts.push('the cards behind a PCIe switch card');
+    const ch = a.chipA || a.chipI;
+    if (ch === 'yes') parts.push('one card behind the chipset, the others on CPU lanes');
+    if (ch === 'no') parts.push('every card on CPU lanes');
+    const cards = a.cardsA || a.cardsI;
+    if (cards) parts.push({ nn: 'two NVIDIA cards', na: 'an NVIDIA and an AMD card', three: 'three or more cards' }[cards]);
+  }
+  if (a.intel === 'yes') parts.unshift('one of my GPUs is an Intel GPU');
+  return parts.join(', ');
+}
+
+function promptText(k, path) {
+  const r = RESULTS[k];
+  const lines = [
+    'Set up my cards with VRAMShare.',
+    `Clone ${REPO}.git, then read ${AGENT_FILE} from the clone, in full, and follow it.`,
+    `My machine: ${machineText(path)}. My cards: ${state.names ? state.names : 'check which ones I have'}. I run ${RUNS.find(([x]) => x === state.run)[1]}.`,
+  ];
+  if (r.amd === true) lines.push(`One of my cards is an AMD Radeon card: follow docs/amd.md as ${AGENT_FILE} says.`);
+  if (r.amd === 'maybe') lines.push(`If one of my cards is an AMD Radeon card, follow docs/amd.md as ${AGENT_FILE} says.`);
+  if (Object.values(state.answers).includes('unsure')) lines.push("I am not sure where my cards sit: check the slots first and tell me.");
+  if (k === 'amdChip') lines.push('If the board is an AM5 board (B650, X670 and the like), set NCCL_VRAMSHARE_SPLIT_BYTES=auto.');
+  if (r.setup === 'check') lines.push('Two or more of my cards are behind the chipset: tell me in the plan that this failed on two of three boards, and check that pair with the copy test (step 8 of docs/guide.md) before anything else.');
+  if (r.setup === 'test') {
+    lines.push('Nobody has run VRAMShare on a machine like mine yet: say so in the plan, go only as far as the copy test (step 8 of docs/guide.md), and show me its output.');
+    lines.push('Show me the plan and the risks first, and wait for my yes.');
+  } else {
+    lines.push('Time my model before the first change and at the end.');
+    lines.push('I want the whole setup that file describes, with the driver changes, root commands and reboots it lists. Show me the plan, the gain and the risks first, and wait for my yes.');
+  }
+  lines.push('Stop at every step it marks for me (the BIOS, each reboot), and never ask for my password.');
+  return lines.join('\n');
+}
+
+function update() {
+  $('copied').textContent = '';
+  const { path, result } = walk();
+  writeHash(path);
+  renderQuestions(path);
+  $('result').hidden = !result;
+  const canSet = result && RESULTS[result].setup;
+  $('run-panel').hidden = !canSet;
+  $('prompt-panel').hidden = !canSet;
+  if (!result) return;
+  renderResult(result);
+  if (!canSet) return;
+  const missing = !state.run ? 'Choose what you run.' : '';
+  $('prompt-missing').textContent = missing;
+  $('prompt-missing').hidden = !missing;
+  $('prompt').hidden = $('copy').hidden = !!missing;
+  if (!missing) $('prompt').textContent = promptText(result, path);
+}
+
+$('names').oninput = () => { state.names = $('names').value.slice(0, 120); update(); };
+$('again').onclick = () => { state.answers = {}; state.run = ''; state.names = ''; renderRuns(); update(); window.scrollTo(0, 0); };
+$('copy').onclick = async () => {
+  const text = $('prompt').textContent;
+  try { await navigator.clipboard.writeText(text); $('copied').textContent = 'Copied.'; }
+  catch { const r = document.createRange(); r.selectNodeContents($('prompt')); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    $('copied').textContent = 'Selected: press Ctrl+C.'; }
+};
+
+function start() {
+  readHash();
+  renderRuns();
+  shownPath = '';
+  update();
+}
+window.addEventListener('hashchange', start);
+start();
+</script>
+</body>
+</html>
