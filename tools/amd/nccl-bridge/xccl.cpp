@@ -455,7 +455,8 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p XSM_PARAM) {
     bool aligned = (((uintptr_t)p.lcSrc | (uintptr_t)p.lcDst) & 3) == 0;
     if (aligned) {
       for (uint64_t i = blockIdx.x * (uint64_t)blockDim.x + threadIdx.x; i < words; i += (uint64_t)gridDim.x * blockDim.x) d4[i] = s4[i];
-      if (blockIdx.x == 0 && threadIdx.x < tail) ((char*)p.lcDst)[words * 4 + threadIdx.x] = ((const char*)p.lcSrc)[words * 4 + threadIdx.x];
+      if (blockIdx.x == 0)  // the last 1-3 bytes (a loop: the Intel build's CPU test device runs one thread a block)
+        for (uint64_t t = threadIdx.x; t < tail; t += blockDim.x) ((char*)p.lcDst)[words * 4 + t] = ((const char*)p.lcSrc)[words * 4 + t];
     } else {
       for (uint64_t i = blockIdx.x * (uint64_t)blockDim.x + threadIdx.x; i < p.lcBytes; i += (uint64_t)gridDim.x * blockDim.x)
         ((char*)p.lcDst)[i] = ((const char*)p.lcSrc)[i];
@@ -1559,10 +1560,15 @@ static ncclResult_t launch_t(ncclComm* c, Params& p, gpuStream_t st) {
     p.scaleF = (float)(double)p.scale;
     p.scaleI = (int64_t)(double)p.scale;
     const Params kp = p;
+    // 256 work-items a block, as CUDA's 256 threads. The CPU test device runs one: there (Intel's OpenCL CPU runtime,
+    // oneAPI 2026.3) this kernel's work-group barrier let work-item 0 store a slot's flag while most of the slot was
+    // still unwritten (2026-12-17: 32 of 1000 words, one 8-wide vector, in place); a small kernel of the same shape did
+    // not do it. One work-item a block has no such barrier to cross. XCCL_SYCL_WG: another size (tests).
+    static const size_t wg = getenv("XCCL_SYCL_WG") ? (size_t)atoi(getenv("XCCL_SYCL_WG")) : xsy::cpu_device() ? 1 : 256;
     try {
       q->submit([&](sycl::handler& h) {
         sycl::local_accessor<uint64_t, 1> sm(sycl::range<1>(4), h);  // the block's shared slots (XSHARED)
-        h.parallel_for(sycl::nd_range<1>(blocks * 256, 256), [=](sycl::nd_item<1>) {
+        h.parallel_for(sycl::nd_range<1>(blocks * wg, wg), [=](sycl::nd_item<1>) {
           xfer_kernel<T>(kp, sm.get_multi_ptr<sycl::access::decorated::no>().get());
         });
       });
