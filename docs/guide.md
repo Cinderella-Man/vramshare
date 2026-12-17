@@ -184,19 +184,22 @@ This is the proof that data really crosses between your two cards. The test shar
 copies both ways and checks every word:
 
 ```bash
-sudo apt install -y libvulkan-dev libegl1
+sudo apt install -y libvulkan-dev libegl1 libdrm2
 cd ~/vramshare/tools
 g++ -O2 -std=c++17 p2p_dmabuf.cpp -o p2p_dmabuf -lvulkan
 ./p2p_dmabuf 0 1 64
 ./p2p_dmabuf 1 0 64
 ```
 
-`libegl1` is for NVIDIA's Vulkan driver, which a machine without a desktop may lack
-([troubleshooting](troubleshooting.md#vulkan-finds-no-nvidia-card-on-a-machine-with-no-desktop)).
+`libegl1` and `libdrm2` are for NVIDIA's Vulkan driver, which a machine without a desktop may lack
+([troubleshooting](troubleshooting.md#vulkan-finds-no-nvidia-card-on-a-machine-with-no-desktop),
+[`-7`](troubleshooting.md#vkcreatedevice-returns--7-the-dma-buf-extension-is-missing-on-a-machine-without-a-desktop)).
 
 The GPU numbers are `nvidia-smi`'s. The first card owns the memory and the second copies into it.
 
-Expected: each run ends with `ALL OK`, and its `dma-buf in the kernel` line says `nvidia_drm`.
+Expected: each run ends with `ALL OK`, and its `dma-buf in the kernel` line says `nvidia_drm`. That line reads a
+kernel list only root can read: run as your normal user, the test prints `dma-buf exporter: ... not readable`
+instead, which is fine; run it once with `sudo` to see the line.
 
 **On an Intel Core CPU** (desktop or laptop), run both with `NO_READ=1` in front (`NO_READ=1 ./p2p_dmabuf 0 1 64`).
 Such a CPU passes writes between its slots but not reads, so without it every word read across comes back wrong.

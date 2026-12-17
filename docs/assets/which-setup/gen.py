@@ -51,7 +51,7 @@ P2P_ONE = ('<div class="plain"><b>RTX 20xx or newer</b> (GeForce):</div>' +
            '<div class="plain"><b>Pascal or Volta</b> (GTX 10, P106, Tesla V100): nothing to patch, NVIDIA\'s own driver 580 '
            'already does P2P (with the IOMMU in passthrough mode). Then stock NCCL, through VRAM.</div>')
 RAM_CHIPSET = ('<div class="what">Two cards behind one chipset got nothing through on an Intel Z390 and an AMD B550, '
-               'with P2P or with VRAMShare (an AMD X570 passed with P2P, in a reader\'s report).</div>')
+               'with P2P or with VRAMShare (an AMD X570 passed, with P2P and with VRAMShare, in a reader\'s report).</div>')
 DRM_MAIN = steps(st('unlock BAR1'), st('VRAMShare (one nvidia-drm option)', True), st('NCCL fork (drop-in libnccl.so.2)', True))
 DRM_AUTO = ('<div class="what">At start the fork times both directions between each pair of cards and picks writing into '
             'the other card or reading from it, whichever is faster. Reading won by about 30 % between cards on CPU lanes '

@@ -51,7 +51,7 @@ What does not get faster:
 | Cards of different generations | **works**: a Tesla V100, an RTX 3090 and an RTX 2060, every pair and all three; an RTX 3060 with a GTX 1070 Ti (NVIDIA's closed driver 580) |
 | Cards that already have CUDA P2P (the P2P guide's patched driver, two Tesla V100s) | not needed: the layer leaves those pairs to NVIDIA |
 | An AMD Radeon card beside an NVIDIA card | not this page: [amd.md](amd.md) |
-| Two cards behind the same chipset, or behind a mining board's switches | **does not work** where VRAMShare itself does not: behind the chipset of an AMD B550 (an Intel Z390 failed with CUDA P2P; an AMD X570 passed with it), and behind a mining board's switches |
+| Two cards behind the same chipset, or behind a mining board's switches | **does not work** where VRAMShare itself does not: behind the chipset of an AMD B550 (an Intel Z390 failed with CUDA P2P; an AMD X570 passed, with it and with VRAMShare), and behind a mining board's switches |
 | Any two cards on an Intel Core CPU, which passes writes between its slots but not reads | **works, writes only**, in a layer built on 2026-12-15 or later: an RTX 3060 + RTX 3090 on a Core i9-10900KF, copies at 6.6 GB/s every word right, PyTorch's and llama.cpp's NCCL at the NCCL fork's speed with `NCCL_P2P_LEVEL=SYS`. A layer built before read across there and **copied wrong data**: rebuild it ([intel.md](intel.md)) |
 | RTX 40, RTX 50 cards, four or more cards | not tested yet |
 

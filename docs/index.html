@@ -163,7 +163,7 @@ const RESULTS = {
     head: 'Keep at most one card behind the chipset, the others on CPU lanes.', setup: 'check',
     src: ['My tests: B550 board (AMD CPU), nothing arrives and no error is shown',
           'User report: Z390 board (Intel CPU), nothing arrives with CUDA P2P',
-          'User report: X570 board (AMD CPU), two RTX 3060s passed with CUDA P2P; VRAMShare not tried there yet'],
+          'User report: X570 board (AMD CPU), two RTX 3060s passed, with CUDA P2P and with VRAMShare'],
     extra: "Tip: a PCIe splitter card puts up to four cards on CPU lanes, if the BIOS can split the x16 slot (x4x4x4x4). In my tests it worked with three NVIDIA cards and one AMD card. An AMD card there needs Re-Size BAR on in the BIOS; if it still does not show up, plug it into another of the splitter's four connectors.",
     page: ['troubleshooting', doc('troubleshooting.md') + '#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives'] },
   switchcard: { v: ['Not tested yet', 'v-info'], what: NOT_TESTED_NOTE, setup: 'test', src: [],

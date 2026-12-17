@@ -1,7 +1,7 @@
 # Reports: every machine VRAMShare ran on, one file each
 
 - **What you find here:** every success and every failure, mine and readers', one file per set of hardware: the CPU,
-  the board, the cards and the slot each one sat in. 38 reports so far.
+  the board, the cards and the slot each one sat in. 39 reports so far.
 - **How to find yours:** each file is named after its hardware, `<cpu>_<board>_<card>_<card>.md`: search this page for
   your card (`rtx3090`, `tesla-v100`, `rx6800xt`), your board (`b550`, `x570`) or your CPU (`ryzen9`, `core-i9`). A
   card's name ends in `-chipset` when it sat in a slot wired through the board's chipset, `-splitter` on a PCIe
@@ -19,6 +19,7 @@
 
 | Report | Cards | CPU, board | Slots, switches, cables | Result | From |
 |---|---|---|---|---|---|
+| [ryzen5-3600_gigabyte-x570-ud_2x-rtx3060-ga104-chipset](ryzen5-3600_gigabyte-x570-ud_2x-rtx3060-ga104-chipset.md) | 2x RTX 3060 (GA104) | Ryzen 5 3600, Gigabyte X570 UD | both behind the X570 chipset (PCIe 4.0 x4 each) | the copy test passed both ways, writes 6.45 GB/s, reads 2.0, every word right: an X570 chipset carries it, a B550 did not | [geforce-dynbar1-p2p#3](https://github.com/Cinderella-Man/geforce-dynbar1-p2p/issues/3#issuecomment-7807198099) |
 | [ryzen7-5700x_asus-tuf-gaming-b450-plus-ii_tesla-v100-32gb_tesla-v100-32gb-chipset](ryzen7-5700x_asus-tuf-gaming-b450-plus-ii_tesla-v100-32gb_tesla-v100-32gb-chipset.md) | two Tesla V100s | Ryzen 7 5700X, ASUS TUF GAMING B450-PLUS II | one CPU slot (PCIe 3.0 x16); one chipset slot (PCIe 2.0 x4) | 1.67 / 1.63 GB/s, soak 20/20; CUDA P2P works here too and is as fast | my machine |
 | [ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-chipset_rtx2060-splitter_rtx3090-splitter_tesla-v100-32gb-splitter](ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-chipset_rtx2060-splitter_rtx3090-splitter_tesla-v100-32gb-splitter.md) | GTX 1070 Ti + RTX 2060 + RTX 3090 + Tesla V100 | Ryzen 9 3900X, MSI MPG B550 GAMING PLUS | three on a splitter in the CPU slot; the GTX 1070 Ti in the chipset slot (PCIe 3.0 x4) | 0 wrong with `readback`; both routes at once: prompts +6 % over stock NCCL | my machine |
 | [ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-splitter_gtx750ti-splitter_rx6800xt-chipset_rx470-splitter](ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-splitter_gtx750ti-splitter_rx6800xt-chipset_rx470-splitter.md) | GTX 1070 Ti + GTX 750 Ti + Radeon RX 6800 XT + Radeon RX 470 | Ryzen 9 3900X, MSI MPG B550 GAMING PLUS | RX 6800 XT chipset slot (x4); the other three on a splitter in the CPU slot (x4 each) | every check right in its six mixes; Maxwell, Pascal, Polaris and RDNA 2 in one job | my machine |

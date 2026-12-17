@@ -7,6 +7,11 @@
 
 ## 2026-12-17
 
+- [Two RTX 3060s behind the chipset of an AMD X570](reports/ryzen5-3600_gigabyte-x570-ud_2x-rtx3060-ga104-chipset.md):
+  the copy test passed both ways, every word right, in a reader's report. Two cards behind one chipset failed on an
+  AMD B550 and an Intel Z390; the pages, the decision tree, the setup page and `which-setup.py` now say the X570 passed
+  with VRAMShare too. Guide step 8 installs `libdrm2`, and troubleshooting has
+  [the dma-buf extension missing without a desktop](docs/troubleshooting.md#vkcreatedevice-returns--7-the-dma-buf-extension-is-missing-on-a-machine-without-a-desktop).
 - [reports/TEMPLATE.md](reports/TEMPLATE.md): what to gather for a report, why each thing matters and the command
   that shows it (the CPU and its sockets, the board and its chipset, where each card sits, any PCIe switch, splitter,
   riser or cable), with the report to copy. The issue form asks for each of them, with a box to tick for a switch,

@@ -46,6 +46,7 @@ already works, so this table lists every pair from this repository and from the 
 | [Two P106-090s](#pairs-vramshare-has-not-run-on) | Pascal | works | not tested |
 | [GTX 1070 Ti + RTX 2060](#pairs-vramshare-has-not-run-on) | Pascal + Turing | not possible | not tested |
 | [RTX 3090 + GTX 1650 SUPER, both behind one chipset](#rtx-3090--gtx-1650-super-both-behind-one-amd-b550-chipset) | Ampere + Turing | not tested here | **does not work** there; works on CPU lanes |
+| [Two RTX 3060s, both behind an X570 chipset](../reports/ryzen5-3600_gigabyte-x570-ud_2x-rtx3060-ga104-chipset.md) | Ampere | works (integrity test, a reader's report) | **works** there: every word right both ways, a reader's report |
 | [P106-090s on a mining board](#p106-090s-behind-the-pcie-switches-of-a-mining-board) | Pascal | does not work | **does not work** |
 | Any cards on Windows, or in Linux under Windows (WSL2) | any | not possible | **not possible**: VRAMShare is a change to NVIDIA's Linux driver; under WSL2 Windows' own driver keeps the cards. Ubuntu beside Windows (dual boot) works |
 | [Other RTX 40 cards, H100, RTX 50](#pairs-vramshare-has-not-run-on) | Ada, Hopper, Blackwell | not tested | not tested |
@@ -66,7 +67,7 @@ Five things, beyond the names of the cards:
   what is known per board: the P2P guide's
   [boards page](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/boards.md)).
   The same between two cards behind the [chipset](glossary.md#cpu-slot-cpu-lanes-chipset-slot) of an AMD B550 (and of
-  an Intel Z390, with CUDA P2P; an AMD X570 passed with it, in a reader's report): keep at most one card there, the
+  an Intel Z390, with CUDA P2P; an AMD X570 passed, with it and with VRAMShare, in a reader's report): keep at most one card there, the
   others on CPU lanes
   ([troubleshooting](troubleshooting.md#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives)).
 - **A card shares only what fits its [memory window](glossary.md#bar1-the-memory-window)** (BAR1), and that needs
@@ -251,8 +252,9 @@ Ampere + Turing.
 - **CUDA P2P: not tested here.** On an Intel Z390, CUDA P2P between two chipset cards lost every write (outside
   report, [P2P guide issue #5](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/5)). On an
   AMD X570, two RTX 3060s behind the chipset passed CUDA P2P's integrity test both ways (outside report,
-  [the P2P guide's results](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/reports/ryzen5-3600_gigabyte-x570-ud_rtx3060-ga104_rtx3060-ga106-chipset_rtx3060-ga104-chipset.md));
-  VRAMShare has not run on that pair.
+  [the P2P guide's results](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/reports/ryzen5-3600_gigabyte-x570-ud_rtx3060-ga104_rtx3060-ga106-chipset_rtx3060-ga104-chipset.md)),
+  and VRAMShare's copy test passed on two of them both ways, every word right
+  ([the report](../reports/ryzen5-3600_gigabyte-x570-ud_2x-rtx3060-ga104-chipset.md)).
 
 ### P106-090s behind the PCIe switches of a mining board
 

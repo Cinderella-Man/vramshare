@@ -11,6 +11,7 @@
 |---|---|
 | A Tesla V100 stops answering and `nvidia-smi` hangs: `Xid 62`, in the kernel log `NVRM: Xid (PCI:...): 62` | [A Tesla V100 in a chipset slot freezes](#a-tesla-v100-in-a-chipset-slot-freezes-xid-62-while-another-card-reads-its-memory) |
 | A card reads wrong data for a moment (`0xffffffff`), or a Tesla V100 logs `Xid 32` | [A Tesla V100 in a chipset slot freezes](#a-tesla-v100-in-a-chipset-slot-freezes-xid-62-while-another-card-reads-its-memory) |
+| The copy test stops at `vkCreateDevice` with `-7`; `VK_EXT_external_memory_dma_buf` is not available | [The dma-buf extension is missing on a machine without a desktop](#vkcreatedevice-returns--7-the-dma-buf-extension-is-missing-on-a-machine-without-a-desktop) |
 | A copy finishes without an error, but nothing arrived | [Two cards behind one chipset (AMD B550)](#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives), [a board that does not carry traffic between cards](#a-board-that-does-not-carry-traffic-between-cards-the-copy-finishes-nothing-arrives) |
 | A card stops answering: `Xid 119`, `Timeout after 45s of waiting for RPC response from GPU GSP`, then `Xid 154`, `GPU Reset Required` | [Two cards behind one chipset (AMD B550)](#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives) |
 | Two cards on two CPU sockets of a server (an X99, X79 or ProLiant with two Xeons): slower with VRAMShare than without it | [Two cards on two CPU sockets](#two-cards-on-two-cpu-sockets-slower-than-system-ram) |
@@ -121,7 +122,9 @@ needs a reboot. GSP firmware runs on a processor on the card. It is the default 
 series and newer cards ([Turing](glossary.md#card-generations) and newer).
 
 **What it means:** both cards sit in slots of the board's chipset, and the chipset does not pass data from one of its
-slots to another. Every pair that goes through the CPU works.
+slots to another. Every pair that goes through the CPU works. Not every chipset does this: on an AMD X570 two RTX 3060s
+behind the chipset shared memory both ways, every word right, in a reader's report
+([the report](../reports/ryzen5-3600_gigabyte-x570-ud_2x-rtx3060-ga104-chipset.md)).
 
 **What to do:** at most one card behind such a chipset; the others on CPU lanes, in slots wired to the CPU. For more
 cards than one CPU slot takes, use a [bifurcation splitter](glossary.md#riser-oculink-bifurcation-splitter) in the
@@ -491,6 +494,29 @@ Expected: the program finds the NVIDIA card. The same holds in a container ([NCC
 **How it was found:** a reader's Radeon AI PRO R9700 + RTX 3090 Ti on Ubuntu 26.04 with driver 620 and no desktop,
 2026-12-11: NVIDIA's Vulkan driver failed until `libegl1` was installed; `libnvidia-gl-620` does not pull it in
 ([report](../reports/ryzen9-9950x_am5_radeon-ai-pro-r9700_rtx3090ti.md#r9700-rtx-3090-ti)).
+
+<a id="vkcreatedevice-returns--7-the-dma-buf-extension-is-missing-on-a-machine-without-a-desktop"></a>
+## `vkCreateDevice` returns `-7`: the dma-buf extension is missing on a machine without a desktop
+
+**You see:** Vulkan finds your NVIDIA cards, but the copy test (`p2p_dmabuf`) stops when it opens a card:
+`vkCreateDevice` returns `-7` (`VK_ERROR_EXTENSION_NOT_PRESENT`), and the loader says that
+`VK_EXT_external_memory_dma_buf` is not available. The machine runs without a desktop.
+
+**What it means:** libdrm (`libdrm.so.2`) is missing. In a reader's report NVIDIA's Vulkan driver offered the dma-buf
+extension only once libdrm was there. A desktop brings libdrm along; a machine without one may lack it.
+
+**What to do:**
+
+```bash
+sudo apt install libdrm2
+```
+
+(On other distributions the package is called `libdrm` or `x11-libs/libdrm`.) Expected: the copy test gets past
+`vkCreateDevice` and exports the buffer.
+
+**How it was found:** a reader's two RTX 3060s on a Gentoo machine without a desktop, 2026-12-17: the extension was
+missing until libdrm 2.4.134 was there for the test
+([report](../reports/ryzen5-3600_gigabyte-x570-ud_2x-rtx3060-ga104-chipset.md)).
 
 ## Vulkan: the kernel log fills with `dmaAllocMapping_GM107: can't alloc VA space`
 

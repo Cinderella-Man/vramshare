@@ -24,7 +24,7 @@ fast.
 | What | Why it matters | How to find it |
 |---|---|---|
 | **CPU**, and how many sockets | An Intel desktop CPU (Core) passes writes between its slots but not reads; between two sockets copies can be slower than system RAM | `lscpu \| grep -E 'Model name\|Socket'` |
-| **Board**: maker, model and chipset (B550, X570, Z390, ...) | Two cards behind one chipset could not reach each other on an AMD B550 and an Intel Z390. The BIOS options differ per board | `cat /sys/class/dmi/id/board_vendor /sys/class/dmi/id/board_name`; the chipset is on the maker's page for the board |
+| **Board**: maker, model and chipset (B550, X570, Z390, ...) | Two cards behind one chipset could not reach each other on an AMD B550 and an Intel Z390; on an AMD X570 they could. The BIOS options differ per board | `cat /sys/class/dmi/id/board_vendor /sys/class/dmi/id/board_name`; the chipset is on the maker's page for the board |
 | **BIOS** version, and the settings you changed | Above 4G Decoding and Resizable BAR give the cards their memory windows; Secure Boot blocks unsigned modules; bifurcation splits a slot | `cat /sys/class/dmi/id/bios_version`; the settings: write down what you set |
 | **Each card**: maker, model, memory, generation | Memory sharing works across generations and vendors, but each card's driver and window size differ | NVIDIA: `nvidia-smi --query-gpu=index,name,pci.bus_id,memory.total --format=csv`; AMD and every card: `lspci -nn \| grep -E 'VGA\|3D\|Display'` |
 | **Where each card sits**: CPU slot, chipset slot, or behind a PCIe switch | A chipset slot caps the speed; a Tesla V100 in a chipset slot froze while another card read it | `lspci -tv`, `nvidia-smi topo -m`, the board manual's slot table; `which-setup.py` names it for each NVIDIA card |

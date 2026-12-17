@@ -211,7 +211,7 @@ on the NVIDIA card alone (860). Every option with its numbers: [on the RX 400/50
 
 1. **Build llama.cpp with CUDA and Vulkan.**
    ```bash
-   sudo apt install -y build-essential cmake libvulkan-dev libegl1 glslc nvidia-cuda-toolkit
+   sudo apt install -y build-essential cmake libvulkan-dev libegl1 libdrm2 glslc nvidia-cuda-toolkit
    git clone --depth 1 https://github.com/ggml-org/llama.cpp ~/llama.cpp
    cmake -S ~/llama.cpp -B ~/llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_VULKAN=ON
    cmake --build ~/llama.cpp/build -j8 --target llama-server llama-bench

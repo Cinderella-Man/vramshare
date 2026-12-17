@@ -63,7 +63,7 @@ A chipset slot goes through a second chip on the board instead of straight to th
   back as `0xffffffff` and writes worked, as between two CPU slots. On a Z390 board three RTX A2000 cards had CUDA P2P
   between the CPU-slot card and each chipset card. The fork treats such a pair as write-only, which is safe either way.
 - **Two cards behind the same chipset:** nothing arrived at all on an Intel Z390 (CUDA P2P), nor on an AMD B550
-  (VRAMShare); an AMD X570 passed with CUDA P2P, in a reader's report. Keep at most one card there
+  (VRAMShare); an AMD X570 passed, with CUDA P2P and with VRAMShare, in a reader's report. Keep at most one card there
   ([troubleshooting](troubleshooting.md#a-board-that-does-not-carry-traffic-between-cards-the-copy-finishes-nothing-arrives)).
 
 ## What you get, measured
