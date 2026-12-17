@@ -44,7 +44,7 @@ an RX 400/500's values, and the RX 6000 page gives its own.
 |---|---|---|---|---|
 | Radeon RX 470, 480, 570, 580 (also RX 460, 550, 560, 590: AMD's chip code `gfx803`) | yes: Linux's `amdgpu` and Vulkan | this project's ROCm build: AMD no longer ships one | an RX 470 4 GB beside an RTX 3080, five reports; beside an RX 6800 XT, a Tesla V100 and an RTX 3080, one | [RX 400/500](amd/rx-400-500.md) |
 | Radeon RX 6800, 6800 XT, 6900 XT (`gfx1030`) | yes: `amdgpu` and Vulkan | PyTorch: AMD's own ROCm image; vLLM: this project's build, one command | an RX 6800 XT 16 GB beside an RTX 3080; with every mix of an RTX 2060, a Tesla V100 and an RTX 3080; beside an RX 470; three reports | [RX 6000](amd/rx-6000.md) |
-| Radeon RX 9060 XT, 9070, 9070 XT, Radeon AI PRO R9700 (`gfx1200`, `gfx1201`) | storage: yes, in a reader's report; llama.cpp not tested | HIP: AMD's own ROCm; PyTorch and vLLM not tested | a reader's Radeon AI PRO R9700 32 GB beside an RTX 3090 Ti, one report | [report](results/amd.md#r9700-rtx-3090-ti) |
+| Radeon RX 9060 XT, 9070, 9070 XT, Radeon AI PRO R9700 (`gfx1200`, `gfx1201`) | storage: yes, in a reader's report; llama.cpp not tested | HIP: AMD's own ROCm; PyTorch and vLLM not tested | a reader's Radeon AI PRO R9700 32 GB beside an RTX 3090 Ti, one report | [report](../reports/ryzen9-9950x_am5_radeon-ai-pro-r9700_rtx3090ti.md#r9700-rtx-3090-ti) |
 | Other Radeon cards from the RX 400 series on | should | as far as AMD's ROCm supports the card | not tested | |
 
 Tested another pair? [Open an issue](https://github.com/Cinderella-Man/vramshare/issues) with what you ran: every tested
@@ -302,7 +302,7 @@ such as both cards behind a PCIe switch; that case is not tested yet.
 
 Since 2026-12-10 llama.cpp's own tensor parallel works well with an AMD card. VRAMShare's part is speed: on an RTX
 3080 + Radeon RX 6800 XT it read prompts 14-22 % faster and generated 2-4 % faster than stock tensor parallel
-([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)). Tensor parallel itself (stock
+([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)). Tensor parallel itself (stock
 too) generates faster than the split by layer in long chats; the split by layer still reads prompts fastest, so for a
 long prompt with a short answer it finishes first.
 
@@ -446,7 +446,7 @@ wrapper and a patch that lets the faster card compute more images per update:
 On an RTX 3060 and a Radeon RX 6800 XT, a Wan 2.1 1.3B LoRA trained at 4.23 images per second, against 2.41 on the
 RTX 3060 alone (1.76 times) and 2.02 on the RX 6800 XT alone. Both cards ended with the same weights, bit for bit. An
 RX 6000 card trains in fp16: in bf16 it was 2.5 times slower. All numbers:
-[the report](results/amd.md#rtx-3060-rx-6800-xt-musubi).
+[the report](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060-splitter_rx6800xt-chipset.md#rtx-3060-rx-6800-xt-musubi).
 
 <a id="more-than-two-cards"></a>
 **More than two cards.** The library also makes one job of three or more cards, NVIDIA and AMD mixed, one process per
@@ -474,10 +474,10 @@ Tested so far on three RTX 3090s, one of them playing the AMD card: Qwen3-1.7B (
 output layer, about 32 GB of training state) trained across the three at 4,960 tokens per second, and ran out of memory
 on one alone. With a real AMD card: an RTX 2060, a Tesla V100, an RTX 3080 and a Radeon RX 6800 XT trained one job with
 identical weights on all four, and the same Qwen3-1.7B fine-tune ran as a pipeline across them at 1,843 tokens per
-second where the V100 alone ran out of memory ([results](results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
+second where the V100 alone ran out of memory ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter_tesla-v100-32gb-splitter_rtx2060-splitter.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
 Every mix of those cards works the same way: the RX 6800 XT with each combination of the three NVIDIA cards (seven
 mixes) passed the same checks, PyTorch training and vLLM across all of a mix's cards
-([every mix](results/amd.md#four-cards-every-mix)).
+([every mix](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter_tesla-v100-32gb-splitter_rtx2060-splitter.md#four-cards-every-mix)).
 
 <a id="pytorch-and-vllm-step-4"></a>
 ### Step 4: one model in vLLM
@@ -520,7 +520,7 @@ the rest.
 - **Tested with real cards in pairs and in larger mixes.** Three or more cards in one job work in the library
   ([above](#more-than-two-cards)): an RX 6800 XT with every mix of an RTX 2060, a Tesla V100 and an RTX 3080, and two
   AMD cards (an RX 6800 XT and an RX 470) with every mix of a V100 and an RTX 3080
-  ([results](results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
+  ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-chipset_rx470-splitter_tesla-v100-32gb-splitter_rtx3080-12gb-splitter.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
 - **Tested pairs:** [which AMD card](#which-amd-card). Newer AMD cards would use AMD's own ROCm PyTorch instead of
   this project's image.
 - **The pair runs at the slower card's pace.** Put most of the model on the NVIDIA card. In data-parallel training a
@@ -533,7 +533,7 @@ the rest.
   in the CPU's x16 slot), VRAMShare's routes were faster: the library's all-reduce 31-34 % faster from 64 KiB to 4 MiB
   with `XCCL_TRANSPORT=vram2` (both directions card to card), 7 % faster at 64 MiB with `auto`'s choice there. vLLM's
   generation and DDP training ran at the same speed on every route, within 4 %
-  ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+  ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470-splitter_rtx3080-12gb-splitter.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 - **`XCCL_TRANSPORT=vram2` needs `amdgpu_nv_peer` loaded**, and on an RX 400/500 this project's image built after
   2026-12-09 ([its page](amd/rx-400-500.md#known-problems)). The library checks it at the start and refuses `vram2`
   otherwise, with the reason. On an RX 400/500 everything else works without it. On an RX 6000 or newer the other
@@ -550,7 +550,7 @@ the rest.
   card. Measured with SeedVR2, ComfyUI's video upscaler: an RTX 3060 12 GB and a Radeon RX 6800 XT 16 GB, 8 GB of
   RAM, the 7B model (15.6 GB). The upscaling took 19.3 s per batch, the RTX 3060's own speed: 20.0 s with the weights
   streamed from a PCIe 4.0 NVMe, 29.2 s with them on an RTX 3090 on NVIDIA's own driver
-  ([the report](results/amd.md#rtx-3060-rx-6800-xt-seedvr2)). The AMD card pays where no fast NVMe streams the model:
+  ([the report](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060-splitter_rx6800xt-chipset.md#rtx-3060-rx-6800-xt-seedvr2)). The AMD card pays where no fast NVMe streams the model:
   a SATA SSD reads about 0.5 GB/s, and this model needs 0.8 per second of computing (reasoned, not measured).
 - **Who it is for:** you run a program that swaps a model's blocks in and out (SeedVR2's BlockSwap now; anything in
   PyTorch can use the same library), and you have a spare AMD card.

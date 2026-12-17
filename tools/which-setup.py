@@ -13,9 +13,10 @@ already done, and the commands (Ubuntu's) for what is left. It prints the comman
   python3 which-setup.py --test                     also copies 64 MiB each way between every pair CUDA offers P2P
                                                     for (one direction at a time, as CUDA's own bandwidth test does)
                                                     and checks every byte: CUDA saying "OK" is not proof
-  python3 which-setup.py --test --report            at the end also prints a report of this machine in the shape the
-                                                    results pages use (cards, board, software, each pair): paste it
-                                                    into an issue and fill in the lines in [brackets]
+  python3 which-setup.py --test --report            at the end also prints a report of this machine in the shape of
+                                                    the reports/ folder (reports/TEMPLATE.md: CPU, board, cards and
+                                                    their slots, switches, software, each pair) and its file name:
+                                                    paste it into an issue and fill in the lines in [brackets]
 
 Linux only (both setups change NVIDIA's Linux driver; on Windows and in WSL2 it says so and stops), Python 3.8 or
 newer, nothing to install. CUDA's answers come from the driver's libcuda.so.1, no CUDA toolkit
@@ -563,7 +564,7 @@ def main():
     ap.add_argument('--test', action='store_true', help='copy 64 MiB each way between pairs CUDA offers P2P for and '
                     'check every byte (one direction at a time)')
     ap.add_argument('--report', action='store_true', help='at the end, a report of this machine for an issue (the '
-                    'shape of the results pages); with --test it carries the copy checks')
+                    'shape of reports/TEMPLATE.md, with a file name); with --test it carries the copy checks')
     ap.add_argument('--python', action='append', default=[], metavar='PYTHON',
                     help='a Python (e.g. ~/venv/bin/python) whose PyTorch and vLLM to check; repeatable')
     args = ap.parse_args()
@@ -1134,12 +1135,55 @@ def main():
     return 1 if any(isinstance(p.test, dict) and any(w for w, _ in p.test.values()) for p in pairs) else 0
 
 
+VENDORS = (('micro-star', 'msi'), ('asustek', 'asus'), ('gigabyte', 'gigabyte'), ('asrock', 'asrock'),
+           ('supermicro', 'supermicro'), ('dell', 'dell'), ('hewlett', 'hp'), ('hp', 'hp'), ('lenovo', 'lenovo'),
+           ('biostar', 'biostar'), ('evga', 'evga'), ('huananzhi', 'huananzhi'), ('jginyue', 'jginyue'))
+
+
+def slug(text):
+    return re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-')
+
+
+def cpu_slug(model, sockets):
+    """'AMD Ryzen 9 3900X 12-Core Processor' -> ryzen9-3900x, 'Intel(R) Xeon(R) CPU E5-2690 v4 @ 2.60GHz' with two
+    sockets -> 2x-xeon-e5-2690v4: the reports/ folder's naming (reports/TEMPLATE.md)."""
+    m = re.sub(r'\((R|TM)\)|@.*|\b\d+-Cores?\b|\bProcessor\b|\bCPU\b|\b\d+th Gen\b|\bAMD\b|\bIntel\b', ' ', model)
+    m = re.sub(r'\bRyzen (\d)\b', r'Ryzen\1', m)
+    m = re.sub(r'\bRyzen Threadripper\b', 'Threadripper', m)
+    m = re.sub(r'\s+v(\d)\b', r'v\1', m)
+    s = slug(m) or 'cpu'
+    return f'{sockets}x-{s}' if sockets > 1 else s
+
+
+def board_slug(vendor, name):
+    v = next((short for key, short in VENDORS if key in vendor.lower()), slug(vendor.split()[0]) if vendor else '')
+    n = re.sub(r'\(MS-\w+\)|\bInc\b|\bCo\b|\bLtd\b', ' ', name)
+    return '-'.join(x for x in (v, slug(n)) if x) or 'board'
+
+
+def card_slug(g):
+    """'GA102 [GeForce RTX 3090]' -> rtx3090, with where it sits when that is not a CPU-lane slot."""
+    m = re.search(r'\[([^\]]+)\]', g.name)
+    s = re.sub(r'\b(GeForce|NVIDIA|Lite Hash Rate|PCIe|Rev\. \w+)\b', ' ', m.group(1) if m else g.name)
+    s = re.sub(r'\b(RTX|GTX|GT)\s+(\d{3,4})\s*(Ti|SUPER)?\b',
+               lambda x: (x.group(1) + x.group(2) + (x.group(3) or '')).lower(), s, flags=re.I)
+    s = slug(s) or 'gpu'
+    if g.place == 'chipset':
+        return s + '-chipset'
+    if g.place in ('switch', 'asmedia'):
+        sw = re.search(r'\b(PEX\s*\d{4,5}|ASM\d{4}\w?|PM\d{4}|PCI\d{4})', g.via or '', re.I)
+        return s + '-' + (slug(sw.group(1)).replace('-', '') if sw else 'switch')
+    return s
+
+
 def print_report(gpus, pairs, driver, open_modules, drv_cuda, vramshare, boot, tested):
-    """The machine as a report in the results pages' shape, for an issue. Only what the machine says about itself: card
-    models, slots, board model, CPU model, versions. No serial numbers, host names or user names."""
+    """The machine as a report in the reports/ folder's shape (reports/TEMPLATE.md), for an issue. Only what the
+    machine says about itself: card models, slots, board model, CPU model, versions. No serial numbers, host names or
+    user names."""
     dmi = lambda f: sysread(f'/sys/class/dmi/id/{f}')
-    cpu = next((l.split(':', 1)[1].strip() for l in sysread('/proc/cpuinfo').splitlines() if l.startswith('model name')),
-               'CPU ?')
+    info = sysread('/proc/cpuinfo')
+    cpu = next((l.split(':', 1)[1].strip() for l in info.splitlines() if l.startswith('model name')), 'CPU ?')
+    sockets = len({l.split(':', 1)[1].strip() for l in info.splitlines() if l.startswith('physical id')}) or 1
     mem = re.search(r'MemTotal:\s+(\d+)', sysread('/proc/meminfo'))
     osname = next((l.split('=', 1)[1].strip('"') for l in sysread('/etc/os-release').splitlines()
                    if l.startswith('PRETTY_NAME=')), 'Linux')
@@ -1147,20 +1191,38 @@ def print_report(gpus, pairs, driver, open_modules, drv_cuda, vramshare, boot, t
     bios = ' '.join(x for x in (dmi('bios_version'), dmi('bios_date')) if x)
     cards = '; '.join(f'{g.label} {g.name} {mib(g.vram) if g.vram else ""}, {where(g)}'
                       f'{", " + g.link if g.link else ""}' for g in gpus)
+    behind = [f'{g.label} {where(g)}' for g in gpus if g.place in ('switch', 'asmedia')]
+    order = sorted(gpus, key=lambda g: g.place != 'cpu')          # CPU-lane cards first
+    fields, seen = [], []
+    for g in order:
+        c = card_slug(g)
+        if c in seen:
+            continue
+        seen.append(c)
+        n = sum(1 for h in gpus if card_slug(h) == c)
+        fields.append(f'{n}x-{c}' if n > 1 else c)
+    fname = '_'.join([cpu_slug(cpu, sockets), board_slug(dmi('board_vendor'), dmi('board_name'))] + fields) + '.md'
     print('\nReport for an issue (paste everything below; fill in the lines in [brackets]):\n')
-    print(f'## {", ".join(sorted({g.name.replace("NVIDIA ", "") for g in gpus}))}, {board} '
+    print(f'Suggested file name: reports/{fname} (check the board\'s name, and add -splitter, -riser, -oculink or -m2 '
+          f'to a card that sits on one)\n')
+    print(f'# {", ".join(sorted({g.name.replace("NVIDIA ", "") for g in gpus}))}, {board} '
           f'([works | works with limits | does not work])\n')
     print('**In short:** [what you ran, and what you saw: faster, slower, the same, an error]\n')
     print('| | |\n|---|---|')
-    print(f'| Cards | {cards} |')
-    print(f'| Board | {board}{" (BIOS " + bios + ")" if bios else ""}, {cpu}, '
+    print('| Result | [works | works with limits | does not work] |')
+    print(f'| CPU | {cpu}{f", {sockets} sockets" if sockets > 1 else ""} |')
+    print(f'| Board | {board}{" (BIOS " + bios + ")" if bios else ""}, [its chipset, e.g. B550], '
           f'{round(int(mem.group(1)) / 1048576) if mem else "?"} GB RAM; IOMMU '
           f'{", ".join(sorted({g.iommu for g in gpus}))} |')
+    print(f'| Cards | {cards} |')
+    print(f'| Switches, splitters, cables | {"; ".join(behind) + "; " if behind else ""}'
+          f'[none, or which card sits on a PCIe splitter (bifurcation), a riser, an OCuLink cable or an M.2 adapter] |')
     print(f'| Software | {osname}, kernel {os.uname().release}, NVIDIA driver {driver or "not loaded"}'
           f'{" (open kernel modules)" if open_modules else " (closed kernel modules)" if driver else ""}'
           f'{", CUDA " + ver(drv_cuda) if drv_cuda else ""}; VRAMShare\'s option '
           f'{"loaded" if vramshare else "not known (run as root)" if vramshare is None else "not loaded"}'
-          f'{", installed for every boot" if boot else ""} |')
+          f'{", installed for every boot" if boot else ""}; [BIOS settings you changed: Above 4G Decoding, '
+          f'Resizable BAR, the slot\'s bifurcation] |')
     print(f'| Who, when | [your GitHub name, or "anonymous"], {time.strftime("%Y-%m-%d")} |\n')
     print('**Result:**\n')
     for p in pairs:
@@ -1175,7 +1237,7 @@ def print_report(gpus, pairs, driver, open_modules, drv_cuda, vramshare, boot, t
         elif not tested and p.cuda:
             line += '; copy check not run (--test)'
         print(line)
-    print('- [your program, its settings, and its numbers: tokens per second, ms per step]\n')
+    print('- [your program, its settings, and its numbers: tokens per second, ms per step, with and without]\n')
     print('**On the way:** [what went wrong before it worked, with the error line]\n')
     print('**Not tested:** [what you did not try]')
 

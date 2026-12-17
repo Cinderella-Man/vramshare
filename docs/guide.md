@@ -343,5 +343,6 @@ To go back to the stock module: `sudo vramshare-boot uninstall --yes`, then rebo
 ## Tell me how it went
 
 Working or not, your cards and board help the next reader: every report goes into
-[the compatibility table](compatibility.md). Send the output of `python3 ~/vramshare/tools/which-setup.py` and what
-happened to [this repository's issues](https://github.com/Cinderella-Man/vramshare/issues).
+[the compatibility table](compatibility.md) and a file in [reports/](../reports/README.md). What to gather, and the command for
+each: [reports/TEMPLATE.md](../reports/TEMPLATE.md). The quick way is `python3 ~/vramshare/tools/which-setup.py --test --report`;
+send it and what happened as [a new issue](https://github.com/Cinderella-Man/vramshare/issues/new?template=report.yml).

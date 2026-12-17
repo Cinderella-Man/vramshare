@@ -83,7 +83,7 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
   [volta-forever](https://github.com/nbald/volta-forever) (built from its `main`) with
   [`examples/vf-rank.sh`](examples/vf-rank.sh) as its python: `CUDA_PY_<i>=examples/vf-rank.sh` for `run-group.sh`
   (`VF` = volta-forever's `scripts/vf`). Tested in a pipeline across an RTX 2060, a V100, an RTX 3080 and an RX 6800 XT
-  ([results](../../../docs/results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
+  ([results](../../../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter_tesla-v100-32gb-splitter_rtx2060-splitter.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
 
 ## Examples
 
@@ -94,7 +94,7 @@ By hand, start the two ranks like a two-machine job on one machine (`RANK`, `WOR
 | [`examples/train_check.py`](examples/train_check.py) | a small training job with DDP or FSDP2 across the cards, against the same job on one card; `--rows` for cards of different speeds, `--compress bf16` (half the bytes on the link), `--accum` |
 | [`examples/one_process.cpp`](examples/one_process.cpp) | both vendors in one process: the CUDA and the ROCm build of this library loaded side by side, a thread per card, one communicator; all-reduce checked on both cards |
 | [`examples/train_pipe.py`](examples/train_pipe.py) | full fine-tuning of a model too big for any one card, as a pipeline across any number of cards: each card a stage (the two with the most free memory at the ends), its share of the layers by its measured speed within its free memory |
-| [`examples/train_big.py`](examples/train_big.py) | full fine-tuning of a model too big for the NVIDIA card, its embedding table on the AMD card (`--mode pair`), or in system RAM, or on the NVIDIA card alone, for comparison ([results](../../../docs/results/amd.md#training-a-model-too-big-for-the-rtx-3080-every-way-measured)) |
+| [`examples/train_big.py`](examples/train_big.py) | full fine-tuning of a model too big for the NVIDIA card, its embedding table on the AMD card (`--mode pair`), or in system RAM, or on the NVIDIA card alone, for comparison ([results](../../../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470-splitter_rtx3080-12gb-splitter.md#training-a-model-too-big-for-the-rtx-3080-every-way-measured)) |
 | [`examples/vllm_pair.py`](examples/vllm_pair.py) | one model in vLLM on one card, or across both (`--tp 2`, `--pp 2`); prints the token ids per prompt and the speed |
 | [`examples/run-pair.sh`](examples/run-pair.sh) | starts a script on both cards with the library and the settings |
 | [`examples/run-group.sh`](examples/run-group.sh) | the same for three or more cards, one rank per card |
@@ -178,7 +178,7 @@ sharing a card, so through system RAM; one, two or three of them playing AMD car
 right, DDP parameters equal on every rank, FSDP2's too with five. With a real AMD card: an RTX 2060, a Tesla V100, an
 RTX 3080 and a Radeon RX 6800 XT (each on PCIe 3.0 x4): every check right on all four, DDP and FSDP2 parameters equal
 on every card, a Qwen3-1.7B fine-tune as a pipeline across them
-([results](../../../docs/results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)); PyTorch's own pipelining too, with one PyTorch version on
+([results](../../../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter_tesla-v100-32gb-splitter_rtx2060-splitter.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)); PyTorch's own pipelining too, with one PyTorch version on
 every card.
 Large all-reduces with one card of one vendor and several of the other (the usual mix) go in slices: the group
 reduce-scatters, each of its cards all-reduces its own slice with the single card, the group all-gathers, in chunks
@@ -269,7 +269,7 @@ all-reduce, fp32 in place, time per call:
 | 64 MiB | 34.8 ms | **32.4 ms** | 36.6 ms |
 
 vLLM's generation and DDP training ran at the same speed on all three, within 4 %
-([results](../../../docs/results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+([results](../../../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470-splitter_rtx3080-12gb-splitter.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 
 **Soak tests, 2026-12-09 and 12-10: 175 minutes, 456 rounds back to back, 0 with a problem.** Each round runs the
 test suite on every rank, DDP training (the parameters compared on every rank) and, every few rounds, PyTorch's
@@ -300,7 +300,7 @@ system RAM. Other NVIDIA + AMD training I found also joins separate machines ove
   there; without it the checks fail from 4 MiB up). With the RX 6800 XT, DDP training ran 20 % faster over `vram` than
   through system RAM, FSDP2 14 %, and vLLM ran tensor and pipeline parallel across both cards (Yi-1.5-6B fp16 at 49
   tokens per second with TunableOp on the AMD side)
-  ([results](../../../docs/results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+  ([results](../../../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 - **NVIDIA to AMD card to card on an RX 400/500 needs a patched ROCm.** Stock ROCm keeps all of the card's video
   memory cached, and its running kernels then never see another card's writes into it. The patch set's
   `gfx8-coherent-vram-aperture` makes uncached memory uncached there; the RX 400/500 image built from that set has it.

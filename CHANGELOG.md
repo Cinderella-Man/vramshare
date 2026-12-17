@@ -7,6 +7,11 @@
 
 ## 2026-12-17
 
+- [reports/TEMPLATE.md](reports/TEMPLATE.md): what to gather for a report, why each thing matters and the command
+  that shows it (the CPU and its sockets, the board and its chipset, where each card sits, any PCIe switch, splitter,
+  riser or cable), with the report to copy. The issue form asks for each of them, with a box to tick for a switch,
+  a splitter, a riser or cable, a chipset slot and two sockets. `tools/which-setup.py --report` prints the new shape,
+  CPU and switch rows included, and suggests the report's file name.
 - `tools/which-setup.py` names the CUDA P2P guide's chip shim, with its values, for two different RTX 30 chips too
   (an RTX 3060 on the GA106 with one on the GA104, in a reader's report there), as it did for Turing and RTX 50. The
   README's picture adds the shim to the one-generation path of full CUDA P2P. The same files as the P2P guide's.
@@ -14,6 +19,10 @@
   pair passed the CUDA P2P guide's integrity test with `P2P_CHIP_IMPL_MAP=0x170:0x6:0x2` (the map `which-setup.py`
   prints for it).
 - Troubleshooting: [a build or vLLM's first start picks Ubuntu's older CUDA 12.4](docs/troubleshooting.md#a-build-or-vllms-first-start-picks-ubuntus-older-cuda-124).
+- [Reports](reports/README.md): every machine VRAMShare ran on, success or failure, is now a file of its own, named
+  after its hardware (`<cpu>_<board>_<card>_<card>.md`, a card's slot as a suffix: `-chipset`, `-splitter`, a PCIe
+  switch), 38 of them, with one index. The results pages keep their tables, now linking the files, and their old
+  anchors; the series that compare releases across machines stay in docs/results/nccl.md.
 
 ## 2026-12-16
 
@@ -84,7 +93,7 @@
   in its CPU slots, each card wrote into the other at 6.6 GB/s, every word right, while every word read across came
   back as `0xffffffff`. CUDA P2P is impossible on such a CPU on any driver; VRAMShare needs only the writes. New page:
   [docs/intel.md](docs/intel.md). The report:
-  [results/nccl.md](docs/results/nccl.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only).
+  [results/nccl.md](reports/core-i9-10900kf_alienware-0n43jm_rtx3060_rtx3090.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only).
 - **The NCCL fork from commit `2be69edb` on** recognises an Intel Core CPU, checks each pair by writing only and runs it
   in direct mode, with only `NCCL_VRAMSHARE_TRANSPORT=1` set: NCCL 1.5 times as fast as through system RAM,
   llama.cpp's tensor split 7-13 % faster on prompts, PyTorch training 6.5 %, every result right. Release `.5` and
@@ -142,7 +151,7 @@
 - The same corrections as the P2P guide's review of the same day, where these pages carry the same facts:
   - vLLM's own all-reduce on two RTX 3090s with CUDA P2P: one chat 10 % faster and 32 or more chats at once 26 to
     36 % faster than with P2P off. The pages said 26-37 %, which compared with slow NCCL starts
-    ([nccl.md](docs/nccl.md), a correction in [the report](docs/results/nccl.md#two-rtx-3090s-with-cuda-p2p-vllms-own-all-reduce-against-the-fork-keep-vllms-own-all-reduce-on)).
+    ([nccl.md](docs/nccl.md), a correction in [the report](reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090.md#two-rtx-3090s-with-cuda-p2p-vllms-own-all-reduce-against-the-fork-keep-vllms-own-all-reduce-on)).
   - `NCCL_P2P_READ_ENABLE=1` for stock NCCL over CUDA P2P is one board's result: two readers of the P2P guide lost
     45 % and 15 % on llama.cpp's prompts with it. [guide.md](docs/guide.md) and [nccl.md](docs/nccl.md) say "time it".
   - The fork reads by itself only where every pair sits on one host bridge of an AMD CPU, not on every AMD machine
@@ -156,11 +165,11 @@
   now work while another card is current. They failed with `invalid argument`, and llama.cpp aborted at the start. With
   a GTX 10 card, whose memory other cards map only through a 256 MB window, a copy now goes the other way when a block
   does not fit, instead of retrying at every copy. Results:
-  [an RTX 3060 + GTX 1070 Ti](docs/results/cuda-layer.md#rtx-3060--gtx-1070-ti-b550-nvidias-closed-driver-580-llamacpps-prompts-on-the-newer-card-works),
+  [an RTX 3060 + GTX 1070 Ti](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060_gtx1070ti-chipset.md#rtx-3060--gtx-1070-ti-b550-nvidias-closed-driver-580-llamacpps-prompts-on-the-newer-card-works),
   llama.cpp's prompts on the newer card 3-5 % faster than through system RAM. Rebuild the layer (`bash build.sh`).
 - Troubleshooting: [CUDA 12 on Ubuntu 26.04](docs/troubleshooting.md#cuda-12-on-ubuntu-2604-unsupported-gnu-version-or-exception-specification-is-incompatible)
   (gcc 13, and six declarations in CUDA's math header).
-- Results: [an NVIDIA and an AMD card train one LoRA together](docs/results/amd.md#rtx-3060-rx-6800-xt-musubi).
+- Results: [an NVIDIA and an AMD card train one LoRA together](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060-splitter_rx6800xt-chipset.md#rtx-3060-rx-6800-xt-musubi).
   musubi-tuner across an RTX 3060 and a Radeon RX 6800 XT, through this repository's library and `run-pair.sh`:
   1.76 times the RTX 3060 alone, the same weights on both cards. The patches and the steps are in
   [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/kohya-ss/musubi-tuner); amd.md says
@@ -173,12 +182,12 @@
   report says how it happened.
 - `tools/amd/park`: a spare AMD card holds a model's weights for the NVIDIA card that runs it, and writes each part
   into the NVIDIA card when it is needed ([amd.md](docs/amd.md#park-a-models-weights-on-the-amd-card)). Results:
-  [SeedVR2's 7B model on an RTX 3060 + RX 6800 XT with 8 GB of RAM](docs/results/amd.md#rtx-3060-rx-6800-xt-seedvr2),
+  [SeedVR2's 7B model on an RTX 3060 + RX 6800 XT with 8 GB of RAM](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060-splitter_rx6800xt-chipset.md#rtx-3060-rx-6800-xt-seedvr2),
   upscaling 19.3 s per batch, the card's own speed, as streamed from a fast NVMe (20.0).
 - Results: SeedVR2 with two more patches (the model loaded while the VAE encodes; the VAE's tiles shared with the
   other cards): through the CUDA layer the upscaling at 720p in 7.4 s, 13.4 as released
-  ([cuda-layer results](docs/results/cuda-layer.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works)).
-- Results: [SeedVR2 with a faster BlockSwap](docs/results/cuda-layer.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works).
+  ([cuda-layer results](reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works)).
+- Results: [SeedVR2 with a faster BlockSwap](reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works).
   A patch for SeedVR2 copies the next block in while the current one computes and drops the copy back: upscaling from
   system RAM in half the time, from the second card 18 % less (through the layer with `backend:native`, as over real
   P2P). With RAM to spare, RAM is then as fast as the second card.
@@ -187,7 +196,7 @@
   A block of a model copied in while the card computes (SeedVR2 with a block-prefetch patch) arrives in about the
   time it takes alone. Such a program is fastest through the layer with `PYTORCH_CUDA_ALLOC_CONF=backend:native`: its
   copies then go straight into the layer's memory, as fast as over real P2P (SeedVR2: 10.8 s against 12.4).
-- Results: [SeedVR2's video upscaling through the CUDA layer](docs/results/cuda-layer.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works),
+- Results: [SeedVR2's video upscaling through the CUDA layer](reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090.md#two-rtx-3090s-x570-nvidias-stock-driver-620-seedvr2-with-its-blocks-on-the-second-card-works),
   on two RTX 3090s with the stock driver. With the model's blocks kept on the second card, the upscaling took
   12-34 % less time than with them in system RAM, as over real P2P; the whole clip finished 3-13 % sooner.
 - PyTorch programs on `cudaMallocAsync` (SeedVR2's command line chooses it) run at full speed through the CUDA
@@ -210,7 +219,7 @@
 - `amdgpu_nv_peer` maps the NVIDIA card's memory uncached on RDNA 4 cards too (Radeon RX 9000, Radeon AI PRO
   R9700), so their writes into it arrive in order; before, it did so on RX 6000 and 7000 cards only. From a reader's
   pull request ([#3](https://github.com/Cinderella-Man/vramshare/pull/3)), with their R9700 + RTX 3090 Ti as a new
-  report ([results](docs/results/amd.md#r9700-rtx-3090-ti)).
+  report ([results](reports/ryzen9-9950x_am5_radeon-ai-pro-r9700_rtx3090ti.md#r9700-rtx-3090-ti)).
 - The Vulkan steps install `libegl1`: NVIDIA's Vulkan driver needs it, and a machine without a desktop may lack it
   ([troubleshooting](docs/troubleshooting.md#vulkan-finds-no-nvidia-card-on-a-machine-with-no-desktop)).
 - `tools/which-setup.py` judges "VRAMShare's option at every boot" by what the next boot loads (the `nvidia-drm` that
@@ -248,19 +257,19 @@
 - **Two AMD cards in one job**: a Radeon RX 6800 XT and a Radeon RX 470 with every mix of a Tesla V100 and an RTX 3080
   (nine mixes, two to four cards): the bridge's test suite, PyTorch's distributed operations, DDP, FSDP2 and vLLM
   pipeline parallel, every check right; the RX 6800 XT from a slot behind the chipset
-  ([results](docs/results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)). A GTX 750 Ti (Maxwell, 2014)
+  ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-chipset_rx470-splitter_tesla-v100-32gb-splitter_rtx3080-12gb-splitter.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)). A GTX 750 Ti (Maxwell, 2014)
   in place of the V100: its six mixes with the RTX 3080 and both AMD cards passed too
-  ([results](docs/results/amd.md#gtx-750-ti-rx-6800-xt-rx-470-rtx-3080)). Then a GTX 1070 Ti (Pascal) in place of the
+  ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx750ti-splitter_rtx3080-12gb-splitter_rx6800xt-chipset_rx470-splitter.md#gtx-750-ti-rx-6800-xt-rx-470-rtx-3080)). Then a GTX 1070 Ti (Pascal) in place of the
   RTX 3080: four chip generations in one job (Maxwell, Pascal, Polaris, RDNA 2), its six mixes passed
-  ([results](docs/results/amd.md#gtx-1070-ti-gtx-750-ti-rx-6800-xt-rx-470)). Then a GTX 1650 SUPER (Turing) in place
+  ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-splitter_gtx750ti-splitter_rx6800xt-chipset_rx470-splitter.md#gtx-1070-ti-gtx-750-ti-rx-6800-xt-rx-470)). Then a GTX 1650 SUPER (Turing) in place
   of the GTX 750 Ti: its six mixes passed, vLLM across it and the AMD cards in each
-  ([results](docs/results/amd.md#gtx-1650-super-gtx-1070-ti-rx-6800-xt-rx-470)). Then an RTX 2060 in place of the GTX
+  ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1650super-splitter_gtx1070ti-splitter_rx6800xt-chipset_rx470-splitter.md#gtx-1650-super-gtx-1070-ti-rx-6800-xt-rx-470)). Then an RTX 2060 in place of the GTX
   1070 Ti: its six mixes passed, vLLM across all four cards in the last
-  ([results](docs/results/amd.md#rtx-2060-gtx-1650-super-rx-6800-xt-rx-470)). Every NVIDIA card of the test machine
+  ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx2060-splitter_gtx1650super-splitter_rx6800xt-chipset_rx470-splitter.md#rtx-2060-gtx-1650-super-rx-6800-xt-rx-470)). Every NVIDIA card of the test machine
   has now run beside both AMD cards: 40 mixes, every check right. Then the V100 and the RTX 2060 together beside the
-  AMD cards, GSP on: three more ([results](docs/results/amd.md#tesla-v100-rtx-2060-rx-6800-xt-rx-470)). Then an RTX 3060
+  AMD cards, GSP on: three more ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_tesla-v100-32gb-splitter_rtx2060-splitter_rx6800xt-chipset_rx470-splitter.md#tesla-v100-rtx-2060-rx-6800-xt-rx-470)). Then an RTX 3060
   and an RTX 3090 beside both AMD cards: all nine mixes passed
-  ([results](docs/results/amd.md#rtx-3060-rtx-3090-rx-6800-xt-rx-470)). In all, 52 mixes of eight NVIDIA cards and two
+  ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060-splitter_rtx3090-splitter_rx6800xt-chipset_rx470-splitter.md#rtx-3060-rtx-3090-rx-6800-xt-rx-470)). In all, 52 mixes of eight NVIDIA cards and two
   AMD cards on one machine, every check right.
 - `examples/run-group.sh` and `run-pair.sh` give each AMD card's container only that card, and `run-group.sh` gives
   each AMD card the bridge built in its image (`build-hip-gfx803` for a card in the gfx803 image; `AMD_BUILD_<i>`):
@@ -278,7 +287,7 @@
   Tesla V100 and an RTX 3080 (seven mixes, two to four cards), the same checks in each: the bridge's test suite,
   PyTorch's distributed operations, DDP and FSDP2 with identical weights on every card, vLLM pipeline parallel across
   all the mix's cards. All seven passed, the AMD card writing straight into the NVIDIA cards' memory in each
-  ([results](docs/results/amd.md#four-cards-every-mix)).
+  ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter_tesla-v100-32gb-splitter_rtx2060-splitter.md#four-cards-every-mix)).
 - **The NCCL bridge takes more than two cards** ([tools/amd/nccl-bridge](tools/amd/nccl-bridge/README.md#more-than-two-cards)):
   any number of NVIDIA and AMD cards in one job, one process per card; the cards of one vendor talk through that
   vendor's own NCCL or RCCL, the two vendors through the bridge. `examples/run-group.sh` starts a script on every card;
@@ -322,7 +331,7 @@
 - vLLM on a Tesla V100 beside an AMD card: `examples/vf-rank.sh` runs that card's process under volta-forever (its
   `main`) as the card's `CUDA_PY_<i>`. vLLM pipeline parallel across an RTX 2060, a V100, an RTX 3080 and a Radeon
   RX 6800 XT gave every prompt the same tokens as one card
-  ([results](docs/results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
+  ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter_tesla-v100-32gb-splitter_rtx2060-splitter.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
 - `examples/run-group.sh`: `MEM_SWAP` lets a job use that much swap beside `MEM_TOTAL` (default none, as before), and
   the job's swap peak is printed beside its memory peak. vLLM pipeline parallel across an RTX 2060, an RTX 3080 and a
   Radeon RX 6800 XT, which ran out of an 8 GB machine's RAM, ran with `MEM_SWAP=3G` (2.5 GB used at the peak)
@@ -334,12 +343,12 @@
 - **Four cards, both vendors, one job**: an RTX 2060, a Tesla V100, an RTX 3080 and a Radeon RX 6800 XT trained
   together in PyTorch through the NCCL bridge, identical weights on all four, and fine-tuned Qwen3-1.7B as a pipeline
   across them, a job the V100 alone ran out of memory for
-  ([results](docs/results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)). The first run with a real AMD
+  ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter_tesla-v100-32gb-splitter_rtx2060-splitter.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)). The first run with a real AMD
   card among three or more.
 - llama.cpp on the RTX 3080 + Radeon RX 6800 XT measured again on llama.cpp's current code, which has its own fix
   for AMD cards: VRAMShare's tensor parallel reads prompts 14-22 % faster than stock tensor parallel and generates
   2-4 % faster; the Q8_0 file now fits across both with CUDA + Vulkan
-  ([results](docs/results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)). The AMD guide no
+  ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)). The AMD guide no
   longer calls it the mode for long chats: that gain is tensor parallel's own.
 - vLLM across the same pair with Qwen3-32B-AWQ (19.3 GB): tensor parallel runs, the same tokens on both cards, but
   slowly (7.8 tokens per second; not profiled yet).
@@ -373,9 +382,9 @@
 
 - **An hour under load** on the RX 6800 XT + RTX 3080: 96 rounds of the bridge's checks, PyTorch's distributed
   operations and DDP, all 177,936 checks right on both cards, no driver or PCIe errors
-  ([the sixth report](docs/results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+  ([the sixth report](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 - **Radeon RX 6000 beside an NVIDIA card:** tested with an RX 6800 XT and an RTX 3080
-  ([docs/amd/rx-6000.md](docs/amd/rx-6000.md), the [sixth report](docs/results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+  ([docs/amd/rx-6000.md](docs/amd/rx-6000.md), the [sixth report](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
   Three fixes it needed: `amdgpu_nv_peer` maps the NVIDIA card's memory uncached on RX 6000/7000 cards (build it with
   `pahole`, from `dwarves`; without it the NCCL bridge gave wrong results card to card there); the bridge answers
   `ncclAlltoAllv` (PyTorch 2.15's ROCm build calls it); `run-pair.sh` sets `TORCH_DIST_USE_NCCL2=0` so PyTorch 2.15
@@ -400,13 +409,13 @@
   [docs/amd.md](docs/amd.md#pytorch-and-vllm-across-both-cards). On the test machine a model too big for vLLM on the
   RTX 3080 generated 37-40 tokens per second across it and a Radeon RX 470. (Corrected the same day: against 5, not 1.2,
   with vLLM's own CPU offload at its smallest; llama.cpp runs that model on the RTX 3080 alone at 69, the fair
-  comparison is [every way, measured](docs/results/amd.md#a-model-too-big-for-vllm-on-the-rtx-3080-every-way-measured).)
+  comparison is [every way, measured](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470-splitter_rtx3080-12gb-splitter.md#a-model-too-big-for-vllm-on-the-rtx-3080-every-way-measured).)
 - **Training a model too big for the NVIDIA card**, with its embedding table on the AMD card:
   `tools/amd/nccl-bridge/examples/train_big.py`, steps on [docs/amd.md](docs/amd.md#training-a-model-too-big-for-the-nvidia-card).
   On the test machine a 0.75-billion-parameter model (12 GB of AdamW training state) ran out of memory on the RTX
   3080 alone and trained at its full speed with the RX 470 beside it, 5,060 tokens per second, against 4,610 with the
   table in system RAM (the best code I wrote) and 3,220 with plain code; PyTorch's own gloo backend instead of the
-  library: 4,970 ([every way, measured](docs/results/amd.md#training-a-model-too-big-for-the-rtx-3080-every-way-measured)).
+  library: 4,970 ([every way, measured](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470-splitter_rtx3080-12gb-splitter.md#training-a-model-too-big-for-the-rtx-3080-every-way-measured)).
 - **The Radeon RX 400/500 software** for it, ROCm, PyTorch and vLLM built from upstream sources with reviewed patches:
   [Cinderella-Man/patches](https://github.com/Cinderella-Man/patches/tree/main/tools/gfx803-build).
 - **The bridge, faster when the NVIDIA card sits behind the chipset**: `auto` reads the slot layout and takes system RAM
@@ -420,7 +429,7 @@
   reads the NVIDIA card's memory). A transfer that times out now says what each GPU block waited for.
 - **Both cards on one CPU slot through a splitter**: the RX 470 starts there with the BIOS's Re-Size BAR on
   ([troubleshooting](docs/troubleshooting.md#an-amd-card-does-not-come-up-in-a-split-cpu-slot)); every route measured
-  there, RAM against VRAMShare ([results](docs/results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+  there, RAM against VRAMShare ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470-splitter_rtx3080-12gb-splitter.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 
 ## 2026-12-08
 
@@ -440,7 +449,7 @@
   the NVIDIA card do the prompt work for the AMD card's layers. RTX 3080 + Radeon RX 470, Qwen3.8-27B: prompts 200 →
   860 tokens per second (1,090 with 4,096-token batches), generation unchanged at 25; in `llama-server` short messages
   and generation as fast as without the patch
-  ([results](docs/results/amd.md#radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts)).
+  ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470_rtx3080-12gb-chipset.md#radeon-rx-470--rtx-3080-12-gb-the-offload-patch-faster-prompts)).
   A second patch, `offload-peer-vramshare`, copies the AMD card's layers through VRAMShare (no CPU, no system RAM):
   as fast as the copy through RAM on the test machine's slot.
 - **VRAMShare's tensor parallel in llama.cpp now comes as a patch** (`vulkan-allreduce-shared-vram` in
@@ -463,7 +472,7 @@
   (CUDA for the NVIDIA card, Vulkan for the AMD card, split by hand) took generation from 11 to 25 tokens per second
   for a model file that does not fit the RTX 3080, with prompts read more slowly; VRAMShare's tensor parallel added
   about 15 % after 32,000-token prompts; a smaller file on the RTX 3080 alone was the fastest, at a quality cost
-  ([results](docs/results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
+  ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470_rtx3080-12gb-chipset.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
   llama.cpp-vramshare (`c984f7b19`, branch `vk-allreduce-shared-vram`) rounds its shared buffers up to 64 KiB: NVIDIA's
   Vulkan driver imports an AMD buffer only in those sizes. The steps for the AMD card using the NVIDIA card's memory,
   and three troubleshooting entries.
@@ -483,7 +492,7 @@
 - **Fixed in `.4`: two cards on two CPUs of an older Intel server** (X58, Xeon E5 / E7 up to v4) now stay on system
   RAM, which is ten or more times faster there; the fork's log says why, and `NCCL_VRAMSHARE_CROSS_SOCKET=1` takes
   such a pair anyway ([troubleshooting](docs/troubleshooting.md#two-cards-on-two-cpu-sockets-slower-than-system-ram),
-  [the report](docs/results/nccl.md#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram)).
+  [the report](reports/2x-xeon_x99_2x-tesla-p40.md#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram)).
 - **Fixed in `.4`: a file-descriptor leak in NVIDIA's NCCL** when a buffer registration fails: a process could run out
   of open files within a second. The fork releases everything on every failure.
 - **`tools/which-setup.py` names release `.4` first** for a set of RTX 30 cards that CUDA pairs.
@@ -510,7 +519,7 @@
 - **vLLM where CUDA P2P works too: keep vLLM's own all-reduce.** On two RTX 3090s with the P2P guide's patched driver,
   vLLM's own all-reduce made it generate 26-37 % faster than with P2P off; the released fork under it changed
   nothing, and carrying every sum instead it was 5-21 % slower
-  ([nccl.md](docs/nccl.md#vllm-where-cuda-p2p-works-too-keep-vllms-own-all-reduce), [the report](docs/results/nccl.md#two-rtx-3090s-with-cuda-p2p-vllms-own-all-reduce-against-the-fork-keep-vllms-own-all-reduce-on)).
+  ([nccl.md](docs/nccl.md#vllm-where-cuda-p2p-works-too-keep-vllms-own-all-reduce), [the report](reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090.md#two-rtx-3090s-with-cuda-p2p-vllms-own-all-reduce-against-the-fork-keep-vllms-own-all-reduce-on)).
   `--disable-custom-all-reduce` stays the advice with a card behind the chipset or two different chips.
 - **Let your AI set it up.** [SETUP-WITH-AI.md](SETUP-WITH-AI.md) tells an AI agent (Claude Code, Codex and the like)
   how to set VRAMShare up on your machine: it checks your cards first, shows you the plan and waits for your yes, stops
@@ -559,7 +568,7 @@
   broke cuBLAS on the newer card), so vLLM's own start runs every card through `vf`, with the NCCL given by
   `VF_AUDIT_MAP` alone. Tested at `2cd5e9b` on the V100 + RTX 3090 with stock NCCL: as fast as one process per card,
   prefill about 1 % faster, `vf vllm serve --tensor-parallel-size 2` too
-  ([results](docs/results/nccl.md#vllm-on-a-tesla-v100-through-volta-forever)). The fork in one process tree, the
+  ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_tesla-v100-32gb-splitter_rtx3090-splitter_rtx2060-chipset.md#vllm-on-a-tesla-v100-through-volta-forever)). The fork in one process tree, the
   same day: +15.6 % on prompts, +7 % at batch-32 decode and in `vllm serve` against stock NCCL, the same answers.
   `tools/vllm-volta` stays for the release v0.1.6; it says so, and so do `which-setup.py` and the which-setup picture.
 

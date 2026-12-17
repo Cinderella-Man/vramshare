@@ -72,13 +72,13 @@ The slot sets the ceiling, not the method: every route between two cards is capp
   8-19 % slower than with stock NCCL through system RAM, on all four sets tried. That was an early version of the
   fork, and the sets were not run again ([results](docs/results/three-generations.md)).
 - **Two cards on two CPU sockets.** A reader's two Tesla P40s on a dual-socket X99 server read prompts 71 % slower
-  ([the report](docs/results/nccl.md#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram)).
+  ([the report](reports/2x-xeon_x99_2x-tesla-p40.md#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram)).
 - **An AMD card with both directions card to card.** The training test above then took longer than through system
   RAM. The library sends the NVIDIA card's data to the AMD card through system RAM unless you tell it otherwise.
 - **A card behind an AMD AM5 chipset.** A reader's RTX 4090 + RTX 3060 on a B650 board read prompts 19 % slower
   card to card: writing into the chipset card runs at a third of the other direction's speed. With
   `NCCL_VRAMSHARE_SPLIT_BYTES=auto` the fork kept system RAM and lost nothing
-  ([the report](docs/results/nccl.md#rtx-4090--rtx-3060-behind-the-chipset-of-a-b650-board-works-slower-than-system-ram)).
+  ([the report](reports/ryzen5-7600_msi-b650-gaming-plus-wifi_rtx4090_rtx3060-chipset.md#rtx-4090--rtx-3060-behind-the-chipset-of-a-b650-board-works-slower-than-system-ram)).
 - **One chat stream, and llama.cpp with a layer split.** The cards exchange too little for the route to matter.
 
 **The data exchange itself**, for those who want the numbers behind the table:
@@ -98,7 +98,8 @@ On my two RTX 3090s on CPU lanes, NCCL's own setting `NCCL_P2P_READ_ENABLE=1` br
 10.5, close to the fork. Behind a chipset, and on two readers' machines, the same setting made stock NCCL slower. The
 fork chooses reading or writing for each pair by itself.
 
-The exact numbers, with each machine and driver: [docs/results](docs/results/README.md).
+The exact numbers, with each machine and driver: [docs/results](docs/results/README.md). Every machine VRAMShare ran
+on, success or failure, one file each named after its CPU, board and cards: [reports](reports/README.md).
 
 <a id="which-page-is-yours"></a><a id="every-pair-so-far"></a>
 ## Will it work with your cards?
@@ -113,7 +114,7 @@ The exact numbers, with each machine and driver: [docs/results](docs/results/REA
 | Three RTX 3090s | **works**; CUDA P2P works for these too and is the simpler route, and the NCCL fork is faster than NVIDIA's NCCL over it ([nccl.md](docs/nccl.md#faster-over-cuda-p2p-rtx-30-cards-on-one-machine)) |
 | Five cards of five generations in one machine | **works, with limits**: every answer right, but one job across all of them read prompts slower than through system RAM ([results](docs/results/three-generations.md)) |
 | An AMD Radeon card beside an NVIDIA card (tested: Radeon RX 470 and RX 6800 XT, each with an RTX 3080; a reader's Radeon AI PRO R9700 with an RTX 3090 Ti) | **works**. A 27B model too big for the RTX 3080 ran at 31 tokens per second across it and an RX 6800 XT, against 9 with the CPU: that is llama.cpp as it comes, and the RX 6800 XT alone ran the same file at 27. VRAMShare's own part: a small PyTorch training test took 20 % less time per step than through system RAM. llama.cpp, vLLM and storage numbers: [docs/amd.md](docs/amd.md) |
-| One or two AMD Radeon cards with up to three NVIDIA cards in one job (tested: an RX 6800 XT, alone or with an RX 470, with mixes of a GTX 750 Ti, GTX 1070 Ti, GTX 1650 SUPER, RTX 2060, Tesla V100, RTX 3060, RTX 3080 and RTX 3090: 52 mixes) | **works**: PyTorch training across all the cards of each mix, every check right, and vLLM wherever the cards run it ([results](docs/results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)) |
+| One or two AMD Radeon cards with up to three NVIDIA cards in one job (tested: an RX 6800 XT, alone or with an RX 470, with mixes of a GTX 750 Ti, GTX 1070 Ti, GTX 1650 SUPER, RTX 2060, Tesla V100, RTX 3060, RTX 3080 and RTX 3090: 52 mixes) | **works**: PyTorch training across all the cards of each mix, every check right, and vLLM wherever the cards run it ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-chipset_rx470-splitter_tesla-v100-32gb-splitter_rtx3080-12gb-splitter.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)) |
 | RTX 4090 with an RTX 3060 behind the chipset (a reader's report) | **works**, every result right. On that AM5 board it was slower than system RAM: set `NCCL_VRAMSHARE_SPLIT_BYTES=auto` ([troubleshooting](docs/troubleshooting.md#a-card-behind-an-am5-chipset-slower-than-system-ram)) |
 | Other RTX 40 cards, RTX 50 and H100 cards | not tested yet. The change builds for their driver, but no such card has run it |
 | Two cards behind the same chipset | **failed on two of three boards**: on an AMD B550 (VRAMShare) and an Intel Z390 (CUDA P2P, a reader's report) nothing arrived, and nothing said so. On an AMD X570 two RTX 3060s passed with CUDA P2P (a reader's report); VRAMShare has not run there yet. Keep at most one card there |
@@ -206,9 +207,10 @@ It is memory sharing, not CUDA P2P: CUDA itself still sees no peer access ([how 
 
 ## Problems and reports
 
-**Tell me how it went on your cards, working or not.** Every report goes into the compatibility table, and a failure
-saves the next owner of the same board an evening. Include the output of `python3 tools/which-setup.py --test --report`:
-it ends with a report of your machine in the shape of the results pages.
+**Tell me how it went on your cards, working or not.** Every report gets a file in [reports/](reports/README.md) and a
+row in the compatibility table, and a failure saves the next owner of the same board an evening. What to gather, and
+the command for each: [reports/TEMPLATE.md](reports/TEMPLATE.md). Include the output of
+`python3 tools/which-setup.py --test --report`: it ends with a report of your machine in that shape, with a file name.
 
 VRAMShare, the NCCL fork (it has no tracker of its own) and llama.cpp-vramshare:
 [this repository's issues](https://github.com/Cinderella-Man/vramshare/issues). CUDA P2P, the patched driver and the

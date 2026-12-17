@@ -8,8 +8,9 @@
   `python3 tools/which-setup.py` answers the same question for the cards and slots you really have.
 
 Each pair is a short row here and a section [further down](#each-pair-in-detail) with its numbers. This table only
-grows: a new pair, mine or a reader's, working or not, gets a row and a section. To add yours, see
-[the results page](results/README.md#add-your-machine).
+grows: a new pair, mine or a reader's, working or not, gets a row and a section here, and a file of its own in
+[reports](../reports/README.md), named after its hardware. To add yours, see
+[reports](../reports/README.md#add-your-machine).
 
 ## Find your answer
 
@@ -134,7 +135,7 @@ Ampere + Pascal, on driver 580, the GTX 1070 Ti in a chipset slot (PCIe 3.0 x4).
 
 - **VRAMShare: works.** Through the [CUDA layer](cuda-layer.md), llama.cpp's layer split with its prompts on the RTX
   3060 copied the GTX 1070 Ti's weights card to card, 3-5 % faster than through system RAM, perplexity unchanged
-  ([results](results/cuda-layer.md#rtx-3060--gtx-1070-ti-b550-nvidias-closed-driver-580-llamacpps-prompts-on-the-newer-card-works)).
+  ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060_gtx1070ti-chipset.md#rtx-3060--gtx-1070-ti-b550-nvidias-closed-driver-580-llamacpps-prompts-on-the-newer-card-works)).
   The GTX 1070 Ti shares a 256 MB window, so the RTX 3060 cannot map its larger blocks; the GTX 1070 Ti reads the RTX
   3060's memory instead (2.9 GB/s).
 - **CUDA P2P: not possible**: Pascal runs only on the closed driver 580, and CUDA refuses peer access between two
@@ -147,8 +148,8 @@ Volta + Turing (TU116), on driver 580, the GTX 1650 SUPER on a USB-cable x1 rise
 - **VRAMShare: works.** 0.21 / 0.21 GB/s (the riser's limit), 0 wrong, also with a V100 + RTX 3090 pair busy at the
   same time. NCCL through the fork runs with `readback`, its default ordering (the faster `release` let wrong data through
   here). llama.cpp's answers were identical to stock NCCL's
-  ([copies](results/copies.md#v100--gtx-1650-super-volta--turing-tu116-three-cards-in-one-machine),
-  [NCCL](results/nccl.md#three-generations-a-v100-a-gtx-1650-super-and-an-rtx-3090)).
+  ([copies](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_tesla-v100-32gb_rtx3090-chipset_gtx1650super-chipset-x1-riser.md#v100--gtx-1650-super-volta--turing-tu116-three-cards-in-one-machine),
+  [NCCL](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_tesla-v100-32gb_rtx3090-chipset_gtx1650super-chipset-x1-riser.md#three-generations-a-v100-a-gtx-1650-super-and-an-rtx-3090)).
 - **CUDA P2P: not possible**, as for the [Tesla V100 + RTX 3090](#tesla-v100--rtx-3090).
 
 ### GTX 750 Ti + RTX 3090
@@ -158,8 +159,8 @@ Maxwell + Ampere, on driver 580.
 - **VRAMShare: works.** 2.95 / 3.28 GB/s, 5.63 GB/s both ways, soak 20/20. The 750 Ti shares up to about 192 MiB
   (256 MB window). llama.cpp's Vulkan perplexity was identical. NCCL through the fork runs with `readback`, its default ordering (the
   faster `release` let wrong data through twice in about 50 runs)
-  ([copies](results/copies.md#gtx-750-ti--rtx-3090-maxwell--ampere-no-v100),
-  [NCCL](results/nccl.md#maxwell-a-gtx-750-ti-with-an-rtx-3090)).
+  ([copies](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_gtx750ti-chipset.md#gtx-750-ti--rtx-3090-maxwell--ampere-no-v100),
+  [NCCL](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_gtx750ti-chipset.md#maxwell-a-gtx-750-ti-with-an-rtx-3090)).
 - **CUDA P2P: not possible** on 580. With NVIDIA's `ForceP2P` key allowing reads and a patched `libcuda`, CUDA says
   it can, but enabling peer access fails in the driver both ways (no freeze with this card)
   ([how-it-works.md](how-it-works.md#nvidias-forcep2p-key-the-kernel-says-yes-cuda-still-says-no)).
@@ -179,7 +180,7 @@ Pascal, on driver 580 (closed modules), a dual-socket X99 with one card on each 
 - **VRAMShare: works, but slower than system RAM.** Copies 0.30 GB/s written and 0.95 GB/s read, against 11.4 GB/s
   through system RAM; llama.cpp's prompts 71 % slower. The fork keeps such a pair on system RAM by itself from release
   `.4` ([troubleshooting](troubleshooting.md#two-cards-on-two-cpu-sockets-slower-than-system-ram),
-  [the report](results/nccl.md#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram)).
+  [the report](../reports/2x-xeon_x99_2x-tesla-p40.md#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram)).
 - **CUDA P2P: not possible.** NVIDIA's driver refuses cards on two CPUs of this generation (`TNS`).
 - Both cards on one CPU of the same board: not tested.
 
@@ -191,7 +192,7 @@ Ada + Ampere, on driver 590.48.01 (closed modules), an MSI B650 board with the R
   right. The RTX 4090 writes into the RTX 3060 at 2.3 GB/s, against 6.6 GB/s the other way, so llama.cpp's prompts
   ran 19 % slower card to card. With `NCCL_VRAMSHARE_SPLIT_BYTES=auto` the fork kept every call on system RAM and
   lost nothing ([troubleshooting](troubleshooting.md#a-card-behind-an-am5-chipset-slower-than-system-ram),
-  [the report](results/nccl.md#rtx-4090--rtx-3060-behind-the-chipset-of-a-b650-board-works-slower-than-system-ram)).
+  [the report](../reports/ryzen5-7600_msi-b650-gaming-plus-wifi_rtx4090_rtx3060-chipset.md#rtx-4090--rtx-3060-behind-the-chipset-of-a-b650-board-works-slower-than-system-ram)).
 - **CUDA P2P: not possible.** CUDA refuses peer access between Ada and Ampere cards.
 - Both cards on CPU lanes, and the RTX 3060 fetching the RTX 4090's data itself: not tested.
 
@@ -204,7 +205,7 @@ Ampere, a reader's Core i9-10900KF with both cards in its CPU slots at PCIe 3.0 
   comes back as `0xffffffff`, without an error. With the NCCL fork's release `.6` (commit `2be69edb`): NCCL's exchanges 1.5 times as
   fast as through system RAM, llama.cpp's tensor split 11-13 % faster on prompts of a dense 27B model and 7 % on a
   mixture of experts, PyTorch training 6.5 % faster, every result right
-  ([the report](results/nccl.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only)).
+  ([the report](../reports/core-i9-10900kf_alienware-0n43jm_rtx3060_rtx3090.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only)).
   Release `.5` and older send such a pair through system RAM.
 - **CUDA P2P: not possible, on any driver.** CUDA's peer access needs reads. The patched driver refuses the pair, and
   forced to allow writes only it still gives no peer access. This holds for any two cards in two slots of an Intel Core
@@ -228,9 +229,9 @@ Ampere, on driver 615 (open modules).
 
 - **VRAMShare: works.**
   - llama.cpp with Qwen3.8-27B gives identical results, prompts +45 %
-    ([D5](results/copies.md#d5-three-rtx-3090s)).
+    ([D5](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090_rtx3090-chipset.md#d5-three-rtx-3090s)).
   - The NCCL fork ran on all three for four hours, every answer identical to stock NCCL, 6.37 trillion all-reduce
-    elements checked, 0 wrong ([results](results/nccl.md#three-rtx-3090s-on-driver-615-a-four-hour-stress)).
+    elements checked, 0 wrong ([results](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090_rtx3090-chipset.md#three-rtx-3090s-on-driver-615-a-four-hour-stress)).
   - Copies: 6.60 GB/s through a x4 chipset link, 13.1-13.2 GB/s between two x8 cards, all six directions at once for
     over an hour, 56 TB checked, 0 wrong.
 - **CUDA P2P: works** with the patched driver 615. Also in an outside report on an EPYC 7302, every card on CPU
@@ -246,11 +247,11 @@ Ampere + Turing.
   ([troubleshooting](troubleshooting.md#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives)).
 - **The same two cards on CPU lanes** (a bifurcation splitter): 3.30 GB/s both ways, 0 wrong, and the NCCL fork's
   ring over all three generations runs
-  ([copies](results/copies.md#v100--gtx-1650-super-volta--turing-tu116-three-cards-in-one-machine)).
+  ([copies](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_tesla-v100-32gb_rtx3090-chipset_gtx1650super-chipset-x1-riser.md#v100--gtx-1650-super-volta--turing-tu116-three-cards-in-one-machine)).
 - **CUDA P2P: not tested here.** On an Intel Z390, CUDA P2P between two chipset cards lost every write (outside
   report, [P2P guide issue #5](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/5)). On an
   AMD X570, two RTX 3060s behind the chipset passed CUDA P2P's integrity test both ways (outside report,
-  [the P2P guide's results](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/results/outside-reports.md#outside-report-three-rtx-3060s-two-chips-on-a-gigabyte-x570-ud));
+  [the P2P guide's results](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/reports/ryzen5-3600_gigabyte-x570-ud_rtx3060-ga104_rtx3060-ga106-chipset_rtx3060-ga104-chipset.md));
   VRAMShare has not run on that pair.
 
 ### P106-090s behind the PCIe switches of a mining board
@@ -298,10 +299,10 @@ An AMD card beside an NVIDIA card, on the test rig's B550 board, NVIDIA's closed
     what this card family needs: [RX 400/500](amd/rx-400-500.md)).
   - Both cards on one CPU slot through a splitter (PCIe 3.0 x4 each): both directions card to card with
     `XCCL_TRANSPORT=vram2`, the library's all-reduce up to a third faster than through system RAM, vLLM and training
-    at the same speed either way ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+    at the same speed either way ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470-splitter_rtx3080-12gb-splitter.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
   - Limits: the RX 470 must sit on CPU lanes (behind the chipset its memory is read at 0.55 GB/s); on a split slot it
     started only with the BIOS's Re-Size BAR on. No lookup program uses it yet: only the test programs ran
-    ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).
+    ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470_rtx3080-12gb-chipset.md#radeon-rx-470--rtx-3080-12-gb)).
 - **CUDA P2P: not possible.** CUDA does not run on AMD cards.
 
 ### Radeon RX 6800 XT + RTX 3080 12 GB
@@ -323,7 +324,7 @@ card family: [amd/rx-6000.md](amd/rx-6000.md).
     across both (tensor and pipeline parallel, the same tokens as the RX 6800 XT alone) only in a build of your own for
     this chip: Yi-1.5-6B at 49 tokens per second across both with PyTorch's TunableOp on (29 without it; llama.cpp:
     46-50)
-    ([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+    ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 - **CUDA P2P: not possible.** CUDA does not run on AMD cards.
 
 ### Radeon RX 6800 XT + RTX 3080 + Tesla V100 + RTX 2060
@@ -341,10 +342,10 @@ The RX 6800 XT pair's board and splitter with all four ports used, each card on 
 - **Every mix: works.** The RX 6800 XT with each combination of the three NVIDIA cards (seven mixes, two to four
   cards) passed the same checks: the bridge's test suite, PyTorch's distributed operations, DDP and FSDP2 with
   identical weights on every card, vLLM pipeline parallel across all the mix's cards; in each the AMD card wrote
-  straight into the NVIDIA cards' memory ([every mix](results/amd.md#four-cards-every-mix)).
+  straight into the NVIDIA cards' memory ([every mix](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter_tesla-v100-32gb-splitter_rtx2060-splitter.md#four-cards-every-mix)).
 - **Limits:** PyTorch's own pipelining needs one PyTorch version on every card; vLLM across the cards needs swap beside
   the machine's 8 GB of RAM
-  ([results](results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
+  ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter_tesla-v100-32gb-splitter_rtx2060-splitter.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
 
 ### Radeon RX 6800 XT + Radeon RX 470 + Tesla V100 + RTX 3080
 
@@ -359,21 +360,21 @@ splitter (2026-12-10).
   no link on two of the four ports. The RX 6800 XT works behind the chipset.
 - **Limits:** a DDP step with both AMD cards took three to four and a half times as long as with the RX 6800 XT alone;
   vLLM on the 4 GB RX 470 needs the small-card values
-  ([results](results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
+  ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-chipset_rx470-splitter_tesla-v100-32gb-splitter_rtx3080-12gb-splitter.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
 - **A GTX 750 Ti (Maxwell) in place of the V100: works.** Its six mixes with the RTX 3080 and the two AMD cards passed
   the same checks (no vLLM: it doesn't run on Maxwell); the AMD cards wrote straight into the GTX 750 Ti's memory too
-  ([results](results/amd.md#gtx-750-ti-rx-6800-xt-rx-470-rtx-3080)).
+  ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx750ti-splitter_rtx3080-12gb-splitter_rx6800xt-chipset_rx470-splitter.md#gtx-750-ti-rx-6800-xt-rx-470-rtx-3080)).
 - **A GTX 1070 Ti (Pascal) in place of the RTX 3080: works.** Four chip generations in one job (Maxwell, Pascal,
   Polaris, RDNA 2), the six mixes with the GTX 1070 Ti passed the same checks (no vLLM on Pascal or Maxwell)
-  ([results](results/amd.md#gtx-1070-ti-gtx-750-ti-rx-6800-xt-rx-470)).
+  ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-splitter_gtx750ti-splitter_rx6800xt-chipset_rx470-splitter.md#gtx-1070-ti-gtx-750-ti-rx-6800-xt-rx-470)).
 - **A GTX 1650 SUPER (Turing, GTX 16) in place of the GTX 750 Ti: works.** Its six mixes passed the same checks, and
   vLLM ran across it and the AMD cards in each, on 4 GB with the small-card values
-  ([results](results/amd.md#gtx-1650-super-gtx-1070-ti-rx-6800-xt-rx-470)).
+  ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1650super-splitter_gtx1070ti-splitter_rx6800xt-chipset_rx470-splitter.md#gtx-1650-super-gtx-1070-ti-rx-6800-xt-rx-470)).
 - **An RTX 2060 in place of the GTX 1070 Ti: works.** Its six mixes passed the same checks, vLLM across all four cards
   in the last; every NVIDIA card of this machine has now run beside both AMD cards
-  ([results](results/amd.md#rtx-2060-gtx-1650-super-rx-6800-xt-rx-470)).
+  ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx2060-splitter_gtx1650super-splitter_rx6800xt-chipset_rx470-splitter.md#rtx-2060-gtx-1650-super-rx-6800-xt-rx-470)).
 - **An RTX 3060 and an RTX 3090 beside both AMD cards: works.** All nine mixes of the four passed the same checks,
-  vLLM across every card of each ([results](results/amd.md#rtx-3060-rtx-3090-rx-6800-xt-rx-470)).
+  vLLM across every card of each ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060-splitter_rtx3090-splitter_rx6800xt-chipset_rx470-splitter.md#rtx-3060-rtx-3090-rx-6800-xt-rx-470)).
 
 ### Radeon AI PRO R9700 + RTX 3090 Ti
 
@@ -384,7 +385,7 @@ PCIe 4.0 x8; Ubuntu 26.04, NVIDIA's driver 620 open, Secure Boot on (2026-12-11)
   Ti's PCIe 4.0 x8 link being the limit; only the R9700's copy engine reads the RTX 3090 Ti's memory slowly (1.8 GB/s;
   its kernels read at 13). As storage for the RTX 3090 Ti's random reads the R9700's memory was as fast as system RAM.
   An RDNA 4 card needs `amdgpu_nv_peer` from 2026-12-11 on, which maps the NVIDIA card's memory uncached for it
-  ([results](results/amd.md#r9700-rtx-3090-ti)).
+  ([results](../reports/ryzen9-9950x_am5_radeon-ai-pro-r9700_rtx3090ti.md#r9700-rtx-3090-ti)).
 - **Not tested:** PyTorch, vLLM and llama.cpp across the pair.
 - **CUDA P2P: not possible.** CUDA does not run on AMD cards.
 
@@ -416,8 +417,8 @@ Other driver versions:
 
 | Your cards | Driver | Follow | Tested |
 |---|---|---|---|
-| Tesla V100 + a GeForce card (Volta + Ampere, Turing or Pascal), or two V100s; a Maxwell or Pascal card with a newer one | NVIDIA's driver 580 (the closed package: the open modules do not run Volta, Pascal or Maxwell) | [volta-dmabuf.md](volta-dmabuf.md) | **works**: V100 + RTX 3090, V100 + RTX 2060, V100 + GTX 1070 Ti, V100 + GTX 1650 SUPER ([three cards](results/copies.md#v100--gtx-1650-super-volta--turing-tu116-three-cards-in-one-machine)); two V100s; GTX 750 Ti + RTX 3090 ([Maxwell](results/copies.md#gtx-750-ti--rtx-3090-maxwell--ampere-no-v100)) |
-| Two or more cards of Turing or newer, any generations | Ubuntu's driver 615 (or 595) | [dmabuf-615.md](dmabuf-615.md) | **works**: RTX 2060 + RTX 3060; three RTX 3090s ([D5](results/copies.md#d5-three-rtx-3090s)) |
+| Tesla V100 + a GeForce card (Volta + Ampere, Turing or Pascal), or two V100s; a Maxwell or Pascal card with a newer one | NVIDIA's driver 580 (the closed package: the open modules do not run Volta, Pascal or Maxwell) | [volta-dmabuf.md](volta-dmabuf.md) | **works**: V100 + RTX 3090, V100 + RTX 2060, V100 + GTX 1070 Ti, V100 + GTX 1650 SUPER ([three cards](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_tesla-v100-32gb_rtx3090-chipset_gtx1650super-chipset-x1-riser.md#v100--gtx-1650-super-volta--turing-tu116-three-cards-in-one-machine)); two V100s; GTX 750 Ti + RTX 3090 ([Maxwell](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_gtx750ti-chipset.md#gtx-750-ti--rtx-3090-maxwell--ampere-no-v100)) |
+| Two or more cards of Turing or newer, any generations | Ubuntu's driver 615 (or 595) | [dmabuf-615.md](dmabuf-615.md) | **works**: RTX 2060 + RTX 3060; three RTX 3090s ([D5](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090_rtx3090-chipset.md#d5-three-rtx-3090s)) |
 | Another driver version (580 open modules, 590, 610, 620) | | [dmabuf-drivers.md](dmabuf-drivers.md) | 580 open modules **works**; 590, 610, 620: the change applies, not run |
 | Any of the above, for CUDA programs that exchange data through NCCL: llama.cpp's CUDA backend, PyTorch DDP, vLLM | the same as your cards' row | [nccl.md](nccl.md): the NCCL fork, a drop-in `libnccl.so.2` | **works**: GPT training 20-26 % faster than stock NCCL through system RAM (V100 + RTX 3090, RTX 2060 + V100), vLLM prompts +15-17 % (RTX 2060 + RTX 3090; V100 + RTX 3090 through volta-forever), three RTX 3090s for four hours with every answer identical to stock NCCL; where real CUDA P2P works too, as fast as P2P or faster ([with real CUDA P2P too](nccl.md#with-real-cuda-p2p-too-p2p-for-small-calls-read-mode-for-large-ones)) |
 | One model across both cards with llama.cpp | any of the above | [benchmarks/llama](../benchmarks/llama/README.md), [volta-dmabuf.md V6](volta-dmabuf.md#v6-llamacpp-tensor-parallel-with-an-all-reduce-through-shared-video-memory) | **works**: Qwen3.8-27B on V100 + RTX 3090, on RTX 2060 + RTX 3060 and on three RTX 3090s |

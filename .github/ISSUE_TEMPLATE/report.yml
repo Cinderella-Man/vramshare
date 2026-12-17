@@ -1,5 +1,5 @@
 name: Report your machine
-description: How it went on your cards, working or not. Every report gets a row in the compatibility table.
+description: How it went on your cards, working or not. Every report gets a file in reports/ and a row in the compatibility table.
 title: "Report: <your cards>, <your board>"
 labels: ["report"]
 body:
@@ -7,7 +7,8 @@ body:
     attributes:
       value: |
         Thank you. A failure is as useful as a success: it saves the next owner of the same board an evening.
-        Run this on the machine (it changes nothing, installs nothing) and paste its whole output below:
+        What to gather, and the command for each thing: [reports/TEMPLATE.md](https://github.com/Cinderella-Man/vramshare/blob/main/reports/TEMPLATE.md).
+        Most of it comes from one command (it changes nothing, installs nothing; it lists NVIDIA cards only):
 
         ```
         curl -sO https://raw.githubusercontent.com/Cinderella-Man/vramshare/main/tools/which-setup.py
@@ -16,20 +17,82 @@ body:
   - type: textarea
     id: which-setup
     attributes:
-      label: The output of which-setup.py --test --report
-      description: All of it. It names your cards, slots, board, CPU and versions; nothing else about you.
-      render: text
+      label: The report block of which-setup.py --test --report
+      description: Everything from "Report for an issue" down, with the [brackets] filled in. The output above that line names folders on your machine (your home folder, for example), so leave it out or look it over first.
+      render: markdown
+    validations:
+      required: true
+  - type: input
+    id: cpu
+    attributes:
+      label: CPU, and the number of sockets
+      placeholder: AMD Ryzen 9 3900X, one socket
+    validations:
+      required: true
+  - type: input
+    id: board
+    attributes:
+      label: Board (maker, model, chipset) and BIOS version
+      placeholder: MSI MPG B550 GAMING PLUS (B550), BIOS 1.E0
+    validations:
+      required: true
+  - type: textarea
+    id: cards
+    attributes:
+      label: Each card and its slot
+      description: Maker, model and memory of each card, AMD cards included; the slot it sits in (wired to the CPU, behind the chipset, behind a PCIe switch, on a splitter, riser, OCuLink cable or M.2 adapter); its link under load (PCIe 4.0 x16); its memory window.
+      placeholder: |
+        GPU 0: RTX 3090 24 GB, CPU slot, PCIe 4.0 x16, BAR1 32 GiB
+        GPU 1: Tesla V100 32 GB, chipset slot, PCIe 3.0 x4, BAR1 32 GiB
+    validations:
+      required: true
+  - type: checkboxes
+    id: topology
+    attributes:
+      label: In this machine
+      description: Tick what applies. Software cannot see a splitter, a riser or a cable, so this is the only place they show up.
+      options:
+        - label: a card behind the board's chipset
+        - label: two or more cards behind the same chipset
+        - label: a PCIe switch card (name its model below)
+        - label: a PCIe splitter, the slot split by bifurcation (x8/x8, x4/x4/x4/x4)
+        - label: a riser or a PCIe extension cable
+        - label: an OCuLink cable or an M.2-to-PCIe adapter
+        - label: two or more CPU sockets
+        - label: an AMD card
+  - type: input
+    id: hardware-extra
+    attributes:
+      label: The switch, splitter, riser or cable, and which card is on it
+      placeholder: a x4/x4/x4/x4 splitter in the CPU x16 slot, two cards on it
+  - type: input
+    id: driver
+    attributes:
+      label: Drivers, kernel, IOMMU
+      description: The NVIDIA driver version, and whether VRAMShare's nvidia-drm option is loaded; the NCCL fork's release if you used it; for an AMD card the kernel and ROCm version; iommu=pt or not.
+      placeholder: NVIDIA 580.178.04 with VRAMShare's nvidia-drm; NCCL fork v2.32.7-vramshare.7; kernel 7.0.0-48; iommu=pt
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - works
+        - works with limits
+        - does not work
+        - not sure yet
     validations:
       required: true
   - type: textarea
     id: ran
     attributes:
       label: What you ran, and what you saw
-      description: The program (llama.cpp, vLLM, PyTorch, a Vulkan program), its command or settings, and its numbers (tokens per second, ms per step) with and without VRAMShare, or the error line.
+      description: The copy test both ways (p2p_dmabuf's last lines, ALL OK and the speed). The program (llama.cpp, vLLM, PyTorch, a Vulkan program), its command or settings, and its numbers with and without VRAMShare in tokens per second or ms per step. Or the error line, and anything in sudo dmesg from the time of the run.
     validations:
       required: true
   - type: textarea
     id: extra
     attributes:
       label: Anything else
-      description: What went wrong on the way, risers or splitters, BIOS settings, other cards in the machine.
+      description: What went wrong on the way and what fixed it, the BIOS settings you changed, other cards in the machine.

@@ -68,8 +68,8 @@ that card's process.
   destination. A PCIe read cannot pass the writes before it.
 - **`release` lets wrong data through whenever a link that carries peer writes is slow, in this program or another
   one on the same machine**: a USB x1 [riser](glossary.md#riser-oculink-bifurcation-splitter), a port running at
-  2.5 GT/s ([tests](results/nccl.md#the-pair-check-and-readback-tests)). It did on a GTX 750 Ti behind a chipset
-  ([Maxwell](results/nccl.md#maxwell-a-gtx-750-ti-with-an-rtx-3090)). How it orders: every card writes its own data
+  2.5 GT/s ([tests](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-chipset_rtx2060-splitter_rtx3090-splitter_tesla-v100-32gb-splitter.md#the-pair-check-and-readback-tests)). It did on a GTX 750 Ti behind a chipset
+  ([Maxwell](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_gtx750ti-chipset.md#maxwell-a-gtx-750-ti-with-an-rtx-3090)). How it orders: every card writes its own data
   into the other, each copy followed by Vulkan's release of that memory to the other device. It reads nothing across.
 - **Use `release` only** where every card's link runs at 8 GT/s and
   [x4](glossary.md#pcie-slot-lanes-x4-x8-x16) or wider, and after the stale-step test

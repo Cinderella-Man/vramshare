@@ -271,11 +271,11 @@ Sections that were on this page, for older links:
 | <a id="the-change-one-opt-in-option-in-nvidia-drm"></a>The change: one opt-in option in nvidia-drm | [how-it-works.md](how-it-works.md#the-change-one-opt-in-option-in-nvidia-drm) |
 | <a id="nvidias-forcep2p-key-the-kernel-says-yes-cuda-still-says-no"></a>NVIDIA's ForceP2P key: the kernel says yes, CUDA still says no | [how-it-works.md](how-it-works.md#nvidias-forcep2p-key-the-kernel-says-yes-cuda-still-says-no) |
 | <a id="credits"></a>Credits | [how-it-works.md](how-it-works.md#credits) |
-| <a id="test-rigs"></a>Test rigs | [results/copies.md](results/copies.md#test-rigs) |
-| <a id="v5-results"></a>V5. Results | [results/copies.md](results/copies.md#v5-results) |
-| <a id="v100--rtx-2060-volta--turing"></a>V100 + RTX 2060 (Volta + Turing) | [results/copies.md](results/copies.md#v100--rtx-2060-volta--turing) |
-| <a id="v100--gtx-1070-ti-volta--pascal"></a>V100 + GTX 1070 Ti (Volta + Pascal) | [results/copies.md](results/copies.md#v100--gtx-1070-ti-volta--pascal) |
-| <a id="gtx-750-ti--rtx-3090-maxwell--ampere-no-v100"></a>GTX 750 Ti + RTX 3090 (Maxwell + Ampere), no V100 | [results/copies.md](results/copies.md#gtx-750-ti--rtx-3090-maxwell--ampere-no-v100) |
-| <a id="v100--gtx-1650-super-volta--turing-tu116-three-cards-in-one-machine"></a>V100 + GTX 1650 SUPER (Volta + Turing TU116), three cards in one machine | [results/copies.md](results/copies.md#v100--gtx-1650-super-volta--turing-tu116-three-cards-in-one-machine) |
+| <a id="test-rigs"></a>Test rigs | [results/copies.md](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_tesla-v100-32gb-chipset.md#test-rigs) |
+| <a id="v5-results"></a>V5. Results | [results/copies.md](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_tesla-v100-32gb-chipset.md#v5-results) |
+| <a id="v100--rtx-2060-volta--turing"></a>V100 + RTX 2060 (Volta + Turing) | [results/copies.md](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx2060_tesla-v100-32gb-chipset.md#v100--rtx-2060-volta--turing) |
+| <a id="v100--gtx-1070-ti-volta--pascal"></a>V100 + GTX 1070 Ti (Volta + Pascal) | [results/copies.md](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti_tesla-v100-32gb-chipset.md#v100--gtx-1070-ti-volta--pascal) |
+| <a id="gtx-750-ti--rtx-3090-maxwell--ampere-no-v100"></a>GTX 750 Ti + RTX 3090 (Maxwell + Ampere), no V100 | [results/copies.md](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_gtx750ti-chipset.md#gtx-750-ti--rtx-3090-maxwell--ampere-no-v100) |
+| <a id="v100--gtx-1650-super-volta--turing-tu116-three-cards-in-one-machine"></a>V100 + GTX 1650 SUPER (Volta + Turing TU116), three cards in one machine | [results/copies.md](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_tesla-v100-32gb_rtx3090-chipset_gtx1650super-chipset-x1-riser.md#v100--gtx-1650-super-volta--turing-tu116-three-cards-in-one-machine) |
 | <a id="on-a-board-that-does-not-carry-peer-traffic"></a>On a board that does not carry peer traffic | [troubleshooting.md](troubleshooting.md#on-a-board-that-does-not-carry-peer-traffic) |
 | <a id="not-tested-yet"></a>Not tested yet | [compatibility.md](compatibility.md#not-tested-yet) |

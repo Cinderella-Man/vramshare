@@ -188,7 +188,7 @@ Some machines take one more setting, each in its own section below:
 
 On the Tesla V100 + RTX 3090 these changes matter more than the fork. With stock NCCL they raise 2048-token prompts
 from 720 to about 975 tokens/s. The fork with `NCCL_VRAMSHARE_ORDER=release` adds about 5 % on top
-([results](results/nccl.md#tesla-v100--rtx-3090-all-reduce-and-llamacpp)).
+([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_tesla-v100-32gb-chipset.md#tesla-v100--rtx-3090-all-reduce-and-llamacpp)).
 
 They are four changes to llama.cpp's tensor parallelism, carried by the copy pinned as `tools/llama.cpp`. They are for
 cards linked through system RAM or a slow slot. They change nothing unless their settings are on, and they help with
@@ -355,7 +355,7 @@ one: it is a layer in front of NVIDIA's `libcuda` that adapts CUDA 13 programs' 
 **What the fork gains there:** on the Tesla V100 + RTX 3090, with volta-forever's `main`, the fork was +15.6 % on
 prompts and +7 % at batch-32 decode and in `vllm serve` against stock NCCL, with the same answers. With `main`, one
 process tree was as fast as one process per card, prefill about 1 % faster
-([results](results/nccl.md#vllm-on-a-tesla-v100-through-volta-forever)). Both ways of starting it were tested on that
+([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_tesla-v100-32gb-splitter_rtx3090-splitter_rtx2060-chipset.md#vllm-on-a-tesla-v100-through-volta-forever)). Both ways of starting it were tested on that
 pair, both cards on CPU ports of a [split slot](glossary.md#riser-oculink-bifurcation-splitter), with NVIDIA's closed
 580.178.04 and vLLM 0.34 with its CUDA 13 PyTorch: volta-forever's `main` at `2cd5e9b` on 2026-12-01, v0.1.6
 (`3acad54`) on 2026-11-29. The fork's pair check and read mode work as they do otherwise: vLLM's workers are a
@@ -454,7 +454,7 @@ CARDS="nvidia:0 nvidia:1 nvidia:2 amd:0" CUDA_PY_1=tools/amd/nccl-bridge/example
 ```
 
 Tested 2026-12-10 with an RTX 2060, a V100 (`nvidia:1`), an RTX 3080 and a Radeon RX 6800 XT: pipeline parallel, every
-prompt's tokens the same as one card's ([results](results/amd.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
+prompt's tokens the same as one card's ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter_tesla-v100-32gb-splitter_rtx2060-splitter.md#four-cards-rx-6800-xt-rtx-3080-tesla-v100-rtx-2060)).
 
 ### Limits with one process per GPU
 
@@ -608,7 +608,7 @@ export NCCL_VRAMSHARE_CHANNEL_MIX=1:3 NCCL_MIN_NCHANNELS=4 NCCL_MAX_NCHANNELS=4
 ```
 
 On four cards on CPU lanes, this made the fork about 6 % faster than stock NCCL
-([results](results/nccl.md#both-routes-at-once-on-cpu-lanes)). The four were a GTX 1070 Ti, an RTX 2060, an RTX 3090
+([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-chipset_rtx2060-splitter_rtx3090-splitter_tesla-v100-32gb-splitter.md#both-routes-at-once-on-cpu-lanes)). The four were a GTX 1070 Ti, an RTX 2060, an RTX 3090
 and a Tesla V100. Without the setting, the card-to-card route alone was slower than stock NCCL on three or more such
 cards.
 
@@ -632,7 +632,7 @@ than any NCCL on such a machine:
   at its usual speed; the "26-37 %" given here before compared with slow NCCL starts
   ([the P2P guide's correction](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/benchmarks/vllm/README.md#correction-2026-12-14-the-first-two-columns-are-mostly-slow-starts)). The released fork under it changed nothing there (within 0.3 %). With vLLM's own all-reduce
   off and the fork carrying every sum, vLLM was 5-21 % slower than with it on
-  ([the report](results/nccl.md#two-rtx-3090s-with-cuda-p2p-vllms-own-all-reduce-against-the-fork-keep-vllms-own-all-reduce-on)).
+  ([the report](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090.md#two-rtx-3090s-with-cuda-p2p-vllms-own-all-reduce-against-the-fork-keep-vllms-own-all-reduce-on)).
 - **A card in a chipset slot, or two different chips: pass `--disable-custom-all-reduce`.** In that kernel both cards
   read each other's memory at once. On the P2P guide's test rig (a B550, two different Turing chips, one behind the
   chipset) that reset the whole machine
@@ -798,7 +798,7 @@ settings. Numbers: [results/nccl.md](results/nccl.md#release-4-final).
 - **An Intel Core CPU: writes only, and no gain in Strata.** The fork's write-only route ran on one such machine, an
   RTX 3060 + RTX 3090 on a Core i9-10900KF: 1.5x NCCL, every result right. Strata's split engine gained nothing
   there: it streams a large model from system RAM through the same slots in every prompt
-  ([the report](results/nccl.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only)).
+  ([the report](../reports/core-i9-10900kf_alienware-0n43jm_rtx3060_rtx3090.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only)).
 - **Tested on**: a Tesla V100 + RTX 3090 and a GTX 750 Ti + RTX 3090 on NVIDIA's closed 580, a V100 + GTX 1650 SUPER,
   and rings over three, four and five generations on 580 (Maxwell, Pascal, Volta, Turing, Ampere). Three RTX 3090s on
   driver 615 ran for four hours. One process per GPU ran on three RTX 3090s (615) and on a V100 + RTX 3090 + RTX 2060
@@ -812,11 +812,11 @@ Sections that were on this page, for older links:
 
 | Section | Now in |
 |---|---|
-| <a id="results"></a>Results | [results/nccl.md](results/nccl.md#tesla-v100--rtx-3090-all-reduce-and-llamacpp) |
+| <a id="results"></a>Results | [results/nccl.md](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_tesla-v100-32gb-chipset.md#tesla-v100--rtx-3090-all-reduce-and-llamacpp) |
 | <a id="training-a-gpt-model-pytorch-ddp"></a>Training a GPT model (PyTorch DDP) | [results/nccl.md](results/nccl.md#training-a-gpt-model-pytorch-ddp) |
-| <a id="maxwell-a-gtx-750-ti-with-an-rtx-3090"></a>Maxwell: a GTX 750 Ti with an RTX 3090 | [results/nccl.md](results/nccl.md#maxwell-a-gtx-750-ti-with-an-rtx-3090) |
-| <a id="three-rtx-3090s-on-driver-615-a-four-hour-stress"></a>Three RTX 3090s on driver 615: a four-hour stress | [results/nccl.md](results/nccl.md#three-rtx-3090s-on-driver-615-a-four-hour-stress) |
-| <a id="the-v100--rtx-3090-with-the-slots-swapped"></a>The V100 + RTX 3090 with the slots swapped | [results/nccl.md](results/nccl.md#the-v100--rtx-3090-with-the-slots-swapped) |
-| <a id="three-generations-a-v100-a-gtx-1650-super-and-an-rtx-3090"></a>Three generations: a V100, a GTX 1650 SUPER and an RTX 3090 | [results/nccl.md](results/nccl.md#three-generations-a-v100-a-gtx-1650-super-and-an-rtx-3090) |
+| <a id="maxwell-a-gtx-750-ti-with-an-rtx-3090"></a>Maxwell: a GTX 750 Ti with an RTX 3090 | [results/nccl.md](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_gtx750ti-chipset.md#maxwell-a-gtx-750-ti-with-an-rtx-3090) |
+| <a id="three-rtx-3090s-on-driver-615-a-four-hour-stress"></a>Three RTX 3090s on driver 615: a four-hour stress | [results/nccl.md](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090_rtx3090-chipset.md#three-rtx-3090s-on-driver-615-a-four-hour-stress) |
+| <a id="the-v100--rtx-3090-with-the-slots-swapped"></a>The V100 + RTX 3090 with the slots swapped | [results/nccl.md](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_tesla-v100-32gb_rtx3090-chipset.md#the-v100--rtx-3090-with-the-slots-swapped) |
+| <a id="three-generations-a-v100-a-gtx-1650-super-and-an-rtx-3090"></a>Three generations: a V100, a GTX 1650 SUPER and an RTX 3090 | [results/nccl.md](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_tesla-v100-32gb_rtx3090-chipset_gtx1650super-chipset-x1-riser.md#three-generations-a-v100-a-gtx-1650-super-and-an-rtx-3090) |
 | <a id="safe-by-default-every-pair-checked-readback-everywhere"></a>Safe by default: every pair checked, `readback` everywhere | [nccl-reference.md](nccl-reference.md#safe-by-default-every-pair-checked-readback-everywhere) |
 | <a id="how-it-works"></a>How it works | [nccl-reference.md](nccl-reference.md#how-it-works) |

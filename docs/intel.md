@@ -97,7 +97,7 @@ clean, with no error in the kernel log.
   yet.
 - **One chat stream** gains little: the cards exchange too little.
 
-The full report: [results/nccl.md](results/nccl.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only).
+The full report: [results/nccl.md](../reports/core-i9-10900kf_alienware-0n43jm_rtx3060_rtx3090.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only).
 
 ## Set it up
 

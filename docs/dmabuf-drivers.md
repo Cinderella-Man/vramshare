@@ -89,5 +89,5 @@ Sections that were on this page, for older links:
 | Section | Now in |
 |---|---|
 | <a id="results"></a>Results | [results/copies.md](results/copies.md#every-driver-one-table) |
-| <a id="llamacpp-on-each-driver"></a>llama.cpp on each driver | [results/llama-vulkan.md](results/llama-vulkan.md#llamacpp-on-each-driver) |
+| <a id="llamacpp-on-each-driver"></a>llama.cpp on each driver | [results/llama-vulkan.md](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060_rtx2060-chipset.md#llamacpp-on-each-driver) |
 | <a id="not-tested-yet"></a>Not tested yet | [compatibility.md](compatibility.md#not-tested-yet) |

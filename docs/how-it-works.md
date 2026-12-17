@@ -197,7 +197,7 @@ the same patched `libcuda` copy:
   `libcuda` keeps saying NO.
 
 So there is no CUDA P2P between a GTX 750 Ti (Maxwell) and an RTX 3090 (Ampere) on 580 either; the memory sharing
-works for that pair ([the results](results/copies.md#gtx-750-ti--rtx-3090-maxwell--ampere-no-v100)).
+works for that pair ([the results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_gtx750ti-chipset.md#gtx-750-ti--rtx-3090-maxwell--ampere-no-v100)).
 
 ## Where the code lives
 

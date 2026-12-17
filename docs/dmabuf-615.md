@@ -256,7 +256,7 @@ Sections that were on this page, for older links:
 |---|---|
 | <a id="what-changed-from-the-580-version"></a>What changed from the 580 version | [how-it-works.md](how-it-works.md#what-changed-from-the-580-version) |
 | <a id="credits"></a>Credits | [how-it-works.md](how-it-works.md#credits) |
-| <a id="test-rig"></a>Test rig | [results/copies.md](results/copies.md#test-rig) |
-| <a id="d5-three-rtx-3090s"></a>D5. Three RTX 3090s | [results/copies.md](results/copies.md#d5-three-rtx-3090s) |
-| <a id="results"></a>Results | [results/copies.md](results/copies.md#copies-on-driver-615) |
+| <a id="test-rig"></a>Test rig | [results/copies.md](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060_rtx2060-chipset.md#test-rig) |
+| <a id="d5-three-rtx-3090s"></a>D5. Three RTX 3090s | [results/copies.md](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090_rtx3090-chipset.md#d5-three-rtx-3090s) |
+| <a id="results"></a>Results | [results/copies.md](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060_rtx2060-chipset.md#copies-on-driver-615) |
 | <a id="not-tested-yet"></a>Not tested yet | [compatibility.md](compatibility.md#not-tested-yet) |

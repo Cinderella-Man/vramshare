@@ -178,7 +178,7 @@ is known per board:
 not.
 
 **How it was found:** tested on the P106-090 mining board from
-[pascal-and-volta.md](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/pascal-and-volta.md#the-test-on-a-mining-box-the-driver-said-yes-the-hardware-said-no):
+[pascal-and-volta.md](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/reports/celeron-3865u_sunrise-point-lp_8x-p106-090-asm1184e_p106-090-chipset.md):
 a Celeron 3865U (Intel Sunrise Point-LP chipset), nine P106-090 behind two ASMedia ASM1184e switches, the IOMMU
 translated, driver 580.178.04, with `nvidia-drm` built from [V2](volta-dmabuf.md#v2-build-nvidia-drm-with-the-option)'s
 steps. Writes only (`NO_READ=1`), 64 MiB, both directions:
@@ -219,7 +219,7 @@ card's memory crawl there, and reads are only a little faster. Newer Xeons (UPI,
 and two-socket AMD EPYC boards have not been measured.
 
 **How it was found:** an outside report
-([the results](results/nccl.md#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram)): two
+([the results](../reports/2x-xeon_x99_2x-tesla-p40.md#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram)): two
 Tesla P40s, one on each CPU of a dual-socket X99. VRAMShare wrote into the other card at 0.30 GB/s and read at
 0.95 GB/s, against 11.4 GB/s through system RAM. CUDA P2P forced across four Xeon E7 v4 CPUs of an HP DL580, with the
 P2P guide's driver, moved the same: 0.24 GB/s writing, 1.3 GB/s reading. The fork's check now refuses a pair whose
@@ -256,7 +256,7 @@ access needs both, so CUDA P2P is impossible there on any driver.
 reads, `NCCL_P2P_READ_ENABLE=1`): every read then returns wrong data, silently.
 
 **Where it was found:** a reader's Core i9-10900KF with an RTX 3060 + RTX 3090 in its two CPU slots
-([the report](results/nccl.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only)), and
+([the report](../reports/core-i9-10900kf_alienware-0n43jm_rtx3060_rtx3090.md#rtx-3060--rtx-3090-on-the-two-cpu-slots-of-a-core-i9-10900kf-works-writes-only)), and
 earlier an outside report on a Core i7-11700K.
 
 ## An Intel Core CPU: the NCCL fork goes through system RAM
@@ -308,7 +308,7 @@ System RAM does not take that path.
 **Cause:** an X870 board, the same chipset generation, showed the same split with CUDA P2P and the IOMMU in
 passthrough: 2.24 against 6.42 GB/s ([its report](https://github.com/noon-at-cgn/geforce-dynbar1-p2p/issues/10)). So it comes from the chipset, not from the driver or
 VRAMShare. On an X570 board the same layout ran faster card to card than through system RAM
-([the report](results/nccl.md#rtx-4090--rtx-3060-behind-the-chipset-of-a-b650-board-works-slower-than-system-ram)).
+([the report](../reports/ryzen5-7600_msi-b650-gaming-plus-wifi_rtx4090_rtx3060-chipset.md#rtx-4090--rtx-3060-behind-the-chipset-of-a-b650-board-works-slower-than-system-ram)).
 
 ## The machine resets: `data fabric sync flood`
 
@@ -490,7 +490,7 @@ Expected: the program finds the NVIDIA card. The same holds in a container ([NCC
 
 **How it was found:** a reader's Radeon AI PRO R9700 + RTX 3090 Ti on Ubuntu 26.04 with driver 620 and no desktop,
 2026-12-11: NVIDIA's Vulkan driver failed until `libegl1` was installed; `libnvidia-gl-620` does not pull it in
-([report](results/amd.md#r9700-rtx-3090-ti)).
+([report](../reports/ryzen9-9950x_am5_radeon-ai-pro-r9700_rtx3090ti.md#r9700-rtx-3090-ti)).
 
 ## Vulkan: the kernel log fills with `dmaAllocMapping_GM107: can't alloc VA space`
 
@@ -790,8 +790,8 @@ failed, is not known.
 Gen3 and two at Gen2, all with Re-Size BAR off; then two with it on, both of which worked (2026-12-07 and 2026-12-09).
 On 2026-12-10, beside a Tesla V100, an RTX 3080 and a Radeon RX 6800 XT on the same splitter: no link on ports 1 and
 2 in four boots, the card itself fine (its fan ran, and it came up in the chipset slot and then on port 4). It came up at
-x16 in the same slot with the lane setting at "Auto" ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb), and
-[on the split slot](results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+x16 in the same slot with the lane setting at "Auto" ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470_rtx3080-12gb-chipset.md#radeon-rx-470--rtx-3080-12-gb), and
+[on the split slot](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470-splitter_rtx3080-12gb-splitter.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 
 <a id="two-amd-cards-of-two-families-a-rank-finds-no-card-or-the-bridge-does-not-load"></a>
 ## Two AMD cards of two families: a rank finds no card, or the bridge does not load
@@ -816,7 +816,7 @@ built for.
 
 **How it was found:** the test rig, 2026-12-10, a Radeon RX 470 and an RX 6800 XT beside an RTX 3080: each message
 in turn, then every check right on all three cards
-([results](results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
+([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-chipset_rx470-splitter_tesla-v100-32gb-splitter_rtx3080-12gb-splitter.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
 
 <a id="an-rx-400500-card-is-missing-from-pytorch-and-rocm-pci-rejects-atomics"></a>
 ## An RX 400/500 card is missing from PyTorch and ROCm: PCI rejects atomics
@@ -837,7 +837,7 @@ not need them and works in the same slot.
 
 **How it was found:** the test rig's B550 board, 2026-12-10: an RX 470 in the chipset slot was skipped; on a CPU port
 of the splitter in the next boot it was added. The RX 6800 XT in the same chipset slot was added
-([results](results/amd.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
+([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-chipset_rx470-splitter_tesla-v100-32gb-splitter_rtx3080-12gb-splitter.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)).
 
 ## The NVIDIA card's copies into an AMD card's memory run at system-RAM speed
 
@@ -857,7 +857,7 @@ of the kernel reserved for GPL-licensed drivers can set it. NVIDIA's closed driv
 `amdgpu_nv_peer` sets the flag for NVIDIA cards; `amdgpu` still checks that the two cards can reach each other.
 
 **How it was found:** an RTX 3080 importing a Radeon RX 470's memory on NVIDIA's closed driver 580, 2026-12-07
-([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).
+([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470_rtx3080-12gb-chipset.md#radeon-rx-470--rtx-3080-12-gb)).
 
 ## An AMD card cannot use an NVIDIA card's memory: `Not enough memory for command submission`
 
@@ -888,8 +888,8 @@ at a time, or use a machine with more RAM. `amdgpu.gttsize` raises the limit, bu
 not on a small machine.
 
 **How it was found:** a Radeon RX 470 importing an RTX 3080's memory on NVIDIA's closed driver 580, 2026-12-07
-([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)); in llama.cpp the same day, after a reboot that brought
-NVIDIA's module back ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)). The
+([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470_rtx3080-12gb-chipset.md#radeon-rx-470--rtx-3080-12-gb)); in llama.cpp the same day, after a reboot that brought
+NVIDIA's module back ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470_rtx3080-12gb-chipset.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)). The
 `llama-perplexity` case: an RTX 3080 + Radeon RX 6800 XT, Qwen3.8-27B, 2026-12-10, on both the current patch and the
 older llama.cpp copy. The GTT case: a Radeon RX 6800 XT importing an RTX 3090's memory on a machine with 8 GB of RAM,
 2026-12-11: 3 GiB worked, 3.5 and 4 GiB did not.
@@ -908,7 +908,7 @@ AMD card behind the chipset, for one), so a single job of tens of gigabytes pass
 
 **How it was found:** a Radeon RX 6800 XT behind the chipset copying 2 GiB into an RTX 3090's memory eleven times in
 one job (`xv_dmabuf` before that change), 2026-12-11. An RX 470 froze the whole machine in a 1 GiB copy into an RTX
-3080 ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)): likely the same limit, not
+3080 ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470-splitter_rtx3080-12gb-splitter.md#radeon-rx-470--rtx-3080-12-gb-both-cards-on-cpu-lanes)): likely the same limit, not
 retried.
 
 ## Reading an AMD card behind the chipset: about 0.5 GB/s
@@ -925,7 +925,7 @@ of system RAM.
 **Cause:** the chipset path limits how many reads can be on their way at once: about 2.4 KB at 4.5 microseconds each.
 
 **How it was found:** a Radeon RX 470 in the test rig's chipset slot, an RTX 3080 on CPU lanes, then the two swapped,
-2026-12-07 ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb)).
+2026-12-07 ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470_rtx3080-12gb-chipset.md#radeon-rx-470--rtx-3080-12-gb)).
 
 ## llama.cpp with an AMD card: generation crawls at about 5 tokens a second
 
@@ -945,7 +945,7 @@ only about 6 GB free on the idle RTX 3080, so the RX 470 got about 40 % of the m
 known yet.
 
 **How it was found:** an RTX 3080 and a Radeon RX 470, Qwen3.8-27B, 2026-12-07: 5 tokens per second without `-ts`,
-28 with `-ts 11,2` ([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
+28 with `-ts 11,2` ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470_rtx3080-12gb-chipset.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
 
 ## llama.cpp tensor parallel with an AMD card: generation falls to a third after a long prompt
 
@@ -969,7 +969,7 @@ bug was [issue #33332](https://github.com/ggml-org/llama.cpp/issues/33332).
 
 **How it was found:** an RTX 3080 and a Radeon RX 6800 XT, Yi-1.5-6B f16, 2026-12-10: after a 3,000-token prompt in
 `llama-server`, 16 tokens per second without the patch, 47 with it, 47-48 with llama.cpp's fix; `bpftrace` showed the driver's page checks taking
-over half of each second ([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+over half of each second ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 Earlier comparisons with the Radeon RX 470 measured stock tensor parallel with this bug.
 
 ## vLLM on a Radeon RX 6000 generates at a third of llama.cpp's speed
@@ -989,7 +989,7 @@ for this chip, and rocBLAS's are used.
 
 **How it was found:** an RX 6800 XT, 2026-12-10: a profile put 95 % of the time in `aten::mm`; with TunableOp,
 Yi-1.5-6B generated 30 tokens per second alone (11 before) and 49 across an RTX 3080 and this card (29 before), with
-the same tokens ([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+the same tokens ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 
 ## The machine runs out of memory when a model sits idle on an AMD card
 
@@ -1016,7 +1016,7 @@ card awake there too.
 **How it was found:** a Radeon RX 6800 XT 16 GB on a machine with 8 GB of RAM, Qwen3.8-27B (10-14 GB on the card) in
 llama.cpp, 2026-12-09: the machine stopped answering twice; with the card awake the same runs went through, and a
 0.6 GB model showed the move: 687 MiB from video memory to system RAM 5 seconds after it went idle
-([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
+([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).
 
 ## Wrong results card to card with an RX 6000 or newer
 
@@ -1042,9 +1042,9 @@ or Radeon AI PRO R9700). Then the test passes on every route.
 
 **How it was found:** a Radeon RX 6800 XT with an RTX 3080, 2026-12-09: 61 to 189 of the test's 1,106 checks failed on
 `vram` and `vram2`, 0 on `host`; with the uncached mapping 0 on every route
-([results](results/amd.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)). An RX 400/500 does not need it.
+([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)). An RX 400/500 does not need it.
 A reader's Radeon AI PRO R9700 (RX 9000 family) showed the same until the module covered that family too
-(2026-12-11, [report](results/amd.md#r9700-rtx-3090-ti)).
+(2026-12-11, [report](../reports/ryzen9-9950x_am5_radeon-ai-pro-r9700_rtx3090ti.md#r9700-rtx-3090-ti)).
 
 ## PyTorch 2.15 beside an older PyTorch: both sides wait at the start
 
@@ -1076,7 +1076,7 @@ round each exported buffer up to a multiple of 65,536 bytes.
 **How it was found:** an RTX 3080 importing a Radeon RX 470's buffers on NVIDIA's closed driver 580, 2026-12-07:
 16, 32, 80 and 132 KiB refused, 64, 128, 192 KiB and 2 MiB imported. The other way, the AMD card importing the NVIDIA
 card's memory, took any size
-([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
+([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470_rtx3080-12gb-chipset.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
 
 ## The machine freezes while llama.cpp loads a model larger than the cards and RAM
 
@@ -1093,7 +1093,7 @@ memory cap: `sudo systemd-run --scope -p MemoryMax=6G -p MemorySwapMax=0 ...`; i
 
 **How it was found:** Qwen3.8-27B UD-Q5_K_S (17.5 GiB) on an RTX 3080 alone with 8 GB of RAM, 2026-12-07: twice
 unreachable for about 15 minutes. With a Radeon RX 470 holding part of it, it ran
-([results](results/amd.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
+([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470_rtx3080-12gb-chipset.md#radeon-rx-470--rtx-3080-12-gb-one-model-across-both-cards-llamacpp)).
 
 ## PyTorch or vLLM across an NVIDIA and an AMD card stops or fails
 
@@ -1140,7 +1140,7 @@ bridge ([the steps](amd.md#pytorch-and-vllm-across-both-cards)):
   This project's RX 400/500 image has the same change for its chip already.
 
 **How it was found:** an RTX 3080 and a Radeon RX 470 on the test machine, 2026-12-09
-([report](results/amd.md#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards)); the tensor-parallel stop
+([report](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx470_rtx3080-12gb-chipset.md#radeon-rx-470--rtx-3080-12-gb-pytorch-and-vllm-across-both-cards)); the tensor-parallel stop
 with an RTX 3080 and a Radeon RX 6800 XT (vLLM 0.35 built for `gfx1030`), 2026-12-10.
 
 ## CUDA 12 on Ubuntu 26.04: `unsupported GNU version` or `exception specification is incompatible`
@@ -1169,7 +1169,7 @@ grep -c 'noexcept (true);' $f
 ```
 
 Expected: `6`. The build then goes through. Found building llama.cpp for a GTX 1070 Ti
-([results](results/cuda-layer.md#rtx-3060--gtx-1070-ti-b550-nvidias-closed-driver-580-llamacpps-prompts-on-the-newer-card-works)).
+([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060_gtx1070ti-chipset.md#rtx-3060--gtx-1070-ti-b550-nvidias-closed-driver-580-llamacpps-prompts-on-the-newer-card-works)).
 
 <a id="a-build-or-vllms-first-start-picks-ubuntus-older-cuda-124"></a>
 ## A build or vLLM's first start picks Ubuntu's older CUDA 12.4
@@ -1209,4 +1209,4 @@ Check: `ldd` on `libggml-cuda.so` lists `libcudart.so.13`. Or remove Ubuntu's 12
 
 **How it was found:** on the test rig, building llama.cpp and starting vLLM 0.34.0 for an RTX 3060 + RTX 3090
 measurement of CUDA P2P (the P2P guide's
-[report](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/results/setups.md#rtx-3060--rtx-3090)).
+[report](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060_rtx3090-chipset.md)).
