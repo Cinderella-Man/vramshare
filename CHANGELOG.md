@@ -10,6 +10,10 @@
 - `tools/which-setup.py` names the CUDA P2P guide's chip shim, with its values, for two different RTX 30 chips too
   (an RTX 3060 on the GA106 with one on the GA104, in a reader's report there), as it did for Turing and RTX 50. The
   README's picture adds the shim to the one-generation path of full CUDA P2P. The same files as the P2P guide's.
+- The README's picture: the shim line says it worked on an RTX 3060 with an RTX 3090 too, on my test rig, where the
+  pair passed the CUDA P2P guide's integrity test with `P2P_CHIP_IMPL_MAP=0x170:0x6:0x2` (the map `which-setup.py`
+  prints for it).
+- Troubleshooting: [a build or vLLM's first start picks Ubuntu's older CUDA 12.4](docs/troubleshooting.md#a-build-or-vllms-first-start-picks-ubuntus-older-cuda-124).
 
 ## 2026-12-16
 

@@ -47,6 +47,7 @@
 | An NVIDIA card's Vulkan import of an AMD card's buffer fails: `VK_ERROR_OUT_OF_DEVICE_MEMORY` (`ErrorOutOfDeviceMemory`) | [The NVIDIA card cannot import an AMD buffer](#the-nvidia-card-cannot-import-an-amd-buffer-vk_error_out_of_device_memory) |
 | llama.cpp's tensor parallel with VRAMShare: `radv/amdgpu: Not enough memory for command submission.`, then `device lost on Vulkan0` | [An AMD card cannot use an NVIDIA card's memory](#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission) |
 | The machine stops answering for many minutes while llama.cpp loads a big model, then llama.cpp is killed (exit 137) | [The machine freezes while llama.cpp loads a model larger than the cards and RAM](#the-machine-freezes-while-llamacpp-loads-a-model-larger-than-the-cards-and-ram) |
+| vLLM's first start fails with `nvcc fatal : Unknown option '--compress-mode=size'`; a CMake build stops at `ptxas fatal : Value 'sm_52'`; a build uses `libcudart.so.12` although CUDA 13 is installed | [A build or vLLM's first start picks Ubuntu's older CUDA 12.4](#a-build-or-vllms-first-start-picks-ubuntus-older-cuda-124) |
 
 The problems on the hardware side are the same as for [CUDA P2P](glossary.md#p2p-peer-to-peer-peer-access), NVIDIA's
 own way for one card to reach another card's memory: a board that does not carry traffic between cards, a chipset
@@ -1169,3 +1170,43 @@ grep -c 'noexcept (true);' $f
 
 Expected: `6`. The build then goes through. Found building llama.cpp for a GTX 1070 Ti
 ([results](results/cuda-layer.md#rtx-3060--gtx-1070-ti-b550-nvidias-closed-driver-580-llamacpps-prompts-on-the-newer-card-works)).
+
+<a id="a-build-or-vllms-first-start-picks-ubuntus-older-cuda-124"></a>
+## A build or vLLM's first start picks Ubuntu's older CUDA 12.4
+
+**You see:** one of these, on a machine with NVIDIA's CUDA 13 toolkit in `/usr/local/cuda-13.5`:
+
+- vLLM's first start stops with `RuntimeError: Engine core initialization failed`. Further up its log, FlashInfer's
+  build of its `sampling` code runs `/usr/bin/nvcc` and fails with `nvcc fatal   : Unknown option
+  '--compress-mode=size'`.
+- CMake stops while it checks the CUDA compiler: `ptxas fatal : Value 'sm_52' is not defined for option 'gpu-name'`,
+  with `Compiler: /usr/bin/nvcc`.
+- Or the build goes through, but `ldd` shows the program using `libcudart.so.12` and `libcublas.so.12` from
+  `/usr/lib/x86_64-linux-gnu`, where CUDA 13.5's are `.so.13` in `/usr/local/cuda-13.5`.
+
+**What it means:** Ubuntu's own `nvidia-cuda-toolkit` package (CUDA 12.4) is installed beside CUDA 13. Its `nvcc` sits
+in `/usr/bin` and its libraries in the system's library folder, where builds look first. To check:
+
+```bash
+dpkg -l nvidia-cuda-toolkit | grep ^ii; /usr/bin/nvcc --version | tail -1
+```
+
+**What to do:** point everything at CUDA 13. For vLLM, in the shell that starts it:
+
+```bash
+export CUDA_HOME=/usr/local/cuda-13.5 PATH=/usr/local/cuda-13.5/bin:$PATH
+```
+
+For a CMake build (llama.cpp), start from an empty build folder and add both of these:
+
+```bash
+-DCUDAToolkit_ROOT=/usr/local/cuda-13.5 -DCMAKE_CUDA_COMPILER=/usr/local/cuda-13.5/bin/nvcc
+```
+
+Check: `ldd` on `libggml-cuda.so` lists `libcudart.so.13`. Or remove Ubuntu's 12.4 if nothing else needs it:
+`sudo apt remove nvidia-cuda-toolkit`. (Building the NCCL fork with Ubuntu's toolkit on purpose is a different case:
+[nccl.md](nccl.md) has its settings.)
+
+**How it was found:** on the test rig, building llama.cpp and starting vLLM 0.34.0 for an RTX 3060 + RTX 3090
+measurement of CUDA P2P (the P2P guide's
+[report](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/results/setups.md#rtx-3060--rtx-3090)).
