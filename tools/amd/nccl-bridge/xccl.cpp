@@ -1,6 +1,9 @@
 // xccl: an NCCL-API library for one NVIDIA card + one AMD card in one machine (README.md beside this file).
 // One source, built twice: with nvcc as libnccl.so.2 for the NVIDIA rank (CUDA PyTorch, vLLM), with hipcc as
 // librccl.so.1 for the AMD rank (ROCm PyTorch). Unchanged programs load it through LD_PRELOAD / VLLM_NCCL_SO_PATH.
+// A third build, with icpx -fsycl as libxccl.so, puts an Intel card where the AMD card is (sycl_gpu.h maps the CUDA
+// calls and kernel vocabulary to SYCL; Level Zero imports the lanes). PyTorch's XPU build has no NCCL backend, so its
+// programs reach it through examples/vramshare_pg.py. Two ranks only (multi_none.h).
 //
 // Two ranks, one per vendor. Data moves in two one-way lanes, each NC channels x NS slots of SLOT bytes plus a ready
 // and an ack counter per channel; one kernel per call, on the caller's stream, NC blocks, each block its own channel.
@@ -55,6 +58,7 @@
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 #define XCCL_HIP 1
 #define XCCL_CUDA 0
+#define XCCL_SYCL 0
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -63,9 +67,22 @@ typedef hipStream_t gpuStream_t;
 #define GPU(x) hip##x
 #define GPU_VENDOR "amd"
 #define XCCL_DEFAULT_VERSION 23007
+#elif defined(SYCL_LANGUAGE_VERSION)
+#define XCCL_SYCL 1
+#define XCCL_CUDA 0
+#define XCCL_HIP 0
+#include <linux/udmabuf.h>
+#include <sys/ioctl.h>
+
+#include "sycl_gpu.h"
+typedef syclStream_t gpuStream_t;
+#define GPU(x) sycl##x
+#define GPU_VENDOR "intel"
+#define XCCL_DEFAULT_VERSION 22903
 #else
 #define XCCL_CUDA 1
 #define XCCL_HIP 0
+#define XCCL_SYCL 0
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <vulkan/vulkan.h>
@@ -161,11 +178,33 @@ template <class T> __device__ inline T ld_peer(const T* p) {  // not cached: the
   else { unsigned long long v = __ldcv((const unsigned long long*)p); memcpy(&r, &v, 8); }
   return r;
 }
-#else
+#elif XCCL_HIP
 __device__ inline uint64_t ld_acq(uint64_t* p) { return __hip_atomic_load(p, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_SYSTEM); }
 __device__ inline void st_rel(uint64_t* p, uint64_t v) { __hip_atomic_store(p, v, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_SYSTEM); }
 __device__ inline uint64_t now_ticks() { return wall_clock64(); }
 template <class T> __device__ inline T ld_peer(const T* p) { return *p; }
+#else
+// SYCL: system-scope atomics. The lanes are imported uncached (sycl_gpu.h), and a system-scope acquire precedes every
+// read of a slot. No portable device clock: now_ticks() is 0 and the kernel's own timeout never fires; the watcher
+// thread sets the abort flag instead when a call waits longer than XCCL_TIMEOUT.
+typedef sycl::atomic_ref<uint64_t, sycl::memory_order::relaxed, sycl::memory_scope::system, sycl::access::address_space::global_space> XAtomic64;
+__device__ inline uint64_t ld_acq(uint64_t* p) { return XAtomic64(*p).load(sycl::memory_order::acquire); }
+__device__ inline void st_rel(uint64_t* p, uint64_t v) { XAtomic64(*p).store(v, sycl::memory_order::release); }
+__device__ inline uint64_t now_ticks() { return 0; }
+template <class T> __device__ inline T ld_peer(const T* p) { return *p; }
+#endif
+// The abort flag (host memory the program's thread sets) and the stopped mark (device memory other blocks set): read
+// afresh at every look, as volatile loads on CUDA and HIP, as relaxed atomics on SYCL.
+#if XCCL_SYCL
+__device__ inline int ld_flag(volatile int* f) {
+  return sycl::atomic_ref<int, sycl::memory_order::relaxed, sycl::memory_scope::system, sycl::access::address_space::global_space>(*(int*)f).load();
+}
+__device__ inline uint64_t ld_vol(uint64_t* p) {
+  return sycl::atomic_ref<uint64_t, sycl::memory_order::relaxed, sycl::memory_scope::device, sycl::access::address_space::global_space>(*p).load();
+}
+#else
+__device__ inline int ld_flag(volatile int* f) { return *f; }
+__device__ inline uint64_t ld_vol(uint64_t* p) { return *(volatile uint64_t*)p; }
 #endif
 
 // element types: arithmetic in float for the 16-bit floats, with explicit round-to-nearest-even both ways
@@ -319,8 +358,20 @@ struct Params {
   size_t lcBytes;
   int op;          // OP_*
   int hasScale;    // premul: the local operand and the outgoing data multiplied by `scale` (host value)
+#if XCCL_SYCL
+  // No double in the kernel's arguments: a card without fp64 (an Intel card may lack it) refuses any kernel whose types
+  // include one. The scale as the kernel's arithmetic type needs it: float, int64, or a double's bits for fp64 data.
+  struct HostDouble {
+    uint64_t bits;
+    HostDouble& operator=(double d) { memcpy(&bits, &d, 8); return *this; }
+    operator double() const { double d; memcpy(&d, &bits, 8); return d; }
+  } scale;
+  float scaleF;
+  int64_t scaleI;
+#else
   double scale;
   const double* scaleDev;  // premul with a device-resident scalar (read by thread 0 of each block)
+#endif
   int avg;         // divide the combined result by 2
   // lanes
   char* sendBase;
@@ -344,10 +395,31 @@ struct Params {
   volatile int* abortFlag;
 };
 
+// The premul scale in the kernel's arithmetic type (SYCL: from the fields above, no fp64 unless the data is fp64)
+#if XCCL_SYCL
+template <class A> __device__ inline A kscale(const Params& p) {
+  if constexpr (std::is_same<A, double>::value) {
+    double d;
+    memcpy(&d, &p.scale.bits, 8);
+    return d;
+  } else if constexpr (std::is_floating_point<A>::value) {
+    return (A)p.scaleF;
+  } else {
+    return (A)p.scaleI;
+  }
+}
+// Block-shared variables: CUDA's __shared__; on SYCL slots of the work-group's local memory, handed in by the launch
+#define XSM_PARAM , uint64_t* xsm
+#define XSHARED(type, name, slot) type& name = *(type*)(xsm + (slot))
+#else
+#define XSM_PARAM
+#define XSHARED(type, name, slot) __shared__ type name
+#endif
+
 // Launched with 256 threads always: telling the compiler lets it use more registers (HIP's default bound of 1024
 // threads caps a kernel at 64 VGPRs on gfx803, and the byte kernels spilled to scratch).
 template <class T>
-__global__ void __launch_bounds__(256) xfer_kernel(Params p) {
+__global__ void __launch_bounds__(256) xfer_kernel(Params p XSM_PARAM) {
   typedef typename Arith<T>::A A;
   const int nc = p.nc;
   // With split, block c sends channel c and block nc + c receives it: a block that sends never waits for incoming data,
@@ -356,13 +428,22 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
   const bool sends = !p.split || (int)blockIdx.x < nc, recvs = !p.split || (int)blockIdx.x >= nc;
   const int c = p.split && (int)blockIdx.x >= nc ? (int)blockIdx.x - nc : (int)blockIdx.x;
   const uint64_t chunk = p.chunkElems;
-  __shared__ int stop;
-  __shared__ double sc;
+#if XCCL_SYCL
+  typedef A ScT;
+#else
+  typedef double ScT;
+#endif
+  XSHARED(int, stop, 0);
+  XSHARED(ScT, sc, 1);
   if (threadIdx.x == 0) {
     // An earlier transfer of this communicator stopped (timeout, or the peer gone): its counters are stale, so a call
     // queued behind it, or replayed from a graph, does nothing rather than reuse step numbers the peer has seen.
-    stop = ((volatile uint64_t*)p.counters)[2 * nc] != 0;  // the stopped mark (device memory: no PCIe read per call)
+    stop = ld_vol(p.counters + 2 * nc) != 0;  // the stopped mark (device memory: no PCIe read per call)
+#if XCCL_SYCL
+    sc = stop ? (ScT)0 : kscale<A>(p);
+#else
     sc = stop ? 0 : p.scaleDev ? *p.scaleDev : p.scale;
+#endif
   }
   __syncthreads();
   if (stop) return;
@@ -401,7 +482,7 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
       if (threadIdx.x == 0 && step >= (uint64_t)kNS) {
         uint64_t t0 = now_ticks();
         while (ld_acq(sAck) < step + 1 - kNS) {
-          if (*p.abortFlag || now_ticks() - t0 > p.timeout) {
+          if (ld_flag(p.abortFlag) || now_ticks() - t0 > p.timeout) {
             if (ld_acq(sAck) >= step + 1 - kNS) break;  // it arrived meanwhile (a peer that finished and left)
             uint64_t* d = p.diag + 4 * (blockIdx.x < 120 ? blockIdx.x : 119);  // 4 KiB: 120 blocks
             d[0] = 1; d[1] = c; d[2] = step + 1 - kNS; d[3] = ld_acq(sAck);
@@ -416,9 +497,10 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
       const T* src = (const T*)p.outSrc + k * chunk;
       const uint64_t n = (k + 1) * chunk <= p.outCount ? chunk : p.outCount - k * chunk;
       send_chunk<T>(slot, src, n, p.hasScale, s);
-#if XCCL_HIP
+#if XCCL_HIP || XCCL_SYCL
       // Every thread's slot stores reach the other device before the flag: on gfx803 the barrier makes the other
-      // waves' stores complete only if the compiler puts a vmcnt wait before it (CUDA's fences are cumulative).
+      // waves' stores complete only if the compiler puts a vmcnt wait before it (CUDA's fences are cumulative). SYCL's
+      // work-group barrier orders memory at work-group scope only, so each work-item fences at system scope itself.
       __threadfence_system();
 #endif
       __syncthreads();
@@ -433,7 +515,7 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
       if (threadIdx.x == 0) {
         uint64_t t0 = now_ticks();
         while (ld_acq(rReady) < step + 1) {
-          if (*p.abortFlag || now_ticks() - t0 > p.timeout) {
+          if (ld_flag(p.abortFlag) || now_ticks() - t0 > p.timeout) {
             if (ld_acq(rReady) >= step + 1) break;  // it arrived meanwhile (a peer that finished and left)
             uint64_t* d = p.diag + 4 * (blockIdx.x < 120 ? blockIdx.x : 119);  // 4 KiB: 120 blocks
             d[0] = 2; d[1] = c; d[2] = step + 1; d[3] = ld_acq(rReady);
@@ -445,7 +527,7 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p) {
         // (block c, launched before this one: it runs). It stops when that block stopped (the stopped mark).
         const uint64_t want = sendBase + j + 1;
         while (p.waitSend && !stop && ld_acq(sentProg) < want) {
-          if (((volatile uint64_t*)p.counters)[2 * nc] || *p.abortFlag || now_ticks() - t0 > p.timeout) {
+          if (ld_vol(p.counters + 2 * nc) || ld_flag(p.abortFlag) || now_ticks() - t0 > p.timeout) {
             if (ld_acq(sentProg) >= want) break;
             uint64_t* d = p.diag + 4 * (blockIdx.x < 120 ? blockIdx.x : 119);  // 4 KiB: 120 blocks
             d[0] = 3; d[1] = c; d[2] = want; d[3] = ld_acq(sentProg);
@@ -639,9 +721,15 @@ struct ncclComm {
   std::vector<cudaExternalMemory_t> extMem;
   std::vector<void*> mapped;  // pointers from cudaExternalMemoryGetMappedBuffer
   std::vector<vramshare::Import> vsImports;  // XCCL_ROLE=peer: rank 0's VRAM lane mapped through VRAMShare
-#else
+#elif XCCL_HIP
   std::vector<kfdd::Mapping> kfdMaps;  // the lanes mapped through KFD, released on destroy
   std::vector<void*> ownLanes;         // vram2: our own VRAM exported as the NVIDIA -> AMD lane (hipFree on destroy)
+#else
+  std::vector<void*> zeImports;  // the lanes imported through Level Zero (zeMemFree on destroy)
+  // The watcher's timeout (the kernel has no clock here): since when this communicator's calls have been running
+  // without a break, and how long one may wait (XCCL_TIMEOUT; 0: no limit).
+  std::chrono::steady_clock::time_point busySince{};
+  uint64_t tmoNs = 0;
 #endif
   ncclResult_t asyncErr = ncclSuccess;
   // calls run in the order they were issued, whatever stream each is on (as NCCL does): a call on another stream
@@ -682,6 +770,19 @@ static void report_stop(ncclComm* c) {
   }
   if (more) logf("  and %d more blocks", more);
 }
+
+#if XCCL_SYCL
+// The kernel can't tell time in this build: once a second the watcher looks whether this communicator's calls have run
+// without a break for longer than XCCL_TIMEOUT and, if so, stops them through the abort flag (2: a timeout, not an
+// abort). The stopped kernel sets the error flag and says where it waited; report_stop prints that.
+static void sycl_watch_timeout(ncclComm* c) {
+  if (!c->tmoNs || __atomic_load_n(c->abortHost, __ATOMIC_ACQUIRE)) return;
+  std::lock_guard<std::mutex> g(c->launchMu);
+  if (!c->haveLast || syclEventQuery(c->last) == syclSuccess) return;
+  if (std::chrono::steady_clock::now() - c->busySince < std::chrono::nanoseconds(c->tmoNs)) return;
+  __atomic_store_n(c->abortHost, 2, __ATOMIC_RELEASE);
+}
+#endif
 
 struct PremulOp {
   double scale;
@@ -872,8 +973,10 @@ static char* host_lane(ncclComm* c, uint64_t bytes, int* memfd, std::string& err
     *memfd = -1;
     return (char*)nullptr;
   };
-  *memfd = memfd_create("xccl-lane", MFD_CLOEXEC);
+  // Sealed at its size: an Intel peer makes a dma-buf of it through udmabuf, which takes only a memfd that can't shrink.
+  *memfd = memfd_create("xccl-lane", MFD_CLOEXEC | MFD_ALLOW_SEALING);
   if (*memfd < 0 || ftruncate(*memfd, bytes) != 0) return bad("memfd");
+  if (fcntl(*memfd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) != 0) return bad("memfd seal");
   void* hp = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, *memfd, 0);
   if (hp == MAP_FAILED) return bad("mmap");
   memset(hp, 0, bytes);
@@ -907,6 +1010,54 @@ static char* map_lane(ncclComm* c, const std::string& kind, int fd, uint64_t byt
   void* d = nullptr;
   if (cudaHostGetDevicePointer(&d, cpu, 0) != cudaSuccess) { err = "cudaHostGetDevicePointer"; return nullptr; }
   return (char*)d;
+}
+#elif XCCL_SYCL
+// ---- the Intel side maps what the NVIDIA side sends, through Level Zero: a dma-buf imported as device memory
+// (sycl_gpu.h). The NVIDIA card's VRAM lane is one already (VRAMShare's export; xe imports it with peer2peer, so the
+// Intel card reads and writes the NVIDIA card's memory across PCIe). A host lane (a memfd) becomes one through
+// /dev/udmabuf first. With XCCL_SYCL_DEVICE=cpu (test mode) the kernels run on the processor and use the host
+// lane's own mapping; a VRAM lane is refused there (the NVIDIA side then offers host lanes).
+static int udmabuf_of(int memfd, uint64_t bytes, std::string& err) {
+  if (!(fcntl(memfd, F_GET_SEALS) & F_SEAL_SHRINK) && fcntl(memfd, F_ADD_SEALS, F_SEAL_SHRINK) != 0) {
+    err = "the host lane's memfd isn't sealed against shrinking (the NVIDIA side's build is from before 2026-12-17)";
+    return -1;
+  }
+  const int u = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+  if (u < 0) {
+    err = std::string("/dev/udmabuf: ") + strerror(errno) + " (the user needs read and write access to it: on Ubuntu the group kvm)";
+    return -1;
+  }
+  udmabuf_create cr{};
+  cr.memfd = (uint32_t)memfd;
+  cr.flags = UDMABUF_FLAGS_CLOEXEC;
+  cr.offset = 0;
+  cr.size = bytes;
+  const int fd = ioctl(u, UDMABUF_CREATE, &cr);
+  const int e = errno;
+  close(u);
+  if (fd < 0) {
+    err = std::string("udmabuf of the host lane: ") + strerror(e) +
+          (e == EINVAL ? " (larger than udmabuf's size_limit_mb, 64 MiB by default? fewer XCCL_CHANNELS or a smaller XCCL_SLOT_KB)" : "");
+    return -1;
+  }
+  return fd;
+}
+static char* map_lane(ncclComm* c, const std::string& kind, int fd, uint64_t bytes, std::string& err) {
+  if (kind != "host" && getenv("XCCL_TEST_MAP_FAIL")) { err = "XCCL_TEST_MAP_FAIL set"; return nullptr; }  // test
+  if (xsy::cpu_device()) {
+    if (kind != "host") { err = "the CPU test device can't map another card's VRAM"; return nullptr; }
+    void* cpu = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, 0);
+    if (cpu == MAP_FAILED) { err = "mmap"; return nullptr; }
+    c->maps.push_back({cpu, bytes});
+    return (char*)cpu;
+  }
+  int own = -1;
+  if (kind == "host" && (own = udmabuf_of(fd, bytes, err)) < 0) return nullptr;
+  void* p = xsy::import_dmabuf(c->dev, own >= 0 ? own : fd, bytes, err);
+  if (own >= 0) close(own);  // the import holds the buffer
+  if (!p) return nullptr;
+  c->zeImports.push_back(p);
+  return (char*)p;
 }
 #else
 // ---- the AMD side maps what the NVIDIA side sends
@@ -996,16 +1147,18 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   const char* tr = getenv("XCCL_TRANSPORT") ? getenv("XCCL_TRANSPORT") : "auto";
   // The NVIDIA rank allocates the lanes and the AMD rank maps them. XCCL_ROLE=peer (test mode, CUDA build): this
   // NVIDIA card plays the AMD rank's part, so the protocol can be tested on two NVIDIA cards.
-  const bool peerRole = XCCL_HIP || (getenv("XCCL_ROLE") && strcmp(getenv("XCCL_ROLE"), "peer") == 0);
-  const char* myVendor = XCCL_HIP ? GPU_VENDOR : peerRole ? "nvidia-peer" : GPU_VENDOR;
+  const bool peerRole = XCCL_HIP || XCCL_SYCL || (getenv("XCCL_ROLE") && strcmp(getenv("XCCL_ROLE"), "peer") == 0);
+  const char* myVendor = XCCL_HIP || XCCL_SYCL ? GPU_VENDOR : peerRole ? "nvidia-peer" : GPU_VENDOR;
   // Channels: XCCL_CHANNELS when set (rank 0's first); otherwise each card suggests a quarter of its compute units
   // (4-32) and the smaller suggestion wins, so a small card's units aren't all spinning during a call (RX 470: 32 CUs,
   // 8 channels; two RTX 3090s: 20). XCCL_MIN_CHUNK_KB likewise, defaulting to 64 KiB above 8 channels, 4 below.
   int sms = 0;
 #if XCCL_CUDA
   (void)cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, c->dev);
-#else
+#elif XCCL_HIP
   (void)hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, c->dev);
+#else
+  sms = xsy_cores(c->dev);  // Xe cores (an Arc B580: 20, so 5 channels), or the CPU test device's threads
 #endif
   const int myNcSet = (int)env_u64("XCCL_CHANNELS", 0), myNcSuggest = std::max(4, std::min(32, sms / 4));
   const unsigned long long myMinSet = env_u64("XCCL_MIN_CHUNK_KB", 0);
@@ -1180,6 +1333,11 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
     }
     msg_send(c->sock, fd, "LANE n2a vram %llu", (unsigned long long)laneBytes);
     close(fd);
+#elif XCCL_SYCL
+    // The NVIDIA card writing into an Intel card's memory needs xe to hand out VRAM to NVIDIA's import (a helper like
+    // amdgpu_nv_peer, not written yet): refused, so the job uses vram or host lanes.
+    msg_send(c->sock, -1, "MAPPED fail vram2 with an Intel card is not supported yet");
+    return fail(ncclInvalidUsage, "XCCL_TRANSPORT=vram2: the NVIDIA card can't map an Intel card's memory yet (use vram or host)");
 #else
     // Our own VRAM as the NVIDIA -> AMD lane: the NVIDIA card writes into it across PCIe (VRAMShare's import of our
     // dma-buf; amdgpu_nv_peer makes amdgpu hand over VRAM instead of moving the buffer to system RAM), and our kernels
@@ -1265,6 +1423,13 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   c->abortHost = c->errHost + 1;
   c->abortDev = c->errDev + 1;
   c->timeout = tmoS ? tmoS * 1000000000ull : UINT64_MAX;
+#elif XCCL_SYCL
+  GCHECK(syclHostAlloc((void**)&c->errHost, 4096));  // flags, diagnosis (USM host memory: the kernel and we see it)
+  c->errDev = c->errHost;
+  c->abortHost = c->errHost + 1;
+  c->abortDev = c->errDev + 1;
+  c->timeout = UINT64_MAX;                  // the kernel can't tell time here: the watcher stops a call that waits too long
+  c->tmoNs = tmoS * 1000000000ull;          // 0: no limit
 #else
   GCHECK(hipHostMalloc((void**)&c->errHost, 4096, hipHostMallocCoherent | hipHostMallocMapped));  // flags, diagnosis
   c->errDev = c->errHost;
@@ -1307,7 +1472,10 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
         const int r = poll(f, 2, 1000);
         if (r < 0 && errno == EINTR) continue;
         if (r == 0) {
-          if (!__atomic_load_n(c->abortHost, __ATOMIC_ACQUIRE)) report_stop(c);
+#if XCCL_SYCL
+          sycl_watch_timeout(c);
+#endif
+          if (__atomic_load_n(c->abortHost, __ATOMIC_ACQUIRE) != 1) report_stop(c);  // 2: the watcher's timeout (SYCL)
           continue;
         }
         break;
@@ -1383,13 +1551,38 @@ static ncclResult_t launch_t(ncclComm* c, Params& p, gpuStream_t st) {
   // with one chunk a channel the wait made 1-8 MiB all-reduces up to 9 % slower than the alternating schedule (RTX 3080
   // + RX 470, 8 channels); from two a channel it kept the gain (16 MiB 7 % faster, DDP's steps 5 % shorter).
   if (p.waitSend && (bytes + cb - 1) / cb < 2 * (uint64_t)c->nc) p.split = p.waitSend = 0;
+#if XCCL_SYCL
+  {
+    sycl::queue* q = xsy::qor(st);
+    if (!q) return fail(ncclUnhandledCudaError, "no SYCL device");
+    const size_t blocks = p.split ? 2 * c->nc : c->nc;
+    p.scaleF = (float)(double)p.scale;
+    p.scaleI = (int64_t)(double)p.scale;
+    const Params kp = p;
+    try {
+      q->submit([&](sycl::handler& h) {
+        sycl::local_accessor<uint64_t, 1> sm(sycl::range<1>(4), h);  // the block's shared slots (XSHARED)
+        h.parallel_for(sycl::nd_range<1>(blocks * 256, 256), [=](sycl::nd_item<1>) {
+          xfer_kernel<T>(kp, sm.get_multi_ptr<sycl::access::decorated::no>().get());
+        });
+      });
+    } catch (const sycl::exception& e) {
+      return fail(ncclUnhandledCudaError, "launching the transfer kernel: %s", e.what());
+    }
+  }
+#else
   xfer_kernel<T><<<p.split ? 2 * c->nc : c->nc, 256, 0, st>>>(p);
   GCHECK(GPU(GetLastError)());
+#endif
   return order_after(c, st, o);
 }
 
 static ncclResult_t order_before(ncclComm* c, gpuStream_t st, Order& o) {
   if (!c->last) GCHECK(GPU(EventCreateWithFlags)(&c->last, GPU(EventDisableTiming)));
+#if XCCL_SYCL
+  // the watcher's timeout counts from the moment the communicator's calls started running without a break
+  if (!c->haveLast || syclEventQuery(c->last) == syclSuccess) c->busySince = std::chrono::steady_clock::now();
+#endif
   // A call on another stream than the previous one waits for the previous call (same stream: already ordered). The
   // event is recorded right after every launch, on its own stream, so this never touches the previous stream, which
   // the program may have destroyed since (recording it at the switch instead crashed in the driver then). Only within
@@ -1439,8 +1632,22 @@ __global__ void scale_copy_kernel(T* dst, const T* src, size_t n, double scale) 
 }
 template <class T>
 static ncclResult_t scale_copy(void* dst, const void* src, size_t n, double scale, gpuStream_t st) {
+#if XCCL_SYCL
+  typedef typename Arith<T>::A A;
+  const A s = (A)scale;  // converted here: no fp64 in the kernel unless T is
+  T* d = (T*)dst;
+  const T* x = (const T*)src;
+  sycl::queue* q = xsy::qor(st);
+  if (!q) return fail(ncclUnhandledCudaError, "no SYCL device");
+  try {
+    q->parallel_for(sycl::range<1>(n), [=](sycl::id<1> i) { d[i] = Arith<T>::from(Arith<T>::to(x[i]) * s); });
+  } catch (const sycl::exception& e) {
+    return fail(ncclUnhandledCudaError, "scale copy: %s", e.what());
+  }
+#else
   scale_copy_kernel<T><<<(unsigned)std::min<size_t>((n + 255) / 256, 1024), 256, 0, st>>>((T*)dst, (const T*)src, n, scale);
   GCHECK(GPU(GetLastError)());
+#endif
   return ncclSuccess;
 }
 
@@ -1518,6 +1725,12 @@ static ncclResult_t launch(ncclComm* c, const Xfer& x, gpuStream_t st) {
     const bool overlap = ob && ib && o0 < i0 + ib && i0 < o0 + ob, inPlace = overlap && o0 == i0 && ob == ib;
     p.split = splitOn && (ob > ib ? ob : ib) >= splitMin && (!overlap || inPlace);
     p.waitSend = p.split && inPlace;
+#if XCCL_SYCL
+    // The CPU test device runs the work-groups on however many threads it has, not necessarily all at once: with split
+    // in place, a receiving block waits for its sending block, which may be queued behind it on the same thread. So
+    // one alternating block a channel there (each side chooses for itself).
+    if (xsy::cpu_device()) p.split = p.waitSend = 0;
+#endif
   }
   p.timeout = c->timeout;
   p.errFlag = c->errDev;
@@ -1532,7 +1745,9 @@ static ncclResult_t launch(ncclComm* c, const Xfer& x, gpuStream_t st) {
     if (i >= g_premul.size() || !g_premul[i].used) return fail(ncclInvalidArgument, "unknown reduction op %d", op);
     p.hasScale = 1;
     p.scale = g_premul[i].scale;
+#if !XCCL_SYCL
     p.scaleDev = nullptr;
+#endif
     if (g_premul[i].devScalar) {
       if (capture_of(st)) return fail(ncclInvalidUsage, "a device-resident premul scalar inside a graph capture (not supported yet)");
       // read the device scalar once here (prototype: a synchronous copy; NCCL reads it on the device)
@@ -1556,7 +1771,7 @@ static ncclResult_t launch(ncclComm* c, const Xfer& x, gpuStream_t st) {
   const bool reduce = x.inLocal != nullptr;
   if (g_debug > 1)
     logf("xfer type %d op %d out %zu in %zu%s local copy %zu B scale %g avg %d", x.type, x.op, x.outCount, x.inCount,
-         reduce ? " (reduce)" : "", p.lcBytes, p.scale, p.avg);
+         reduce ? " (reduce)" : "", p.lcBytes, (double)p.scale, p.avg);
   if (!reduce && !p.hasScale) {  // pure moves: any type as bytes, or 4-byte words when every size allows it
     size_t ts = type_size(x.type);
     if (!ts) return fail(ncclInvalidArgument, "data type %d", x.type);
@@ -1699,7 +1914,11 @@ static ncclResult_t flush_ops(std::vector<Pending>& ops) {
 }
 
 XAPI ncclResult_t ncclGetUniqueId(ncclUniqueId* id);
+#if XCCL_SYCL
+#include "multi_none.h"
+#else
 #include "multi.h"
+#endif
 
 // ---------------------------------------------------------------- the API
 XAPI ncclResult_t ncclGetVersion(int* v) {
@@ -1832,10 +2051,13 @@ static void release_resources(ncclComm* c) {
     vkFreeMemory(c->vkDev, bm.second, nullptr);
   }
   if (c->errHost) cudaFreeHost(c->errHost);
-#else
+#elif XCCL_HIP
   if (c->errHost) (void)hipHostFree(c->errHost);
   for (auto& m : c->kfdMaps) kfdd::release(m);  // after the device sync above: no kernel uses the lanes any more
   for (void* p : c->ownLanes) (void)hipFree(p);
+#else
+  if (c->errHost) (void)syclFreeHost(c->errHost);
+  for (void* p : c->zeImports) xsy::free_import(c->dev, p);  // its calls are done: no kernel uses the lanes any more
 #endif
   for (auto& m : c->maps) munmap(m.first, m.second);
 }
@@ -1851,7 +2073,11 @@ static void sweep_aborted() {
   for (auto* c : old) {
     int prevDev = -1;
     if (GPU(GetDevice)(&prevDev) == GPU(Success) && prevDev != c->dev) (void)GPU(SetDevice)(c->dev);
+#if XCCL_SYCL
+    if (c->last) (void)GPU(EventSynchronize)(c->last);  // its calls (on the program's queues: no device-wide wait here)
+#else
     (void)GPU(DeviceSynchronize)();  // its calls, graph replays included, are over before its memory goes
+#endif
     (void)GPU(GetLastError)();
     release_resources(c);
     if (prevDev >= 0 && prevDev != c->dev) (void)GPU(SetDevice)(prevDev);
@@ -2120,6 +2346,14 @@ XAPI ncclResult_t ncclCommSplit(ncclComm_t c, int color, int key, ncclComm_t* nc
   return comm_init(nc, 2, id, newRank);
 }
 
+
+#if XCCL_SYCL
+// The Intel build's device and context: the program hands over a queue of its own (PyTorch's XPU stream:
+// torch.xpu.current_stream().sycl_queue) before the first communicator; communicators made on this thread then use
+// that queue's device and context. The device's index, or -1 when the queue's device isn't one of ours.
+XAPI int xcclSyclUseQueue(void* q) { return xsy::use_queue((sycl::queue*)q); }
+XAPI int xcclSyclSetDevice(int d) { return syclSetDevice(d) == syclSuccess ? 0 : -1; }
+#endif
 
 // RCCL's C++ entry point for PyTorch's flight recorder (ROCm PyTorch binds it when the library loads)
 __attribute__((visibility("default"))) ncclResult_t ncclCommDump(ncclComm_t, std::unordered_map<std::string, std::string>& m) {

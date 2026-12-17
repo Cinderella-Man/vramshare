@@ -8,6 +8,7 @@ ranks' numbers line by line.
 
   python train_check.py --mode single [--ranks N] [--rows ...]      # one card, all rows
   RANK=.. WORLD_SIZE=.. MASTER_ADDR=.. MASTER_PORT=.. python train_check.py --mode ddp --backend gloo|nccl
+  ... --backend vramshare  the bridge called directly (vramshare_pg.py): an Intel card with an NVIDIA card
   ... --mode fsdp --backend nccl                                    # FSDP2 (fully_shard)
   ... --compress bf16      DDP sends the gradients in bf16 (PyTorch's own hook): half the bytes on the link
   ... --accum 4            4 micro-batches a step, one all-reduce (DDP's no_sync on the others)
@@ -22,6 +23,8 @@ import time
 
 import torch
 import torch.nn as nn
+
+import accel  # the card's device type: cuda (NVIDIA, AMD through ROCm) or xpu (Intel)
 
 if os.environ.get("XDEBUG"):
     import faulthandler
@@ -53,10 +56,10 @@ p.add_argument("--hsdp", action="store_true",
                help="fsdp on a 2-D mesh (1 x world: replicate x shard), so PyTorch makes a one-rank group too")
 args = p.parse_args()
 
-dev = torch.device("cuda", 0)
-torch.cuda.set_device(dev)
-build = f"torch {torch.__version__} " + (f"hip {torch.version.hip}" if torch.version.hip else f"cuda {torch.version.cuda}")
-name = torch.cuda.get_device_name(0)
+dev = accel.device(0)
+accel.mod.set_device(dev)
+build = accel.build()
+name = accel.mod.get_device_name(0)
 
 
 def mlp(seed):
@@ -86,8 +89,8 @@ if args.mode != "single":
     import torch.distributed as dist
 
     rank, world = int(os.environ["RANK"]), int(os.environ["WORLD_SIZE"])
-    kw = {"device_id": torch.device("cuda:0")} if args.device_id else {}
-    dist.init_process_group(backend=args.backend, rank=rank, world_size=world, **kw)
+    kw = {"device_id": dev} if args.device_id else {}
+    dist.init_process_group(backend=accel.backend(args.backend), rank=rank, world_size=world, **kw)
     cpu_group = dist.new_group(backend="gloo")
     if args.mode == "ddp":
         from torch.nn.parallel import DistributedDataParallel as DDP
@@ -100,8 +103,8 @@ if args.mode != "single":
         from torch.distributed.device_mesh import init_device_mesh
         from torch.distributed.fsdp import fully_shard
 
-        mesh = init_device_mesh("cuda", (1, world), mesh_dim_names=("replicate", "shard")) if args.hsdp \
-            else init_device_mesh("cuda", (world,))
+        mesh = init_device_mesh(accel.TYPE, (1, world), mesh_dim_names=("replicate", "shard")) if args.hsdp \
+            else init_device_mesh(accel.TYPE, (world,))
         for m in student:
             if isinstance(m, nn.Linear):
                 fully_shard(m, mesh=mesh)
@@ -137,7 +140,7 @@ for step in range(args.steps):
             batches.append((x[a:b].to(dev), y[a:b]))
         else:
             batches.append((x.to(dev), y))
-    torch.cuda.synchronize()
+    accel.mod.synchronize()
     t0 = time.perf_counter()
     opt.zero_grad(set_to_none=True)
     for k, (xs, ys) in enumerate(batches):
@@ -153,7 +156,7 @@ for step in range(args.steps):
                     halves = [nn.functional.mse_loss(out[o:o + n], ys[o:o + n]) for o, n in zip(off, rows)]
             (loss * weight / A).backward()
     opt.step()
-    torch.cuda.synchronize()
+    accel.mod.synchronize()
     dt = time.perf_counter() - t0
     if step >= 3:
         times.append(dt)

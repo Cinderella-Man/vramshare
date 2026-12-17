@@ -188,6 +188,38 @@ ms (73.3 before), 35.0 ms with `--compress bf16`. FSDP2's reduce-scatter and all
 card's own block over its own pair): an FSDP2 step 97.9 ms (139.6 before). `XCCL_MULTI_PIPE_KB` (8192) is the size
 from which calls go this way, `XCCL_MULTI_CHUNK_KB` (4096) the chunk; rank 0's values count.
 
+<a id="an-intel-card"></a>
+## An Intel card with an NVIDIA card (written, not yet run on an Intel card)
+
+PyTorch on an Intel Arc card (its XPU build) has no NCCL backend, and Intel's own (oneCCL) can't take a CUDA rank, so
+stock PyTorch trains across an Arc card and an NVIDIA card only through gloo on the CPU. A third build of this library
+puts the Intel card where the AMD card is: the NVIDIA rank still owns both lanes, and the Intel rank maps them through
+Level Zero and runs the same kernels, compiled with SYCL ([`sycl_gpu.h`](sycl_gpu.h) answers the CUDA calls).
+
+- **Build**, on the Intel side: `./build.sh sycl` (oneAPI's `icpx`, Level Zero's headers and loader). `./build.sh sycl
+  bmg` compiles the kernels ahead for an Arc B580 / B570 / Pro B50 / B60; without it they compile when they first run.
+  Use the oneAPI version of the XPU PyTorch's SYCL runtime (`pip show intel-sycl-rt`): the library runs on the one
+  PyTorch has loaded. The NVIDIA side is the usual `./build.sh cuda <sm>`.
+- **Use:** [`examples/run-pair-intel.sh`](examples/run-pair-intel.sh) starts a script on both cards. PyTorch's XPU
+  build has no NCCL to preload, so both ranks use the process group in
+  [`examples/vramshare_pg.py`](examples/vramshare_pg.py) ("vramshare"), which calls the library directly:
+
+  ```bash
+  CUDA_PY=~/venv-cuda/bin/python XPU_PY=~/venv-xpu/bin/python examples/run-pair-intel.sh examples/train_check.py --mode ddp --backend vramshare
+  ```
+
+  `train_check.py` and `tools/nccl-bench/train_gpt.py` (`TRAIN_BACKEND`, set by the script) run on either card type.
+- **Lanes:** with VRAMShare's `nvidia-drm` loaded, the Intel card writes into the NVIDIA card's memory (Intel's `xe`
+  driver imports it with peer-to-peer allowed) and reads the other lane from system RAM; without it, both go through
+  system RAM. A host lane reaches the Intel card through `/dev/udmabuf`, so the user needs read and write access to it
+  (on Ubuntu: the group `kvm`). `vram2` is refused: the NVIDIA card can't map an Intel card's memory yet.
+- **Limits:** two ranks; DDP (the process group answers all-gather, broadcast and all-reduce; FSDP2 only where PyTorch
+  lets a Python group answer its calls); no graph capture on the Intel side; no vLLM.
+- **Without an Intel card:** `XCCL_SYCL_DEVICE=cpu` runs the Intel rank's kernels on the processor (Intel's OpenCL CPU
+  runtime), against a real NVIDIA rank over host lanes: `RANK=0 build-cuda/xccl_test /tmp/id quick` beside
+  `RANK=1 XCCL_SYCL_DEVICE=cpu build-sycl/xccl_test /tmp/id quick`. That runs everything but the Level Zero imports
+  and the Arc card's caches; its speed means nothing.
+
 ## Settings (environment; rank 0's value wins where both must agree)
 
 | Variable | Default | Meaning |
@@ -234,7 +266,8 @@ what it read ("block 0, channel 0, receiving: the peer's data: waited for 4, rea
 
 Run each as two processes with the same id file: `RANK=0 build-cuda/xccl_test /tmp/id quick` on the NVIDIA side and
 `RANK=1 build-hip/xccl_test /tmp/id quick` on the AMD side (in its container, with `/tmp` shared). Expected:
-`correctness: ... 0 failed` and `ALL OK` on both.
+`correctness: ... 0 failed` and `ALL OK` on both. The Intel build has `xccl_test`, `split_test` and `abort_test`
+(`build-sycl/`); the other two capture graphs, which it doesn't do.
 
 ## Measured
 

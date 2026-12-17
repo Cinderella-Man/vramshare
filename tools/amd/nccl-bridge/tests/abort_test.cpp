@@ -28,6 +28,10 @@
 #include <hip/hip_runtime.h>
 typedef hipStream_t gpuStream_t;
 #define GPU(x) hip##x
+#elif defined(SYCL_LANGUAGE_VERSION)  // the Intel build (icpx -fsycl): sycl_gpu.h answers the CUDA calls
+#include "../sycl_gpu.h"
+typedef syclStream_t gpuStream_t;
+#define GPU(x) sycl##x
 #else
 #include <cuda_runtime.h>
 typedef cudaStream_t gpuStream_t;
