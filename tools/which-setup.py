@@ -58,8 +58,9 @@ CUDA_UNTIL = {'Maxwell': (13, 0), 'Pascal': (13, 0), 'Volta': (13, 0)}
 # libcuda pairs only two cards of one chip: two different chips of one generation (TU104 + TU116, GB203 + GB206) get no
 # CUDA P2P even where the driver offers it, until the chip shim (tools/turing/chipid-shim.c) makes them look alike. Its
 # map is ARCH:FROM:TO: the generation's architecture number and the chips' implementation numbers, which are the chip
-# number's last digit except where listed. Seen with Turing (the test rig) and with RTX 50 (an outside report).
-SHIM_ARCH = {'Turing': 0x160, 'Blackwell': 0x1b0}
+# number's last digit except where listed. Seen with Turing (the test rig), with RTX 50 and with RTX 30 (GA106 + GA104;
+# outside reports).
+SHIM_ARCH = {'Turing': 0x160, 'Ampere': 0x170, 'Blackwell': 0x1b0}
 CHIP_IMPL = {'TU116': 0x8}
 # Intel's desktop and laptop CPUs (Core, and the Xeon E3, E and W-1x00 on the same dies) from Sandy Bridge on, as
 # (family, model): the patched driver's own list (geforce-dynbar1-p2p: p2p_caps.c, and contrib/chips.sh). Such a CPU

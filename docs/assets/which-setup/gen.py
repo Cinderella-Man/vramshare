@@ -43,7 +43,11 @@ P2P_MIX = (steps(st('unlock BAR1'), st('USB-C hack for the 20xx card', True), st
            '<div class="what">vLLM on such a pair needs <b style="white-space:nowrap">--attention-backend TRITON_ATTN</b> '
            'and <b style="white-space:nowrap">--dtype float16</b> (FlashAttention needs Ampere; Turing has no bf16).</div>')
 P2P_ONE = ('<div class="plain"><b>RTX 20xx or newer</b> (GeForce):</div>' +
-           steps(st('unlock BAR1'), st('USB-C hack (20xx only)', True), st('patched driver'), st('stock NCCL, through VRAM')) +
+           steps(st('unlock BAR1'), st('USB-C hack (20xx only)', True), st('patched driver'),
+                 st('shim, if the chips differ'), st('stock NCCL, through VRAM')) +
+           '<div class="what">CUDA pairs a chip only with itself. Two different chips of one generation (two RTX 3060s on '
+           'the GA106 and GA104 chips, an RTX 3060 with an RTX 3090) need the shim; on the RTX 3060s it worked, in a '
+           'reader\'s report. tools/which-setup.py names your chips.</div>' +
            '<div class="plain"><b>Pascal or Volta</b> (GTX 10, P106, Tesla V100): nothing to patch, NVIDIA\'s own driver 580 '
            'already does P2P (with the IOMMU in passthrough mode). Then stock NCCL, through VRAM.</div>')
 RAM_CHIPSET = ('<div class="what">Two cards behind one chipset got nothing through on an Intel Z390 and an AMD B550, '

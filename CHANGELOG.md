@@ -5,6 +5,12 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-17
+
+- `tools/which-setup.py` names the CUDA P2P guide's chip shim, with its values, for two different RTX 30 chips too
+  (an RTX 3060 on the GA106 with one on the GA104, in a reader's report there), as it did for Turing and RTX 50. The
+  README's picture adds the shim to the one-generation path of full CUDA P2P. The same files as the P2P guide's.
+
 ## 2026-12-16
 
 - [Machine setup](docs/machine-setup.md): the USB-C step for RTX 20 and GTX 16 cards links its own guide,
