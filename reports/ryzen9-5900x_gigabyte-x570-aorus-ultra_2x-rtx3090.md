@@ -3,9 +3,10 @@
 **In short:** two of the three RTX 3090s of the machine above, the two on CPU lanes. SeedVR2's video upscaling with its
 model parked on the second card took 12 to 34 % less time than with the model in system RAM, through VRAMShare's CUDA
 layer on NVIDIA's stock driver, as fast as over real CUDA P2P. ComfyUI with the part of a model that does not fit one
-card kept on the other card: 1.5 times as fast per image when RAM is short (16 GB), as fast as RAM when it is not;
+card kept on the other card: 11.5 s per image against ComfyUI's 17-36 s at its best when RAM is short (16 GB), as fast
+as RAM when it is not;
 without CUDA P2P only through VRAMShare's CUDA layer. With CUDA P2P on, vLLM's own all-reduce is the fastest setting:
-keep it, the fork is for cards CUDA will not pair.
+keep it, the fork is for where CUDA P2P does not work.
 
 | | |
 |---|---|
@@ -174,8 +175,9 @@ chipset holding the blocks; the Tesla V100 + RTX 3090.
 **In short:** [ComfyUI-GPU-Offload](https://github.com/Cinderella-Man/ComfyUI-GPU-Offload) makes ComfyUI keep the part of a
 model that does not fit its card on another card instead of in system RAM. ComfyUI still runs on one card, with no
 change to the workflow. MiniMax H3 (a 34 GB model with a 27 GB text encoder) on one RTX 3090 and the second one
-holding the rest: with 16 GB of RAM, 11 s per image instead of 17 s, and nothing read from disk; with RAM to spare,
-the same speed as RAM. Without CUDA P2P the second card makes ComfyUI 1.7 times slower, unless VRAMShare's CUDA layer
+holding the rest: with 16 GB of RAM, 11.5 s per image against 17-36 s for ComfyUI at its best (one card; its own
+option to put the text encoder on the second card took 29.5 s), and nothing read from disk; with RAM to spare, the same
+speed as RAM. Without CUDA P2P the second card makes ComfyUI 1.7 times slower, unless VRAMShare's CUDA layer
 carries the copies: then it is level with RAM again. Every image pixel for pixel the same as ComfyUI's own.
 
 | | |
@@ -194,6 +196,18 @@ carries the copies: then it is level with RAM again. Every image pixel for pixel
 | 16 GB of RAM | **17.05 / 16.88, 9.8 GB read from disk per image** | **12.73 / 11.36, 0 GB once warm** |
 | 32 GB, a new prompt each image | 41.24 / 41.37, 49.6 GB read per image | 36.59 / 36.59, 41.0 GB |
 | 16 GB, a new prompt each image | 51.87 / 52.16 / 52.16, 62.9 GB read per image | 36.08 / 35.94 / 36.08, 41.0 GB |
+
+**Every side at its best, 6 images per row (again 2026-12-17, ComfyUI-GPU-Offload 0.2.0; the median of the images after
+the first):** ComfyUI's own way to use the second card is its Select CLIP Device node (the text encoder on it).
+
+| Machine | ComfyUI, one card | ComfyUI, the text encoder on the second card | With the second card holding the rest |
+|---|---|---|---|
+| 16 GB of RAM | 26.78 (17.24-36.37: the sampler steady, stalls outside it), 9.8 GB read per image | 29.58 once warm, 44 GB read | **11.54** (11.53-13.17), 0 GB |
+| 32 GB, a new prompt each image | **43.16**, 49.6 GB read | 65.34, 97.8 GB read | 37.08, 40.9 GB |
+| 16 GB, a new prompt each image | **52.68**, 62.9 GB read | 128.22, 71.4 GB read | 37.09, 40.9 GB |
+
+With the text encoder on the second card both models stay loaded, and their copies compete for the same RAM: slower
+than one card whenever RAM is short. `--disable-fast-disk` made ComfyUI slower in every row too.
 
 The copies feed the working card at 13.1-13.4 GB/s from the second card and 13.4 GB/s from pinned system RAM: both
 cross the same x8 slot. The gain is where RAM cannot hold what is copied in at every step.
