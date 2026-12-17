@@ -10,8 +10,8 @@ to this file, see vramshare_park.cpp) and amdgpu_nv_peer loaded (docs/amd.md).
     park.enable_push()                      # from then on, park.fetch([w...], [p...], stream): the AMD card writes
                                             # into the NVIDIA card (faster where reads cross a chipset)
 
-Parked memory is kept until reset() or the end of the process (there is no single free): park what stays, such as
-weights, and reset() once nothing parked is used any more.
+Parked memory is kept until free(t), reset() or the end of the process. free(t) gives one buffer back (later ones
+reuse its room; wait for the copies that use it first); reset() gives back everything at once.
 """
 import ctypes
 import os
@@ -36,6 +36,9 @@ def _lib():
             lib.vsp_push_init.argtypes = [ctypes.c_int]
             ull_p = ctypes.POINTER(ctypes.c_ulonglong)
             lib.vsp_fetch.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
+        if hasattr(lib, "vsp_free"):  # a library built before per-buffer free has neither
+            lib.vsp_free.argtypes = [ctypes.c_ulonglong]
+            lib.vsp_live.restype = ctypes.c_ulonglong
         lib.vsp_card.restype = ctypes.c_char_p
         lib.vsp_error.restype = ctypes.c_char_p
         _LIB = lib
@@ -108,6 +111,24 @@ class Park:
         z = arr(*[t.numel() * t.element_size() for t in srcs])
         if _lib().vsp_fetch(n, d, s, z, stream.cuda_stream):
             raise RuntimeError("vramshare_park: fetch: " + _lib().vsp_error().decode())
+
+    @property
+    def can_free(self):
+        """True when this libvramshare_park.so gives single buffers back (free())."""
+        return hasattr(_lib(), "vsp_free")
+
+    def free(self, t):
+        """Give back one buffer from empty_like() or park() (a tensor of it, or its data_ptr()): later ones reuse its
+        room. Nothing may still use it: wait for the copies first (the caller's stream, or torch.cuda.synchronize)."""
+        if not self.can_free:
+            raise RuntimeError("vramshare_park: this libvramshare_park.so has no single free (rebuild it)")
+        ptr = t if isinstance(t, int) else t.data_ptr()
+        if _lib().vsp_free(ptr):
+            raise RuntimeError("vramshare_park: free: " + _lib().vsp_error().decode())
+
+    def live(self):
+        """Bytes handed out and not given back."""
+        return _lib().vsp_live() if self.can_free else _lib().vsp_reserved()
 
     def reset(self):
         """Give back everything parked; every tensor from park() or empty_like() is invalid afterwards."""

@@ -594,7 +594,8 @@ the rest.
   run, 1 GB less than with an NVIDIA card holding the weights. The cause is not found yet.
 - **The NVIDIA card's VAE stays the larger part of a run** (72 of 102 s here): parking speeds up only the part that
   swaps blocks.
-- Parked memory stays until the program deletes the model; there is no single free.
+- Parked memory stays until the program deletes the model: the park library can give single buffers back
+  (`Park.free`), but this patch does not use it.
 
 <a id="done-before"></a>
 ## Has this been done before?

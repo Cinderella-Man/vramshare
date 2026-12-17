@@ -5,6 +5,8 @@
   3 a model block's worth (30 tensors, ~465 MiB) copied from the AMD card into the NVIDIA card: PyTorch's copy and the
     library's copy-engine copy, GB/s; and into the AMD card
   4 the same copies while the NVIDIA card computes (fp16 matmuls): do they run beside its kernels?
+  5 single frees (a library that has them): every other buffer of step 2 given back, new buffers in their room (the
+    room reused, not new pieces), the neighbours and the new ones compared byte by byte
 
 usage: python park_test.py [cuda device, default 0] [GiB for step 2, default 3]
 """
@@ -151,4 +153,35 @@ ok = all(torch.equal(d, s) for d, s in zip(dsts, local))
 bad += 0 if ok else 1
 print(f"3 NVIDIA -> AMD, PyTorch copy_: {mib:.0f} MiB in {tw:.1f} ms ({mib / 1024 / tw * 1e3:.2f} GiB/s); {'right' if ok else 'WRONG'}",
       flush=True)
+if park.can_free:
+    torch.cuda.synchronize(dev)
+    before, live = park.reserved(), park.live()
+    gone = kept[1::2]
+    for _, p in gone:
+        park.free(p)
+    kept = kept[0::2]
+    after_free = park.live()
+    fresh = []
+    for i in range(len(gone)):
+        t = torch.full(((96 << 20) - 4096 * i,), 200 + i % 50, dtype=torch.uint8, device=dev)
+        fresh.append((200 + i % 50, park.park(t)))
+    torch.cuda.synchronize(dev)
+    for v, p in kept + fresh:
+        u = torch.unique(p).tolist()
+        if u != [v]:
+            bad += 1
+            print(f"WRONG step 5, a tensor of {v}: {u[:4]}", flush=True)
+    grew = park.reserved() - before
+    if grew:
+        bad += 1
+    try:
+        park.free(12345)
+        bad += 1
+        print("WRONG step 5: a pointer the library never handed out was accepted", flush=True)
+    except RuntimeError:
+        pass
+    print(f"5 freed {len(gone)} of {len(gone) * 2} buffers ({(live - after_free) >> 20} MiB), {len(fresh)} new ones in "
+          f"their room: pieces grew by {grew >> 20} MiB (0 expected); {bad} wrong so far", flush=True)
+else:
+    print("5 single frees: not in this library build", flush=True)
 print(f"RESULT {'ALL OK' if bad == 0 else 'WRONG'}: {bad} wrong; reserved {park.reserved() / (1 << 30):.1f} GiB", flush=True)

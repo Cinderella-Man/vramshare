@@ -8,14 +8,17 @@
 //   vsp_init(cuda_ordinal, vk_index)  the NVIDIA card (CUDA ordinal) and the AMD card (its index among Vulkan's AMD
 //                                     devices, 0 the first); 0 or -1 (vsp_error says why)
 //   vsp_alloc(bytes)                  a CUDA device pointer on the NVIDIA card into the AMD card's memory, 0 if none
-//                                     left; 256-byte aligned; kept until vsp_shutdown (no single free)
+//                                     left; 256-byte aligned; kept until vsp_free, vsp_reset or vsp_shutdown
+//   vsp_free(ptr)                     gives one vsp_alloc buffer back (0, or -1 for a pointer it did not hand out): later
+//                                     allocations reuse its room; the pieces themselves stay until vsp_reset. Nothing
+//                                     may still read or write it (wait for the copies first)
 //   vsp_copy(dst, src, bytes, stream) a copy on the NVIDIA card's `stream` that asks CUDA for a copy engine (CUDA 13),
 //                                     so it runs beside the program's kernels instead of waiting for them
 //   vsp_reset()                       gives back every piece (the pointers vsp_alloc returned are invalid after it)
 //   vsp_push_init(slot_mib)           the AMD card writes instead of the NVIDIA card reading (below); 0 or -1
 //   vsp_fetch(n, dst, src, size, s)   n copies from parked memory into the NVIDIA card's dst pointers, pushed by the
 //                                     AMD card; returns once the last one is queued on the NVIDIA card's stream s
-//   vsp_reserved(), vsp_card(), vsp_error(), vsp_shutdown()
+//   vsp_reserved() (bytes in pieces), vsp_live() (bytes handed out), vsp_card(), vsp_error(), vsp_shutdown()
 // Pieces: 1 GiB (VRAMSHARE_PARK_PIECE_MIB, under 4096: NVIDIA's driver imports only dma-bufs under 4 GiB); a larger
 // request gets a piece of its own.
 //
@@ -40,6 +43,8 @@
 
 #include <cctype>
 #include <cerrno>
+#include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -61,7 +66,8 @@ struct Piece {
   uint32_t gem = 0;
   CUexternalMemory ext = nullptr;
   CUdeviceptr ptr = 0;
-  size_t size = 0, used = 0;
+  size_t size = 0, used = 0;          // used: the end of the highest buffer handed out
+  std::map<size_t, size_t> holes;     // freed room below `used`: offset -> bytes, merged with their neighbours
 };
 
 std::mutex g_mu;
@@ -73,7 +79,8 @@ VkPhysicalDevice g_pd = VK_NULL_HANDLE;
 VkDevice g_vk = VK_NULL_HANDLE;
 VkPhysicalDeviceMemoryProperties g_mp{};
 PFN_vkGetMemoryFdKHR g_getFd = nullptr;
-std::vector<Piece> g_pieces;
+std::deque<Piece> g_pieces;  // a deque: adding a piece keeps the Piece* that vsp_fetch holds valid
+std::map<unsigned long long, size_t> g_live;  // pointer -> bytes, of every buffer handed out
 size_t g_piece = 1ull << 30;
 std::string g_node;
 // push: the NVIDIA card's Vulkan device and the landing buffer, seen by CUDA (landing) and the AMD card (amdLanding)
@@ -345,6 +352,23 @@ bool push_setup(size_t bytes) {
   return true;
 }
 
+// `want` bytes of a piece: the first freed hole that fits, else the room above `used`; 0 if neither.
+CUdeviceptr take(Piece& p, size_t want) {
+  for (auto it = p.holes.begin(); it != p.holes.end(); ++it)
+    if (it->second >= want) {
+      const size_t off = it->first, len = it->second;
+      p.holes.erase(it);
+      if (len > want) p.holes[off + want] = len - want;
+      return p.ptr + off;
+    }
+  if (p.size - p.used >= want) {
+    CUdeviceptr r = p.ptr + p.used;
+    p.used += want;
+    return r;
+  }
+  return 0;
+}
+
 // The parked piece holding `src` and the offset in it.
 Piece* piece_of(CUdeviceptr src, size_t n, size_t* off) {
   for (auto& p : g_pieces)
@@ -432,24 +456,41 @@ unsigned long long vsp_alloc(unsigned long long bytes) {
   std::lock_guard<std::mutex> lk(g_mu);
   if (!g_vk || bytes == 0) return 0;
   const size_t want = ((size_t)bytes + 255) & ~(size_t)255;
-  if (want > g_piece) {  // a piece of its own
-    Piece p;
-    if (!new_piece(want, p)) return 0;
-    p.used = p.size;
-    g_pieces.push_back(p);
-    return (unsigned long long)p.ptr;
-  }
-  for (auto& p : g_pieces)
-    if (p.size - p.used >= want && p.size <= g_piece) {
-      CUdeviceptr r = p.ptr + p.used;
-      p.used += want;
-      return (unsigned long long)r;
-    }
+  for (auto& p : g_pieces)  // room in a piece already made, freed buffers included
+    if (CUdeviceptr r = take(p, want)) { g_live[r] = want; return (unsigned long long)r; }
   Piece p;
-  if (!new_piece(g_piece, p)) return 0;
+  if (!new_piece(want > g_piece ? want : g_piece, p)) return 0;  // a larger request gets a piece of its own
   p.used = want;
   g_pieces.push_back(p);
+  g_live[p.ptr] = want;
   return (unsigned long long)p.ptr;
+}
+
+int vsp_free(unsigned long long ptr) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  auto it = g_live.find(ptr);
+  if (it == g_live.end()) return fail("vsp_free: not a pointer vsp_alloc handed out");
+  const size_t n = it->second;
+  g_live.erase(it);
+  size_t off = 0;
+  Piece* p = piece_of((CUdeviceptr)ptr, n, &off);
+  if (!p) return fail("vsp_free: its piece is gone");
+  auto h = p->holes.emplace(off, n).first;
+  auto nx = std::next(h);
+  if (nx != p->holes.end() && h->first + h->second == nx->first) { h->second += nx->second; p->holes.erase(nx); }
+  if (h != p->holes.begin()) {
+    auto pv = std::prev(h);
+    if (pv->first + pv->second == h->first) { pv->second += h->second; p->holes.erase(h); h = pv; }
+  }
+  if (h->first + h->second == p->used) { p->used = h->first; p->holes.erase(h); }  // the top of the piece is free again
+  return 0;
+}
+
+unsigned long long vsp_live(void) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  size_t t = 0;
+  for (auto& kv : g_live) t += kv.second;
+  return t;
 }
 
 int vsp_copy(unsigned long long dst, unsigned long long src, unsigned long long bytes, unsigned long long stream) {
@@ -474,6 +515,7 @@ void vsp_reset(void) {
   std::lock_guard<std::mutex> lk(g_mu);
   for (auto& p : g_pieces) release(p);
   g_pieces.clear();
+  g_live.clear();
 }
 
 int vsp_push_init(int slot_mib) {
@@ -527,6 +569,7 @@ void vsp_shutdown(void) {
   std::lock_guard<std::mutex> lk(g_mu);
   for (auto& p : g_pieces) release(p);
   g_pieces.clear();
+  g_live.clear();
   if (g_push || g_nv) {
     {
       Push on;

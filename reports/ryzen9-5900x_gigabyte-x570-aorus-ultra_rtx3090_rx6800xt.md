@@ -5,7 +5,10 @@
 cards sit in slots wired to the CPU (x8/x8, PCIe 4.0), and the Radeon writes into the 3090 at 13.3 GB/s, as fast as
 system RAM reaches it (13.4). MiniMax H3 (a 34 GB image model and a 27 GB text encoder): with 12 GB of RAM, 16 s per
 image against 39-112 s for ComfyUI alone, and with 8 GB 17 s against 59 s (3.4x); with 16 GB, 7 % faster (1.3x with
-the Radeon first, 2.4x with a SATA-SSD-speed disk); with RAM to spare, up to 4 % slower. Every image pixel for pixel the same as ComfyUI's own. The same two cards on a B550 board:
+the Radeon first, 2.4x with a SATA-SSD-speed disk); with RAM to spare, up to 4 % slower. **With the park library's
+single frees (ComfyUI-GPU-Offload 0.3.1) the Radeon also holds the copies for model switches: 14 s with 8 GB (4.2x),
+12 s with 12 GB (3.9x), 11.8 s with 16 GB (as fast as ComfyUI alone with 24 GB), 17 s against 42 s with 32 GB and a
+new prompt each image (2.4x), level with 24 GB.** Every image pixel for pixel the same as ComfyUI's own. The same two cards on a B550 board:
 [the 3090 behind the chipset](ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt_rtx3090-chipset.md),
 [the Radeon behind the chipset](ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_rx6800xt-chipset.md).
 
@@ -33,6 +36,20 @@ compared with ComfyUI's own, all identical:
 | 16 GB, a new prompt each image (4 images) | 52.19 | 49.70: 5 % faster | **42.94: 1.22x** |
 | 32 GB, a new prompt each image (4 images) | **41.81** | 41.81: level | 42.90: 3 % slower |
 | 16 GB, the disk held to 500 MB/s (4 images) | 30.61 | 29.56: 3 % faster | **13.04**, nothing read: **2.35x** |
+
+**With single frees** (VRAMShare's park library `Park.free`, ComfyUI-GPU-Offload 0.3.1: the Radeon also holds the
+copies for model switches; park_test.py's step 5 passed on this machine, 9 of 18 buffers freed and their room reused):
+
+| | ComfyUI alone | 0.3.1 | Read from disk per image |
+|---|---|---|---|
+| 24 GB of RAM | 11.59 | **11.68**: level | 0 |
+| 16 GB of RAM | 17.25 | **11.79**: 1.46x | 0 |
+| 12 GB of RAM | 47.71 (38.96-111.88) | **12.10**: 3.9x on the median | 0 |
+| 8 GB of RAM (4 images) | 58.66 | **14.06**: 4.2x | 0.3 GB |
+| 16 GB, a new prompt each image (4 images) | 52.19 | **24.35**: 2.1x | 11.4 GB |
+| 32 GB, a new prompt each image (4 images) | 41.81 | **17.14**: 2.4x | 0 |
+
+The first image takes longer while the Radeon fills (68-163 s against about 60). Every image identical.
 
 With 12 GB ComfyUI alone gets uneven: read once a second, the disk gave 1.6-1.8 GB/s at 55-60 % busy during the model
 load, and 0.35-0.40 GB/s at 87-89 % busy during its slowest image (the page cache, short of RAM, re-reading in small
