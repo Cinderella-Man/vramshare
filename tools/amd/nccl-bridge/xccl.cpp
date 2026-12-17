@@ -774,6 +774,7 @@ struct ncclComm {
   std::vector<void*> ownLanes;         // vram2: our own VRAM exported as the NVIDIA -> AMD lane (hipFree on destroy)
 #else
   std::vector<void*> zeImports;  // the lanes imported through Level Zero (zeMemFree on destroy)
+  std::vector<void*> ownLanes;   // vram2: our own VRAM exported as the NVIDIA -> Intel lane (zeMemFree on destroy)
   // The watcher's timeout (the kernel has no clock here): since when this communicator's calls have been running
   // without a break, and how long one may wait (XCCL_TIMEOUT; 0: no limit).
   std::chrono::steady_clock::time_point busySince{};
@@ -1306,6 +1307,10 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
     c->vsImports.push_back(im);
     if (im.size < laneBytes) return fail(ncclSystemError, "vram2: the peer's lane is smaller than ours");
     n2a = (char*)im.ptr;
+    // an Intel peer's lane is cleared from here: if that card wrote it, the lines would sit in its L2, and an uncached
+    // read on the Intel card still takes a line L2 holds, so it would never see our writes (2026-12-17, B580)
+    if (strcmp(pv, "intel") == 0 && (cudaMemset(n2a, 0, laneBytes) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess))
+      return fail(ncclSystemError, "vram2: clearing the peer's lane failed");
   }
   std::string r;
   if (!msg_recv(c->sock, r)) return fail(ncclSystemError, "bootstrap: peer gone while mapping the lanes");
@@ -1330,7 +1335,10 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   }
   c->transport = want;
   c->n2aKind = want == "vram2" ? "vram2" : n2aVram ? "vram" : "host";
-  if (want == "vram2" && strcmp(pv, "amd") == 0) c->sAckAt = (uint64_t*)(a2n + dataBytes + (uint64_t)c->nc * 512);
+  // the acknowledgements in our own VRAM for an AMD or Intel peer, as that peer's rAckAt (Intel: the same reasoning,
+  // its writes into its own VRAM may sit in its caches; never seen failing, not tried the other way)
+  if (want == "vram2" && (strcmp(pv, "amd") == 0 || strcmp(pv, "intel") == 0))
+    c->sAckAt = (uint64_t*)(a2n + dataBytes + (uint64_t)c->nc * 512);
   c->send = {n2a, dataBytes};
   c->recv = {a2n, dataBytes};
 #endif
@@ -1382,10 +1390,75 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
     msg_send(c->sock, fd, "LANE n2a vram %llu", (unsigned long long)laneBytes);
     close(fd);
 #elif XCCL_SYCL
-    // The NVIDIA card writing into an Intel card's memory needs xe to hand out VRAM to NVIDIA's import (a helper like
-    // amdgpu_nv_peer, not written yet): refused, so the job uses vram or host lanes.
-    msg_send(c->sock, -1, "MAPPED fail vram2 with an Intel card is not supported yet");
-    return fail(ncclInvalidUsage, "XCCL_TRANSPORT=vram2: the NVIDIA card can't map an Intel card's memory yet (use vram or host)");
+    // Our own VRAM as the NVIDIA -> Intel lane: the NVIDIA card writes into it across PCIe (VRAMShare's import of our
+    // dma-buf; xe hands its VRAM to NVIDIA's import only with xe_nv_peer loaded, and refuses it otherwise), and our
+    // kernels read it locally, uncached as every lane here. As on AMD, a check first: our kernel watches the lane's
+    // first word while the NVIDIA card writes it, and the lane is used only if the kernel sees the write.
+    auto refuse = [&](const std::string& why) {
+      msg_send(c->sock, -1, "MAPPED fail %s", why.c_str());
+      return fail(ncclInvalidUsage, "XCCL_TRANSPORT=vram2: %s", why.c_str());
+    };
+    if (access("/sys/module/xe_nv_peer", F_OK) != 0)
+      return refuse("xe_nv_peer is not loaded (xe refuses the NVIDIA card's import of its memory)");
+    int fd = -1;
+    void* own = xsy::export_vram(c->dev, laneBytes, &fd, err);
+    if (!own) return refuse("exporting the lane: " + err);
+    c->ownLanes.push_back(own);
+    // not cleared here: the NVIDIA card clears it through its import. Written by this card, the lines would stay in
+    // its L2, and our uncached reads would keep taking them (they skip caches only on a miss).
+    lanes[0] = (char*)own;
+    msg_send(c->sock, fd, "LANE n2a vram %llu", (unsigned long long)laneBytes);
+    close(fd);
+    // the check: st[1] = 1 once the kernel runs, st[0] = 1 if it saw the value, 0 if not. This kernel can't tell time
+    // and a load of local memory is ~0.1 us, so it polls until we say stop (st[2], two seconds after the NVIDIA card
+    // wrote; a cap of 2^31 loads in case we never do)
+    uint32_t* st = nullptr;
+    if (syclHostAlloc((void**)&st, 64) != syclSuccess) return refuse("host memory for the lane check");
+    st[0] = 0xffffffffu;
+    st[1] = 0;
+    st[2] = 0;
+    const uint64_t magic = 0x5843434c50524f42ull ^ c->nonce;  // "XCCLPROB" and this communicator's id
+    syclStream_t ps = nullptr;
+    bool ran = syclStreamCreateWithFlags(&ps, 0) == syclSuccess;
+    if (ran) {
+      uint64_t* lane = (uint64_t*)own;
+      ps->single_task([=]() {
+        auto rd = [&]() -> uint64_t { return xsy::ld_uc(lane); };  // uncached in L1, L2 and L3 (sycl_gpu.h)
+        uint64_t v = rd();
+        xsy::st_uc(st + 1, 1u);
+        sycl::atomic_fence(sycl::memory_order::seq_cst, sycl::memory_scope::system);
+        for (uint32_t k = 0; v != magic && k < 0x80000000u; k++) {
+          v = rd();
+          if ((k & 255) == 0 && xsy::ld_uc(st + 2) != 0) break;
+        }
+        xsy::st_uc(st, v == magic ? 1u : 0u);
+        sycl::atomic_fence(sycl::memory_order::seq_cst, sycl::memory_scope::system);
+      });
+    }
+    for (int i = 0; ran && i < 5000 && __atomic_load_n(&st[1], __ATOMIC_ACQUIRE) == 0; i++) usleep(1000);
+    ran = ran && __atomic_load_n(&st[1], __ATOMIC_ACQUIRE) == 1;
+    std::string ans;
+    if (ran) {
+      msg_send(c->sock, -1, "PROBE 0 %llx", (unsigned long long)magic);
+      if (!msg_recv(c->sock, ans) || ans != "PROBED") ran = false;
+    }
+    for (int i = 0; i < 2000 && __atomic_load_n(&st[0], __ATOMIC_ACQUIRE) == 0xffffffffu; i++) usleep(1000);
+    __atomic_store_n(&st[2], 1u, __ATOMIC_RELEASE);  // stop polling
+    if (ps) {
+      (void)syclStreamSynchronize(ps);
+      (void)syclStreamDestroy(ps);
+    }
+    const uint32_t seen = __atomic_load_n(&st[0], __ATOMIC_ACQUIRE);
+    (void)syclFreeHost(st);
+    if (!ran) return refuse("the lane check did not run");
+    if (seen != 1) {
+      uint64_t back = 0;  // did the write land? (a copy after the kernel ended, so not the running kernel's view)
+      (void)syclMemcpy(&back, own, 8, 0);
+      return refuse(std::string("a running kernel on this Intel card never saw the NVIDIA card's write into its VRAM") +
+                    (back == magic ? " (a copy after it ended reads the value: the write landed)" : " (the write is not there either)"));
+    }
+    // the check value stays in the lane's first data word: no flag lives there, and the NVIDIA card overwrites it
+    if (dbg()) logf("vram2: our kernels see the NVIDIA card's writes into our VRAM: the lane is ours");
 #else
     // Our own VRAM as the NVIDIA -> AMD lane: the NVIDIA card writes into it across PCIe (VRAMShare's import of our
     // dma-buf; amdgpu_nv_peer makes amdgpu hand over VRAM instead of moving the buffer to system RAM), and our kernels
@@ -1461,7 +1534,7 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   msg_send(c->sock, -1, "MAPPED ok");
   c->recv = {lanes[0], dataBytes};  // N2A: we receive
   c->send = {lanes[1], dataBytes};  // A2N: we send
-#if XCCL_HIP
+#if XCCL_HIP || XCCL_SYCL
   if (vram2) c->rAckAt = (uint64_t*)(lanes[1] + dataBytes + (uint64_t)c->nc * 512);  // the NVIDIA card's lane: sAckAt
 #endif
   }
@@ -2111,6 +2184,7 @@ static void release_resources(ncclComm* c) {
 #else
   if (c->errHost) (void)syclFreeHost(c->errHost);
   for (void* p : c->zeImports) xsy::free_import(c->dev, p);  // its calls are done: no kernel uses the lanes any more
+  for (void* p : c->ownLanes) xsy::free_import(c->dev, p);   // vram2: our exported lane
 #endif
   for (auto& m : c->maps) munmap(m.first, m.second);
 }

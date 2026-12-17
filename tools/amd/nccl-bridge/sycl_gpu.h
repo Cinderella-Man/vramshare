@@ -65,8 +65,11 @@ namespace xsy {
 #if XSY_CACHE_CONTROLS
 namespace uc_sx = sycl::ext::oneapi::experimental;
 namespace uc_ix = sycl::ext::intel::experimental;
-typedef decltype(uc_sx::properties(uc_ix::read_hint<uc_ix::cache_control<uc_ix::cache_mode::uncached,
-                                                                         uc_sx::cache_level::L1, uc_sx::cache_level::L3>>)) UcProps;
+// Uncached in L2 too: a running kernel polling this card's own VRAM (vram2's lane, written by the NVIDIA card across
+// PCIe) never saw the write with L1 and L3 alone (the line stays in L2; a copy after the kernel read it), and saw it
+// at once with L2 added (2026-12-17, B580 + P100 with xe_nv_peer; a system-scope atomic load saw it too).
+typedef decltype(uc_sx::properties(uc_ix::read_hint<uc_ix::cache_control<uc_ix::cache_mode::uncached, uc_sx::cache_level::L1,
+                                                                         uc_sx::cache_level::L2, uc_sx::cache_level::L3>>)) UcProps;
 template <class W> inline W ld_uc(const W* p) {  // W: an unsigned integer of 1, 2, 4 or 8 bytes
   uc_sx::annotated_ptr<W, UcProps> a(const_cast<W*>(p));
   return a[0];
@@ -490,6 +493,55 @@ inline void* import_dmabuf(int i, int fd, size_t bytes, std::string& err) {
   return p;
 #else
   (void)i; (void)fd; (void)bytes;
+  err = "built without Level Zero";
+  return nullptr;
+#endif
+}
+// Device memory of device i exported as a dma-buf, for the NVIDIA card to map (vram2's lane: it writes there, our
+// kernels poll it): zeMemAllocDevice with an export descriptor, uncached bias. *fd is the caller's. Freed with
+// free_import. The NVIDIA card gets the memory itself only with xe_nv_peer loaded (otherwise xe refuses its import).
+inline void* export_vram(int i, size_t bytes, int* fd, std::string& err) {
+  *fd = -1;
+#if XSY_LEVEL_ZERO
+  Dev* d = dev(i);
+  if (!d) { err = "no SYCL device"; return nullptr; }
+  if (d->dev.get_backend() != sycl::backend::ext_oneapi_level_zero) { err = "not a Level Zero device"; return nullptr; }
+  ze_context_handle_t zc = sycl::get_native<sycl::backend::ext_oneapi_level_zero>(d->ctx);
+  ze_device_handle_t zd = sycl::get_native<sycl::backend::ext_oneapi_level_zero>(d->dev);
+  ze_external_memory_export_desc_t ex{};
+  ex.stype = ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_EXPORT_DESC;
+  ex.flags = ZE_EXTERNAL_MEMORY_TYPE_FLAG_DMA_BUF;
+  ze_device_mem_alloc_desc_t desc{};
+  desc.stype = ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC;
+  desc.pNext = &ex;
+  desc.flags = ZE_DEVICE_MEM_ALLOC_FLAG_BIAS_UNCACHED;
+  void* p = nullptr;
+  ze_result_t r = zeMemAllocDevice(zc, &desc, bytes, 65536, zd, &p);
+  if (r != ZE_RESULT_SUCCESS || !p) {
+    char b[96];
+    snprintf(b, sizeof b, "zeMemAllocDevice with a dma-buf export: 0x%x", (unsigned)r);
+    err = b;
+    return nullptr;
+  }
+  ze_external_memory_export_fd_t efd{};
+  efd.stype = ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_EXPORT_FD;
+  efd.flags = ZE_EXTERNAL_MEMORY_TYPE_FLAG_DMA_BUF;
+  efd.fd = -1;
+  ze_memory_allocation_properties_t mp{};
+  mp.stype = ZE_STRUCTURE_TYPE_MEMORY_ALLOCATION_PROPERTIES;
+  mp.pNext = &efd;
+  r = zeMemGetAllocProperties(zc, p, &mp, nullptr);
+  if (r != ZE_RESULT_SUCCESS || efd.fd < 0) {
+    (void)zeMemFree(zc, p);
+    char b[96];
+    snprintf(b, sizeof b, "zeMemGetAllocProperties exporting the dma-buf: 0x%x", (unsigned)r);
+    err = b;
+    return nullptr;
+  }
+  *fd = efd.fd;
+  return p;
+#else
+  (void)i; (void)bytes;
   err = "built without Level Zero";
   return nullptr;
 #endif
