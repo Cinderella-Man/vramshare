@@ -2,8 +2,10 @@
 
 **In short:** two of the three RTX 3090s of the machine above, the two on CPU lanes. SeedVR2's video upscaling with its
 model parked on the second card took 12 to 34 % less time than with the model in system RAM, through VRAMShare's CUDA
-layer on NVIDIA's stock driver, as fast as over real CUDA P2P. With CUDA P2P on, vLLM's own all-reduce is the fastest
-setting: keep it, the fork is for cards CUDA will not pair.
+layer on NVIDIA's stock driver, as fast as over real CUDA P2P. ComfyUI with the part of a model that does not fit one
+card kept on the other card: 1.5 times as fast per image when RAM is short (16 GB), as fast as RAM when it is not;
+without CUDA P2P only through VRAMShare's CUDA layer. With CUDA P2P on, vLLM's own all-reduce is the fastest setting:
+keep it, the fork is for cards CUDA will not pair.
 
 | | |
 |---|---|
@@ -12,10 +14,10 @@ setting: keep it, the fork is for cards CUDA will not pair.
 | Board | Gigabyte X570 AORUS ULTRA (AMD X570 chipset) |
 | Cards | two RTX 3090 24 GB on CPU lanes (PCIe 4.0 x8 each), 32 GB windows; the third RTX 3090 behind the chipset idle |
 | Switches, splitters, cables | none |
-| Software | Ubuntu 26.04; NVIDIA's stock 620.73.04 with VRAMShare's `nvidia-drm` and the CUDA layer (SeedVR2); the P2P guide's patched 615.71.09 with vLLM 0.34 and release `v2.32.7-vramshare.2` (vLLM) |
-| Who, when | another machine of mine, 2026-12-02 and 2026-12-11 |
+| Software | Ubuntu 26.04; NVIDIA's stock 620.73.04 with VRAMShare's `nvidia-drm` and the CUDA layer (SeedVR2); the P2P guide's patched 615.71.09 with vLLM 0.34 and release `v2.32.7-vramshare.2` (vLLM); the patched 620.73.04 with ComfyUI v0.49.0 and ComfyUI-GPU-Offload 0.1.0, CUDA P2P switched off through the CUDA layer for the comparison (ComfyUI) |
+| Who, when | another machine of mine, 2026-12-02, 2026-12-11 and 2026-12-17 |
 
-**Result:** two runs below. The NCCL fork's series on this pair: [direct and combined
+**Result:** three runs below. The NCCL fork's series on this pair: [direct and combined
 mode](../docs/results/nccl.md#direct-mode-and-the-combined-mode), [read or write
 mode](../docs/results/nccl.md#read-or-write-mode-chosen-by-the-fork), [with CUDA P2P on as
 well](../docs/results/nccl.md#with-real-cuda-p2p-too-p2p-for-small-calls-read-mode-for-large-ones).
@@ -165,3 +167,54 @@ tested.
 **Not tested:** a smaller working card (12-16 GB), the case BlockSwap is for; SeedVR2's 3B model; ComfyUI's own
 interface (the command line runs the same code); other models that park blocks on another card; a card behind the
 chipset holding the blocks; the Tesla V100 + RTX 3090.
+
+<a id="two-rtx-3090s-x570-comfyui-keeps-what-does-not-fit-one-card-on-the-other-works"></a>
+## Two RTX 3090s, X570: ComfyUI keeps what does not fit one card on the other (works)
+
+**In short:** [ComfyUI-GPU-Offload](https://github.com/Cinderella-Man/ComfyUI-GPU-Offload) makes ComfyUI keep the part of a
+model that does not fit its card on another card instead of in system RAM. ComfyUI still runs on one card, with no
+change to the workflow. MiniMax H3 (a 34 GB model with a 27 GB text encoder) on one RTX 3090 and the second one
+holding the rest: with 16 GB of RAM, 11 s per image instead of 17 s, and nothing read from disk; with RAM to spare,
+the same speed as RAM. Without CUDA P2P the second card makes ComfyUI 1.7 times slower, unless VRAMShare's CUDA layer
+carries the copies: then it is level with RAM again. Every image pixel for pixel the same as ComfyUI's own.
+
+| | |
+|---|---|
+| Cards | RTX 3090 24 GB running ComfyUI (CPU lanes, PCIe 4.0 x8); RTX 3090 24 GB holding the rest (CPU lanes, x8); power limit 250 W each |
+| Software | the P2P guide's patched 620.73.04 (CUDA P2P), Ubuntu 26.04, kernel 7.0.0-48; ComfyUI v0.49.0 (DynamicVRAM, comfy-aimdo 0.6.2), PyTorch 2.14.1 (CUDA 13.0); ComfyUI-GPU-Offload 0.1.0; VRAMShare's CUDA layer from `222943e` for the rows without CUDA P2P |
+| Workload | MiniMax H3 text to image (ComfyUI's template, LoRA off): an int8 fine-tune of 34 GB, the int8 Qwen3-VL 32B text encoder of 27 GB, 10 steps at 1024x1024; the models on the NVMe; less RAM through a memory cgroup, which ComfyUI recognizes; the page cache dropped before each row |
+| When | 2026-12-17 |
+
+**Result** (seconds per image after the first one; every image compared with ComfyUI's own, all identical):
+
+| Machine | ComfyUI alone | With the second card |
+|---|---|---|
+| 121 GB of RAM | 11.60 / 11.57 (1.55 it/s) | 11.54 / 11.55 (1.54 it/s) |
+| 32 GB of RAM | 12.55 / 11.60 | 15.54 / 11.54 |
+| 16 GB of RAM | **17.05 / 16.88, 9.8 GB read from disk per image** | **12.73 / 11.36, 0 GB once warm** |
+| 32 GB, a new prompt each image | 41.24 / 41.37, 49.6 GB read per image | 36.59 / 36.59, 41.0 GB |
+| 16 GB, a new prompt each image | 51.87 / 52.16 / 52.16, 62.9 GB read per image | 36.08 / 35.94 / 36.08, 41.0 GB |
+
+The copies feed the working card at 13.1-13.4 GB/s from the second card and 13.4 GB/s from pinned system RAM: both
+cross the same x8 slot. The gain is where RAM cannot hold what is copied in at every step.
+
+**Without CUDA P2P** (switched off with VRAMShare's CUDA layer, `VRAMSHARE_CUDA=2 VRAMSHARE_CUDA_IPC=1`; for the first
+row also `VRAMSHARE_CUDA_PEERCOPY=0`, which sends copies through system RAM as NVIDIA's stock driver does), 121 GB:
+
+| Route | Seconds per image |
+|---|---|
+| ComfyUI alone | 11.60 / 11.57 |
+| the second card, copies through system RAM (6.0 GB/s) | **19.55 / 19.54** |
+| the second card through VRAMShare's CUDA layer (12.9 GB/s) | 11.85 / 11.85 |
+| the same, PyTorch's native allocator (`--disable-cuda-malloc`, 13.4 GB/s) | 11.60 / 11.61 |
+
+With the third RTX 3090 (behind the chipset) as well, 32 GB of RAM ran as fast as 121 GB:
+[the three-card report](ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090_rtx3090-chipset.md#three-rtx-3090s-x570-comfyui-keeps-what-does-not-fit-one-card-on-the-other-two-works).
+
+**On the way:** PyTorch's copy between cards runs on the source card, which cannot write into ComfyUI's buffers on the
+working card: the working card reads instead. The second card fell to PCIe Gen1 about 18 s after its own last work,
+since serving reads is not work for it: 3.5 s per step instead of 1.1, until a one-element kernel kept it awake. The
+first image came out black once: a copy raced ComfyUI's file reader.
+
+**Not tested:** NVIDIA's stock driver itself (CUDA P2P was switched off through the layer instead), a working card
+smaller than 24 GB, video models, other ComfyUI versions.

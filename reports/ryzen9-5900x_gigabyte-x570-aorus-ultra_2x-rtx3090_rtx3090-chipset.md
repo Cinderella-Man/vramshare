@@ -4,7 +4,9 @@
 use CUDA P2P with the P2P guide's patched driver, so VRAMShare was measured against both routes: the NCCL fork read
 prompts 22 % faster than stock NCCL through system RAM (1,814 against 1,492 tokens/s on a 27B model, 96 % of CUDA P2P)
 over a four-hour stress with every answer identical, and on NVIDIA's stock driver the CUDA layer gave NVIDIA's own NCCL,
-PyTorch and vLLM the speed of real CUDA P2P. Where CUDA P2P is possible, take it.
+PyTorch and vLLM the speed of real CUDA P2P. Where CUDA P2P is possible, take it. ComfyUI with what does not fit one
+card kept on the other two: with 32 GB of RAM and a new prompt each image, 19 s per image instead of 41 s, as fast as
+with 121 GB of RAM.
 
 | | |
 |---|---|
@@ -14,10 +16,11 @@ PyTorch and vLLM the speed of real CUDA P2P. Where CUDA P2P is possible, take it
 | Cards | three RTX 3090 24 GB: two on CPU lanes (PCIe 4.0 x8 each), one in the chipset slot (PCIe 4.0 x4); 32 GB windows from geforce-bar1-resize (256 MB as they come); 121 GB of RAM |
 | Switches, splitters, cables | none |
 | Software | Ubuntu 26.04, kernel 7.0.0-44 and later -48; Ubuntu's driver 615.71.09 (open modules) with VRAMShare's change, later 620.73.04; the P2P guide's patched driver for the comparisons with CUDA P2P; llama.cpp, NCCL 2.32.7, the NCCL fork, PyTorch, vLLM |
-| Who, when | another machine of mine, 2026-11-25 to 2026-12-04 |
+| Who, when | another machine of mine, 2026-11-25 to 2026-12-04, and 2026-12-17 (ComfyUI) |
 
-**Result:** four runs below: copies and llama.cpp's Vulkan backend (other pages call it D5), the setup steps run again
-with 256 MB windows, the four-hour stress, and the CUDA layer on the stock driver. The NCCL fork's series on these
+**Result:** five runs below: copies and llama.cpp's Vulkan backend (other pages call it D5), the setup steps run again
+with 256 MB windows, the four-hour stress, the CUDA layer on the stock driver, and ComfyUI with two cards holding what
+does not fit the third. The NCCL fork's series on these
 cards: [release .4](../docs/results/nccl.md#release-4-final), [release .3](../docs/results/nccl.md#release-3-final),
 [release .2](../docs/results/nccl.md#release-2-final), [one process per
 card](../docs/results/nccl.md#one-process-per-gpu), [read or write
@@ -227,3 +230,35 @@ of addresses. Fixed before any number above. Two containers on the host network 
 checked. A cross-card copy inside `torch.cuda.graph` fails to capture, as it does over real P2P.
 
 **Not tested:** more than three cards; an Intel CPU; RTX 40 and RTX 50 cards.
+
+<a id="three-rtx-3090s-x570-comfyui-keeps-what-does-not-fit-one-card-on-the-other-two-works"></a>
+## Three RTX 3090s, X570: ComfyUI keeps what does not fit one card on the other two (works)
+
+**In short:** [ComfyUI-GPU-Offload](https://github.com/Cinderella-Man/ComfyUI-GPU-Offload) with both other cards holding
+what does not fit the one ComfyUI runs on. MiniMax H3 (a 34 GB model, a 27 GB text encoder), a new prompt for each
+image, so the text encoder and the model push each other off the card every time: with 32 GB of RAM, 41 s per image
+alone, 19 s with the two other cards, as fast as the same machine with 121 GB of RAM; with 16 GB, 52 s against 25 s.
+Every image pixel for pixel the same as ComfyUI's own. The one-card runs and the setup:
+[the two-card report](ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090.md#two-rtx-3090s-x570-comfyui-keeps-what-does-not-fit-one-card-on-the-other-works).
+
+| | |
+|---|---|
+| Cards | RTX 3090 running ComfyUI (CPU lanes, PCIe 4.0 x8); RTX 3090 (CPU lanes, x8) and RTX 3090 (behind the chipset, PCIe 4.0 x4) holding the rest; power limit 250 W each |
+| Software | the P2P guide's patched 620.73.04 (CUDA P2P), ComfyUI v0.49.0, ComfyUI-GPU-Offload 0.1.0 |
+| When | 2026-12-17 |
+
+**Result** (MiniMax H3, 10 steps at 1024x1024, a new prompt each image, seconds per image after the first):
+
+| RAM | ComfyUI alone | Two other cards | Disk read per image |
+|---|---|---|---|
+| 32 GB | 41.24 / 41.37 | **20.71 / 19.78 / 18.55** (again with 0.1.0: 21.09 / 19.78 / 18.42) | 49.6 GB alone, 0 with the cards |
+| 16 GB | 51.87 / 52.16 / 52.16 | **25.34 / 26.08 / 24.78** | 62.9 GB alone, 17.1 GB with the cards |
+| 121 GB, for comparison | 19.59 / 19.22 / 19.61 | | 0 |
+
+The x8 card holds the 15 GB copied in at every step; the chipset card and the rest of the x8 card hold 32 GB of the
+weights that come back after each switch, which ComfyUI would otherwise read from the model file again.
+
+**On the way:** at first the per-step weights landed half on the chipset card, which feeds at 6.6 GB/s against 13.3
+from the x8 card: sampling fell from 1.54 to 1.01 steps per second until the package put them on the faster card first.
+
+**Not tested:** NVIDIA's stock driver itself, video models, other ComfyUI versions.
