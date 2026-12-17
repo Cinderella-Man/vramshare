@@ -184,21 +184,32 @@ __device__ inline void st_rel(uint64_t* p, uint64_t v) { __hip_atomic_store(p, v
 __device__ inline uint64_t now_ticks() { return wall_clock64(); }
 template <class T> __device__ inline T ld_peer(const T* p) { return *p; }
 #else
-// SYCL: system-scope atomics. The lanes are imported uncached (sycl_gpu.h), and a system-scope acquire precedes every
-// read of a slot. No portable device clock: now_ticks() is 0 and the kernel's own timeout never fires; the watcher
-// thread sets the abort flag instead when a call waits longer than XCCL_TIMEOUT.
+// SYCL: what the other card writes (flags, slots) is read with loads that skip the card's caches (xsy::ld_uc): on an
+// Arc B580 an atomic acquire load at system scope kept reading a stale cached value of host memory for seconds while
+// the CPU had changed it (sycl_gpu.h). Stores go out as system-scope atomics and plain stores before a system fence.
+// No portable device clock: now_ticks() is 0 and the kernel's own timeout never fires; the watcher thread sets the
+// abort flag instead when a call waits longer than XCCL_TIMEOUT.
 typedef sycl::atomic_ref<uint64_t, sycl::memory_order::relaxed, sycl::memory_scope::system, sycl::access::address_space::global_space> XAtomic64;
-__device__ inline uint64_t ld_acq(uint64_t* p) { return XAtomic64(*p).load(sycl::memory_order::acquire); }
+__device__ inline uint64_t ld_acq(uint64_t* p) {
+  const uint64_t v = xsy::ld_uc(p);
+  sycl::atomic_fence(sycl::memory_order::acquire, sycl::memory_scope::system);
+  return v;
+}
 __device__ inline void st_rel(uint64_t* p, uint64_t v) { XAtomic64(*p).store(v, sycl::memory_order::release); }
 __device__ inline uint64_t now_ticks() { return 0; }
-template <class T> __device__ inline T ld_peer(const T* p) { return *p; }
+template <class T> __device__ inline T ld_peer(const T* p) {  // not cached: the peer rewrites slots
+  T r;
+  if constexpr (sizeof(T) == 1) { uint8_t v = xsy::ld_uc((const uint8_t*)p); memcpy(&r, &v, 1); }
+  else if constexpr (sizeof(T) == 2) { uint16_t v = xsy::ld_uc((const uint16_t*)p); memcpy(&r, &v, 2); }
+  else if constexpr (sizeof(T) == 4) { uint32_t v = xsy::ld_uc((const uint32_t*)p); memcpy(&r, &v, 4); }
+  else { uint64_t v = xsy::ld_uc((const uint64_t*)p); memcpy(&r, &v, 8); }
+  return r;
+}
 #endif
 // The abort flag (host memory the program's thread sets) and the stopped mark (device memory other blocks set): read
 // afresh at every look, as volatile loads on CUDA and HIP, as relaxed atomics on SYCL.
 #if XCCL_SYCL
-__device__ inline int ld_flag(volatile int* f) {
-  return sycl::atomic_ref<int, sycl::memory_order::relaxed, sycl::memory_scope::system, sycl::access::address_space::global_space>(*(int*)f).load();
-}
+__device__ inline int ld_flag(volatile int* f) { return (int)xsy::ld_uc((const uint32_t*)f); }  // the host sets it
 __device__ inline uint64_t ld_vol(uint64_t* p) {
   return sycl::atomic_ref<uint64_t, sycl::memory_order::relaxed, sycl::memory_scope::device, sycl::access::address_space::global_space>(*p).load();
 }
@@ -242,8 +253,37 @@ template <class A> __device__ inline A combine(A a, A b, int op) {
 // both ranks) give the same bits. XCCL_NOVEC=1 at build time: element by element only (the code before 2026-12-08).
 #if XCCL_CUDA
 __device__ inline uint4 ldv_peer(const void* p) { return __ldcv((const uint4*)p); }  // not cached: the peer rewrites slots
+#elif XCCL_SYCL
+__device__ inline uint4 ldv_peer(const void* p) {  // not cached (two 8-byte loads: the hint takes plain integers)
+  const uint64_t* q = (const uint64_t*)p;
+  const uint64_t a = xsy::ld_uc(q), b = xsy::ld_uc(q + 1);
+  uint4 r;
+  memcpy(&r, &a, 8);
+  memcpy((char*)&r + 8, &b, 8);
+  return r;
+}
 #else
 __device__ inline uint4 ldv_peer(const void* p) { return *(const uint4*)p; }
+#endif
+// Stores into the peer's lane: plain stores. SYCL built with -DXCCL_SYCL_PEER_STORE_UC: Intel's uncached write hint
+// instead (tried 2026-12-17 against the B580's late slot writes; it was not the cause, the barrier's scope was).
+#if XCCL_SYCL && defined(XCCL_SYCL_PEER_STORE_UC)
+__device__ inline void stv_peer(uint4* p, uint4 v) {
+  uint64_t a, b;
+  memcpy(&a, &v, 8);
+  memcpy(&b, (const char*)&v + 8, 8);
+  xsy::st_uc((uint64_t*)p, a);
+  xsy::st_uc((uint64_t*)p + 1, b);
+}
+template <class T> __device__ inline void st_peer(T* p, T v) {
+  if constexpr (sizeof(T) == 1) { uint8_t w; memcpy(&w, &v, 1); xsy::st_uc((uint8_t*)p, w); }
+  else if constexpr (sizeof(T) == 2) { uint16_t w; memcpy(&w, &v, 2); xsy::st_uc((uint16_t*)p, w); }
+  else if constexpr (sizeof(T) == 4) { uint32_t w; memcpy(&w, &v, 4); xsy::st_uc((uint32_t*)p, w); }
+  else { uint64_t w; memcpy(&w, &v, 8); xsy::st_uc((uint64_t*)p, w); }
+}
+#else
+__device__ inline void stv_peer(uint4* p, uint4 v) { *p = v; }
+template <class T> __device__ inline void st_peer(T* p, T v) { *p = v; }
 #endif
 __device__ inline bool aligned16(const void* a, const void* b, const void* c = nullptr) {
   return ((((uintptr_t)a) | ((uintptr_t)b) | ((uintptr_t)c)) & 15) == 0;
@@ -274,16 +314,16 @@ __device__ inline void send_chunk(T* slot, const T* src, uint64_t n, int hasScal
     for (; i + 3 * bd < nv; i += 4 * bd) {
       uint4 a0 = s4[i], a1 = s4[i + bd], a2 = s4[i + 2 * bd], a3 = s4[i + 3 * bd];
       if (hasScale) { a0 = scale_pack<T>(a0, s); a1 = scale_pack<T>(a1, s); a2 = scale_pack<T>(a2, s); a3 = scale_pack<T>(a3, s); }
-      d4[i] = a0; d4[i + bd] = a1; d4[i + 2 * bd] = a2; d4[i + 3 * bd] = a3;
+      stv_peer(d4 + i, a0); stv_peer(d4 + i + bd, a1); stv_peer(d4 + i + 2 * bd, a2); stv_peer(d4 + i + 3 * bd, a3);
     }
-    for (; i < nv; i += bd) d4[i] = hasScale ? scale_pack<T>(s4[i], s) : s4[i];
+    for (; i < nv; i += bd) stv_peer(d4 + i, hasScale ? scale_pack<T>(s4[i], s) : s4[i]);
     done = nv * V;
   }
 #endif
   if (hasScale) {
-    for (uint64_t i = done + threadIdx.x; i < n; i += blockDim.x) slot[i] = Arith<T>::from(Arith<T>::to(src[i]) * s);
+    for (uint64_t i = done + threadIdx.x; i < n; i += blockDim.x) st_peer(slot + i, Arith<T>::from(Arith<T>::to(src[i]) * s));
   } else {
-    for (uint64_t i = done + threadIdx.x; i < n; i += blockDim.x) slot[i] = src[i];
+    for (uint64_t i = done + threadIdx.x; i < n; i += blockDim.x) st_peer(slot + i, src[i]);
   }
 }
 
@@ -504,7 +544,14 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p XSM_PARAM) {
       // work-group barrier orders memory at work-group scope only, so each work-item fences at system scope itself.
       __threadfence_system();
 #endif
+#if XCCL_SYCL
+      // The barrier before the flag fences at system scope: with the default (work-group) scope the B580 and the CPU
+      // test device let work-item 0 raise the flag while other work-items' slot writes were not yet visible to the
+      // other card (2026-12-17: the last part of a 1 MiB call missing; right with one work-item a block).
+      __syncthreads_system();
+#else
       __syncthreads();
+#endif
       if (threadIdx.x == 0) {
         __threadfence_system();
         st_rel(sReady, step + 1);

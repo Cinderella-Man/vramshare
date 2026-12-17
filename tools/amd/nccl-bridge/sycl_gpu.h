@@ -10,6 +10,12 @@
 // queue the program hands over (vramshare_pg.py hands over PyTorch's).
 #pragma once
 #include <sycl/sycl.hpp>
+#if __has_include(<sycl/ext/intel/experimental/cache_control_properties.hpp>)
+#include <sycl/ext/intel/experimental/cache_control_properties.hpp>
+#define XSY_CACHE_CONTROLS 1
+#else
+#define XSY_CACHE_CONTROLS 0
+#endif
 #if __has_include(<sycl/ext/oneapi/backend/level_zero.hpp>)
 #include <level_zero/ze_api.h>
 #include <sycl/ext/oneapi/backend/level_zero.hpp>
@@ -42,9 +48,40 @@ struct Idx { unsigned x; };
 #define blockDim (xsy::Idx{(unsigned)xsy::item().get_local_range(0)})
 #define gridDim (xsy::Idx{(unsigned)xsy::item().get_group_range(0)})
 #define __syncthreads() sycl::group_barrier(xsy::item().get_group())
+// A barrier whose fence covers the whole system: what every work-item wrote before it is visible to other devices
+// before any work-item goes on (the default fence scope is the work-group only). Before a flag another card reads.
+#define __syncthreads_system() sycl::group_barrier(xsy::item().get_group(), sycl::memory_scope::system)
 #define __threadfence_system() sycl::atomic_fence(sycl::memory_order::seq_cst, sycl::memory_scope::system)
 
 struct alignas(16) uint4 { unsigned x, y, z, w; };
+
+// A load that skips the card's caches (L1 and L3), for memory another device writes while a kernel runs. On an Arc
+// B580 (xe, compute-runtime 26.05, oneAPI 2026.2) none of these saw a CPU's write into host memory during a kernel,
+// in 2,000,000 tries over 3.5 s: a system-scope atomic acquire load, a volatile load, an atomic fetch_add or
+// compare-exchange, a load followed by a system-scope acquire fence, nor the driver's ForceAllResourcesUncached.
+// The uncached read hint of sycl_ext_intel_cache_controls did, about 1.7 us a load (2026-12-17, a lent B580 + P100
+// machine, notes b580_poll.cpp). Where the extension is missing, a volatile load.
+namespace xsy {
+#if XSY_CACHE_CONTROLS
+namespace uc_sx = sycl::ext::oneapi::experimental;
+namespace uc_ix = sycl::ext::intel::experimental;
+typedef decltype(uc_sx::properties(uc_ix::read_hint<uc_ix::cache_control<uc_ix::cache_mode::uncached,
+                                                                         uc_sx::cache_level::L1, uc_sx::cache_level::L3>>)) UcProps;
+template <class W> inline W ld_uc(const W* p) {  // W: an unsigned integer of 1, 2, 4 or 8 bytes
+  uc_sx::annotated_ptr<W, UcProps> a(const_cast<W*>(p));
+  return a[0];
+}
+template <class W> inline void st_uc(W* p, W v) {  // the same for stores: uncached in L1 and L3
+  typedef decltype(uc_sx::properties(uc_ix::write_hint<uc_ix::cache_control<uc_ix::cache_mode::uncached,
+                                                                           uc_sx::cache_level::L1, uc_sx::cache_level::L3>>)) WProps;
+  uc_sx::annotated_ptr<W, WProps> a(p);
+  a[0] = v;
+}
+#else
+template <class W> inline W ld_uc(const W* p) { return *(const volatile W*)p; }
+template <class W> inline void st_uc(W* p, W v) { *(volatile W*)p = v; }
+#endif
+}  // namespace xsy
 
 typedef sycl::half __half;
 inline float __half2float(__half h) { return static_cast<float>(h); }
