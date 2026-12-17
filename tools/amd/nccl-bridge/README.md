@@ -218,7 +218,13 @@ Level Zero and runs the same kernels, compiled with SYCL ([`sycl_gpu.h`](sycl_gp
 - **Without an Intel card:** `XCCL_SYCL_DEVICE=cpu` runs the Intel rank's kernels on the processor (Intel's OpenCL CPU
   runtime), against a real NVIDIA rank over host lanes: `RANK=0 build-cuda/xccl_test /tmp/id quick` beside
   `RANK=1 XCCL_SYCL_DEVICE=cpu build-sycl/xccl_test /tmp/id quick`. That runs everything but the Level Zero imports
-  and the Arc card's caches; its speed means nothing.
+  and the Arc card's caches; its speed means nothing. There each block is one work-item: with 256, that runtime
+  (oneAPI 2026.3) let work-item 0 raise a slot's flag before the other work-items had written the slot, in this
+  kernel only (a small kernel of the same shape was fine). `XCCL_SYCL_WG` sets another size.
+- **Tested so far** (an RTX 3090 against the CPU test device, oneAPI 2026.3): `xccl_test quick` 776 checks right on
+  both sides with identical results, `split_test`, every `abort_test` case, `probe_test`. The process group on two
+  RTX 3090s (one playing the peer): DDP training with the same parameters as through PyTorch's own `nccl` group, 3-8 %
+  slower than the library preloaded there. Not yet on an Arc card.
 
 ## Settings (environment; rank 0's value wins where both must agree)
 
