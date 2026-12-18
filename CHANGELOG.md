@@ -7,6 +7,10 @@
 
 ## 2026-12-18
 
+- [docs/intel.md](docs/intel.md#another-cpu-instead): another CPU instead. An AMD CPU or an Intel Xeon workstation
+  board makes CUDA P2P possible with the P2P guide's patched driver, only for a pair it can pair (two cards on the
+  same chip, or two chips of one generation with its chip shim); a Tesla V100 or GTX 10 card with another generation
+  still needs VRAMShare.
 - [FSDP2 across an Intel Arc card and an NVIDIA card](docs/arc.md#pytorch-across-both-cards): the library's Python
   process group (`vramshare_pg.py`) keeps the name PyTorch gives it (FSDP2's device mesh asks for it), answers the
   names PyTorch 2.14 and newer call (`all_gather_single`, `reduce_scatter_single`, `all_to_all_single` and the

@@ -66,6 +66,18 @@ A chipset slot goes through a second chip on the board instead of straight to th
   (VRAMShare); an AMD X570 passed, with CUDA P2P and with VRAMShare, in a reader's report. Keep at most one card there
   ([troubleshooting](troubleshooting.md#a-board-that-does-not-carry-traffic-between-cards-the-copy-finishes-nothing-arrives)).
 
+### Another CPU instead
+
+An AMD Ryzen, Threadripper or EPYC, or an Intel Xeon workstation board, passes reads between its slots, so CUDA P2P
+becomes possible there, with [the P2P guide](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus)'s
+patched driver, and only for a pair that driver can pair: two cards on the same chip (two RTX 3090s), or two different
+chips of one generation with its [chip shim](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/procedure.md#t5-cuda-and-the-integrity-test) (an RTX 3060 +
+RTX 3090 on a Ryzen 9 3900X: [verified](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060_rtx3090-chipset.md)).
+An RTX 20 + RTX 30 pair is experimental there. A Tesla V100 or GTX 10 card with a card of another generation gets no
+CUDA P2P on any CPU; VRAMShare connects such a pair on either CPU. Look your pair up in the P2P guide's
+[compatibility](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/compatibility.md) before buying, and plan both cards on CPU lanes: with one behind the
+chipset, llama.cpp gained 3-4 % over CUDA P2P.
+
 ## What you get, measured
 
 One machine: a reader's Core i9-10900KF, an RTX 3060 12 GB and an RTX 3090 24 GB, each in a CPU slot at PCIe 3.0 x8,
