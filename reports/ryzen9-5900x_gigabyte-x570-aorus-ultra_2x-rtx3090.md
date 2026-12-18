@@ -6,7 +6,7 @@ layer on NVIDIA's stock driver, as fast as over real CUDA P2P. ComfyUI with the 
 card kept on the other card: 11.5 s per image against ComfyUI's 17-36 s at its best when RAM is short (16 GB), as fast
 as RAM when it is not;
 without CUDA P2P only through VRAMShare's CUDA layer. With CUDA P2P on, vLLM's own all-reduce is the fastest setting:
-keep it, the fork is for where CUDA P2P does not work.
+keep it.
 
 | | |
 |---|---|
