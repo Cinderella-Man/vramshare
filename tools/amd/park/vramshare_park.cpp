@@ -2,11 +2,13 @@
 // (a model's weights it copies in when it needs them) instead of in system RAM. The AMD card's memory is allocated
 // through Vulkan (RADV) in pieces, exported as dma-bufs and imported by the NVIDIA card's CUDA (vramshare_cuda.h's
 // route: nvidia-drm imports the dma-buf, CUDA maps it). The NVIDIA card's copy engines then read and write it across
-// PCIe. Needs amdgpu_nv_peer loaded (docs/amd.md), or amdgpu hands the import system RAM instead.
+// PCIe. Needs amdgpu_nv_peer loaded (docs/amd.md), or amdgpu hands the import system RAM instead. An Intel Arc card
+// works the same way through its Vulkan driver (ANV), with xe_nv_peer loaded (docs/arc.md); "the AMD card" below means
+// either.
 //
 // A C interface, for ctypes (vramshare_park.py):
 //   vsp_init(cuda_ordinal, vk_index)  the NVIDIA card (CUDA ordinal) and the AMD card (its index among Vulkan's AMD
-//                                     devices, 0 the first); 0 or -1 (vsp_error says why)
+//                                     and Intel Arc devices, 0 the first); 0 or -1 (vsp_error says why)
 //   vsp_alloc(bytes)                  a CUDA device pointer on the NVIDIA card into the AMD card's memory, 0 if none
 //                                     left; 256-byte aligned; kept until vsp_free, vsp_reset or vsp_shutdown
 //   vsp_free(ptr)                     gives one vsp_alloc buffer back (0, or -1 for a pointer it did not hand out): later
@@ -19,6 +21,7 @@
 //   vsp_fetch(n, dst, src, size, s)   n copies from parked memory into the NVIDIA card's dst pointers, pushed by the
 //                                     AMD card; returns once the last one is queued on the NVIDIA card's stream s
 //   vsp_reserved() (bytes in pieces), vsp_live() (bytes handed out), vsp_card(), vsp_error(), vsp_shutdown()
+//   vsp_vram_free()                   room left on the parking card (Vulkan's memory budget), ~0 if unknown
 // Pieces: 1 GiB (VRAMSHARE_PARK_PIECE_MIB, under 4096: NVIDIA's driver imports only dma-bufs under 4 GiB); a larger
 // request gets a piece of its own.
 //
@@ -76,6 +79,7 @@ CUdevice g_dev = -1;
 CUcontext g_ctx = nullptr;
 VkInstance g_inst = VK_NULL_HANDLE;
 VkPhysicalDevice g_pd = VK_NULL_HANDLE;
+bool g_budget = false;  // VK_EXT_memory_budget on the parking card (vsp_vram_free)
 VkDevice g_vk = VK_NULL_HANDLE;
 VkPhysicalDeviceMemoryProperties g_mp{};
 PFN_vkGetMemoryFdKHR g_getFd = nullptr;
@@ -428,10 +432,14 @@ int vsp_init(int cuda_ordinal, int vk_index) {
   for (auto pd : all) {
     VkPhysicalDeviceProperties p;
     vkGetPhysicalDeviceProperties(pd, &p);
-    if (p.vendorID != 0x1002 || p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
+    // An AMD card, or an Intel Arc card (a discrete one: an Intel iGPU's memory is system RAM). Intel needs
+    // xe_nv_peer loaded (docs/arc.md), or xe hands the NVIDIA card's import system RAM.
+    const bool amd = p.vendorID == 0x1002 && p.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
+    const bool intel = p.vendorID == 0x8086 && p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    if (!amd && !intel) continue;
     if (seen++ == (vk_index < 0 ? 0 : vk_index)) { g_pd = pd; g_name = p.deviceName; break; }
   }
-  if (!g_pd) return fail("no AMD Vulkan device " + std::to_string(vk_index < 0 ? 0 : vk_index));
+  if (!g_pd) return fail("no AMD or Intel Arc Vulkan device " + std::to_string(vk_index < 0 ? 0 : vk_index));
   vkGetPhysicalDeviceMemoryProperties(g_pd, &g_mp);
   uint32_t nq = 0;
   vkGetPhysicalDeviceQueueFamilyProperties(g_pd, &nq, nullptr);
@@ -440,11 +448,17 @@ int vsp_init(int cuda_ordinal, int vk_index) {
   qi.queueFamilyIndex = 0;
   qi.queueCount = 1;
   qi.pQueuePriorities = &prio;
-  const char* ext[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME};
+  uint32_t ne = 0;
+  vkEnumerateDeviceExtensionProperties(g_pd, nullptr, &ne, nullptr);
+  std::vector<VkExtensionProperties> exts(ne);
+  vkEnumerateDeviceExtensionProperties(g_pd, nullptr, &ne, exts.data());
+  for (auto& e : exts) if (!strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) g_budget = true;
+  const char* ext[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+                       VK_EXT_MEMORY_BUDGET_EXTENSION_NAME};
   VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   di.queueCreateInfoCount = 1;
   di.pQueueCreateInfos = &qi;
-  di.enabledExtensionCount = 2;
+  di.enabledExtensionCount = g_budget ? 3 : 2;
   di.ppEnabledExtensionNames = ext;
   if (vkCreateDevice(g_pd, &di, nullptr, &g_vk) != VK_SUCCESS) return fail("vkCreateDevice on " + g_name);
   g_getFd = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(g_vk, "vkGetMemoryFdKHR");
@@ -560,6 +574,23 @@ unsigned long long vsp_reserved(void) {
   size_t t = 0;
   for (auto& p : g_pieces) t += p.size;
   return t;
+}
+
+// Bytes this process may still take of the parking card's largest device-local heap: the driver's memory budget minus
+// what the process holds there (VK_EXT_memory_budget; the pieces count as held). ~0 when the driver has no budget.
+unsigned long long vsp_vram_free(void) {
+  if (!g_pd || !g_budget) return ~0ULL;
+  VkPhysicalDeviceMemoryBudgetPropertiesEXT b{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+  VkPhysicalDeviceMemoryProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+  p2.pNext = &b;
+  vkGetPhysicalDeviceMemoryProperties2(g_pd, &p2);
+  int heap = -1;
+  for (uint32_t i = 0; i < p2.memoryProperties.memoryHeapCount; i++)
+    if ((p2.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+        (heap < 0 || p2.memoryProperties.memoryHeaps[i].size > p2.memoryProperties.memoryHeaps[heap].size))
+      heap = (int)i;
+  if (heap < 0) return ~0ULL;
+  return b.heapBudget[heap] > b.heapUsage[heap] ? b.heapBudget[heap] - b.heapUsage[heap] : 0;
 }
 
 const char* vsp_card(void) { return g_name.c_str(); }

@@ -32,6 +32,8 @@ def _lib():
         lib.vsp_alloc.argtypes = [ctypes.c_ulonglong]
         lib.vsp_copy.argtypes = [ctypes.c_ulonglong] * 4
         lib.vsp_reserved.restype = ctypes.c_ulonglong
+        if hasattr(lib, "vsp_vram_free"):  # a library built before it has none
+            lib.vsp_vram_free.restype = ctypes.c_ulonglong
         if hasattr(lib, "vsp_push_init"):  # a library built before push has neither
             lib.vsp_push_init.argtypes = [ctypes.c_int]
             ull_p = ctypes.POINTER(ctypes.c_ulonglong)
@@ -137,3 +139,12 @@ class Park:
 
     def reserved(self):
         return _lib().vsp_reserved()
+
+    def vram_free(self):
+        """Bytes this process may still take on the parking card (the Vulkan driver's memory budget), or None when
+        the driver or an older library cannot say. For a card without amdgpu's sysfs counters (an Intel Arc card)."""
+        lib = _lib()
+        if not hasattr(lib, "vsp_vram_free"):
+            return None
+        v = lib.vsp_vram_free()
+        return None if v == 2**64 - 1 else v
