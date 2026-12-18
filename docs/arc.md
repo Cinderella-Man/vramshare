@@ -47,8 +47,12 @@ in [the guide](guide.md).
 Threadripper, EPYC). On an Intel Core CPU the NVIDIA card cannot use the Arc card's memory; the Arc card writing into
 the NVIDIA card's memory was not tested there ([Intel CPUs](intel.md)).
 
-**Your slots matter less than you might think.** Both cards here were on PCIe 3.0 x8 CPU slots: card to card ran at
-5 to 7 GB/s, the same as system RAM in those slots. A card behind the chipset reads and writes much more slowly.
+**Your slots matter.** With both cards in PCIe 3.0 x8 CPU slots, card to card ran at 5 to 7 GB/s, the same as
+system RAM in those slots. With the Arc B580 moved behind the board's chipset (an X470: PCIe 2.0 x4), it still worked
+both ways but card to card fell to 1.6 GB/s, and the Tesla P100 read the Arc card's memory at 0.6 GB/s. llama.cpp's
+tensor split then read prompts at a fifth of the speed, and the Tesla P100 alone answered a chat faster than both
+cards ([the numbers](compatibility.md#arc-b580-behind-an-x470-chipset--tesla-p100)). Put both cards in CPU slots; if
+one must go behind the chipset, use llama.cpp's layer split, which hardly noticed.
 
 ## Try it
 
@@ -199,7 +203,8 @@ disk. The first image after ComfyUI starts took 430-440 s alone and 440-530 s wi
 
 ## Limits
 
-- One machine was tested: an Arc B580 with a Tesla P100 on an AMD Ryzen 5 5500, kernel 7.0.
+- One machine was tested: an Arc B580 with a Tesla P100 on an AMD Ryzen 5 5500, kernel 7.0, both cards in CPU slots,
+  then the Arc card behind the chipset.
 - `xe_nv_peer` was tested loaded for two soaks of 2 h 22 min together (224 chats, 263 runs of the library's test
   suite, 65 training runs, nothing wrong) and through a night of benchmarks; not yet for days.
 - vLLM and Strata do not run on a Tesla P100, so they were not tried on this pair.

@@ -7,6 +7,11 @@
 
 ## 2026-12-18
 
+- [Arc B580 behind an X470 chipset + Tesla P100](docs/compatibility.md#arc-b580-behind-an-x470-chipset--tesla-p100):
+  the lent machine again with the Arc card in the chipset's slot (PCIe 2.0 x4). Both ways still works, every word
+  right, but card to card falls to 1.6 GB/s (the Tesla P100 reads the Arc card at 0.6): llama.cpp's tensor split reads
+  prompts at a fifth of the CPU slots' speed, the layer split as before, and the Tesla P100 alone answers a chat faster
+  than both cards. The Arc page's "Your slots matter" and the decision tree's Intel leaf say so.
 - [Driver 620 over a held driver of another branch](docs/guide.md#5-install-the-driver) (580, 595, 615): step 5
   releases the holds with a pattern that takes held packages (`dpkg -l` marks them `hi`, not `ii`), looks first with
   `apt-get -s`, then installs 620 and removes the old branch in one command. The same fix in

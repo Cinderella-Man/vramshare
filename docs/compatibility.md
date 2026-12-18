@@ -42,6 +42,7 @@ already works, so this table lists every pair from this repository and from the 
 | [Radeon RX 6800 XT + RTX 3080 + Tesla V100 + RTX 2060](#radeon-rx-6800-xt--rtx-3080--tesla-v100--rtx-2060) | AMD RDNA 2 + NVIDIA Ampere, Volta, Turing | not possible (two vendors) | **works with limits**: PyTorch training across all four with identical weights; a fine-tune too big for the V100 alone as a pipeline; llama.cpp a 42 GB model; vLLM across all four (the V100 through volta-forever) with swap beside the 8 GB of RAM |
 | [Radeon AI PRO R9700 + RTX 3090 Ti](#radeon-ai-pro-r9700--rtx-3090-ti) | AMD RDNA 4 + NVIDIA Ampere | not possible (two vendors) | **works** (a reader's report): each card reads and writes the other's memory at 13-14 GB/s; needs `amdgpu_nv_peer` from 2026-12-11 on |
 | [Arc B580 + Tesla P100](#arc-b580--tesla-p100) | Intel Battlemage + NVIDIA Pascal | not possible (two vendors) | **works**: each card reads and writes the other's memory (the Tesla P100 with `xe_nv_peer`); llama.cpp prompts 2.5-2.8x faster card to card than through system RAM; PyTorch training across both |
+| [Arc B580 behind an X470 chipset + Tesla P100](#arc-b580-behind-an-x470-chipset--tesla-p100) | Intel Battlemage + NVIDIA Pascal | not possible (two vendors) | works, **slow card to card** there (PCIe 2.0 x4): llama.cpp's tensor split only 5 % faster than through system RAM; put the Arc card in a CPU slot |
 | [RTX 3080 12 GB + RTX 3080 10 GB](#pairs-vramshare-has-not-run-on) | Ampere | works | not tested |
 | [RTX 2060 + GTX 1650 SUPER](#pairs-vramshare-has-not-run-on) | Turing | works | not tested |
 | [Two P106-090s](#pairs-vramshare-has-not-run-on) | Pascal | works | not tested |
@@ -408,6 +409,25 @@ VRAMShare's option, Intel's `xe` (2026-12-17 and 18).
   B580 held 11 GB of a model too big for the Tesla P100 ([docs/arc.md](arc.md)).
 - **Not tested:** vLLM and Strata (neither runs on a Tesla P100), an Intel Core CPU, an Arc A-series card.
 - **CUDA P2P: not possible.** CUDA does not run on Intel cards.
+
+### Arc B580 behind an X470 chipset + Tesla P100
+
+The same machine after its owner moved the Arc B580 into the long slot wired to the X470 chipset: PCIe 2.0 x4, about
+2 GB/s, with the chipset's own PCIe 3.0 x4 link to the CPU; the Tesla P100 alone on the CPU's lanes, now at x16
+(2026-12-18). Same software, `xe_nv_peer` loaded.
+
+- **VRAMShare: works, slowly.** Each card still reads and writes the other's memory, every word checked, and
+  llama.cpp's log shows each card writing into the other's memory. But card to card is slow: the Arc B580 copies to
+  and from the Tesla P100's memory at 1.6 GB/s, the same as system RAM through that slot, and the Tesla P100 reads the
+  Arc card's memory at only 0.6 GB/s (writes 1.7). In the CPU slots both ran at 5-7 GB/s.
+- **What that means for a 27B model too big for either card:** split by tensors, llama.cpp read prompts at 42 tokens
+  per second card to card and 40 through system RAM, a fifth of the 207 in the CPU slots. Split by layers it read them
+  as fast as before (423 at 2,048 tokens). A 3,700-token chat took 103 s across both cards, and 41.5 s on the Tesla
+  P100 alone, which now has 16 lanes to system RAM. PyTorch training split by the cards' speed was still 3-4 % faster
+  than the Arc B580 alone with a large batch; card to card and system RAM were level.
+- **On this board, put both cards in the CPU slots.** If one card must go behind the chipset, use llama.cpp's layer
+  split, or the bigger card alone.
+- **Not tested:** the Tesla P100 behind the chipset instead, other boards' chipsets.
 
 ## Not tested yet
 

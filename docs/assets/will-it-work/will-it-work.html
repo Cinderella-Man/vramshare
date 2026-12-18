@@ -85,7 +85,7 @@ function leaf(id, t, [s, badge, note]) {
 }
 const put = (id, html) => document.getElementById(id).insertAdjacentHTML("beforeend", html);
 
-put("a0", leaf("l0", "An Arc B-series card with an NVIDIA card, AMD CPU", ["ok", "WORKS", "My tests: Arc B580 with a Tesla P100 on a Ryzen 5 5500"]));
+put("a0", leaf("l0", "An Arc B-series card with an NVIDIA card, AMD CPU", ["ok", "WORKS", "My tests: Arc B580 with a Tesla P100 on a Ryzen 5 5500|With the Arc card behind the chipset: works, slow card to card"]));
 put("a0", leaf("l0b", "An Intel Core CPU, or an Arc A-series card", ["mixed", "ONE WAY AT MOST", "The NVIDIA card cannot use the Arc card's memory there|The Arc card using the NVIDIA card's: not tested"]));
 put("a1", leaf("l1a", "Two Intel Xeon CPUs", ["slow", "WORKS, SLOWER THAN SYSTEM RAM", "User report: two Tesla P40s on an X99 server|The NCCL fork switches such a pair to system RAM by itself"]));
 put("a1", leaf("l1b", "Two AMD CPUs", NT));
