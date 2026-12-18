@@ -16,6 +16,10 @@
 #include <hip/hip_runtime.h>
 typedef hipStream_t gpuStream_t;
 #define GPU(x) hip##x
+#elif defined(SYCL_LANGUAGE_VERSION)  // the Intel build (icpx -fsycl): sycl_gpu.h answers the CUDA calls
+#include "../sycl_gpu.h"
+typedef syclStream_t gpuStream_t;
+#define GPU(x) sycl##x
 #else
 #include <cuda_runtime.h>
 typedef cudaStream_t gpuStream_t;
@@ -134,6 +138,11 @@ static void check_single(ncclComm_t c, const char* tag) {
 __global__ void add_one(float* x, size_t n) {
   for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x) x[i] += 1;
 }
+#if defined(SYCL_LANGUAGE_VERSION)
+static void add_one_on(gpuStream_t st, float* x, size_t n) { xsy::qor(st)->parallel_for(sycl::range<1>(n), [=](sycl::id<1> i) { x[i] += 1; }); }
+#else
+static void add_one_on(gpuStream_t st, float* x, size_t n) { add_one<<<4, 256, 0, st>>>(x, n); }
+#endif
 static void check_two_streams(ncclComm_t c) {
   gpuStream_t ss, rs;
   GC(GPU(StreamCreateWithFlags)(&ss, GPU(StreamNonBlocking)));
@@ -145,12 +154,12 @@ static void check_two_streams(ncclComm_t c) {
     put(h);  // dA = this rank's values
     GC(GPU(Memset)(dB, 0, N * 4));
     GC(GPU(DeviceSynchronize)());
-    add_one<<<4, 256, 0, ss>>>(dA, N);   // the send must see this (+1)
+    add_one_on(ss, dA, N);   // the send must see this (+1)
     NC(ncclGroupStart());
     NC(ncclSend(dA, N, ncclFloat32, 1 - g_rank, c, ss));
     NC(ncclRecv(dB, N, ncclFloat32, 1 - g_rank, c, rs));
     NC(ncclGroupEnd());
-    add_one<<<4, 256, 0, rs>>>(dB, N);   // must run after the receive (+1 on the peer's values)
+    add_one_on(rs, dB, N);   // must run after the receive (+1 on the peer's values)
     GC(GPU(StreamSynchronize)(rs));
     GC(GPU(StreamSynchronize)(ss));
     auto r = get(dB, N);

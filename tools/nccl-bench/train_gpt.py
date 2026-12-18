@@ -10,11 +10,16 @@ Prints per step loss, then: ms per optimizer step, training tokens per second (a
 final weights' sha256 and whether every rank holds the same weights.
 
   torchrun --nproc_per_node=2 train_gpt.py [--model 350m|760m|125m] [--micro 4] [--seq 1024] [--accum 1]
-          [--steps 30] [--warmup 5] [--deterministic]
+          [--accum-ranks 4,22] [--steps 30] [--warmup 5] [--deterministic]
   TRAIN_GPUS=1,2 picks the GPUs (PCI bus order with CUDA_DEVICE_ORDER=PCI_BUS_ID).
+  TRAIN_BACKEND=vramshare: the NVIDIA-Intel bridge called directly (tools/amd/nccl-bridge/examples/vramshare_pg.py,
+  XCCL_LIB per rank), for an Intel card with an NVIDIA card; the Intel rank runs on PyTorch's XPU build (the device
+  type is cuda or xpu, whichever this PyTorch has; XCCL_DEVICE_TYPE overrides).
 
 --accum N: N micro-batches per optimizer step, gradients synced only on the last (DDP no_sync), as real training
-does to amortise communication. --deterministic: exact (math) attention and deterministic kernels, for comparing
+does to amortise communication. --accum-ranks A0,A1,...: each rank its own number of micro-batches per step (more
+for a faster card), every micro-batch's loss weighted so the step's gradient is the mean over all of them, as with
+an even split (equal counts weight the losses as --accum does). --deterministic: exact (math) attention and deterministic kernels, for comparing
 weights between NCCL builds bit for bit; slower, use for correctness, not speed.
 """
 import argparse
@@ -24,10 +29,18 @@ import os
 import time
 from contextlib import nullcontext
 
+import sys
+
 import torch
 import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
+
+# the card's device type: cuda (NVIDIA, or AMD through ROCm) or xpu (Intel)
+DT = os.environ.get('XCCL_DEVICE_TYPE') or (
+    'cuda' if torch.cuda.is_available() else
+    'xpu' if getattr(torch, 'xpu', None) is not None and torch.xpu.is_available() else 'cuda')
+ACC = getattr(torch, DT)
 
 SIZES = {  # layers, width, heads: parameters with a 32k vocabulary
     '125m': (12, 768, 12),
@@ -86,69 +99,85 @@ def main():
     ap.add_argument('--seq', type=int, default=1024)
     ap.add_argument('--micro', type=int, default=4, help='sequences per micro-batch per rank')
     ap.add_argument('--accum', type=int, default=1)
+    ap.add_argument('--accum-ranks', default='', help='micro-batches per step for each rank, e.g. 4,22 (overrides --accum)')
     ap.add_argument('--steps', type=int, default=30)
     ap.add_argument('--warmup', type=int, default=5)
     ap.add_argument('--deterministic', action='store_true')
+    ap.add_argument('--opt', default='adamw', choices=['adamw', 'sgd'],
+                    help='sgd: plain SGD without gradient clipping (whose arithmetic every card does the same way)')
     a = ap.parse_args()
 
     rank, world, local = int(os.environ['RANK']), int(os.environ['WORLD_SIZE']), int(os.environ['LOCAL_RANK'])
+    accs = [int(x) for x in a.accum_ranks.split(',')] if a.accum_ranks else [a.accum] * world
+    assert len(accs) == world and min(accs) >= 1, f'--accum-ranks needs {world} counts of at least 1'
+    acc, total = accs[rank], sum(accs)
     gpus = [int(x) for x in os.environ.get('TRAIN_GPUS', ','.join(map(str, range(world)))).split(',')]
-    dev = torch.device('cuda', gpus[local])
-    torch.cuda.set_device(dev)
+    dev = torch.device(DT, gpus[local])
+    ACC.set_device(dev)
     if a.deterministic:
         os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
         torch.use_deterministic_algorithms(True)
         torch.backends.cuda.enable_flash_sdp(False)
         torch.backends.cuda.enable_mem_efficient_sdp(False)
     torch.backends.cuda.matmul.allow_tf32 = False
-    dist.init_process_group('nccl', device_id=dev)
+    backend = os.environ.get('TRAIN_BACKEND', 'nccl')
+    if backend == 'vramshare':
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'amd', 'nccl-bridge', 'examples'))
+        import vramshare_pg  # noqa: F401  (registers the backend)
+    dist.init_process_group(backend, **({'device_id': dev} if backend == 'nccl' else {}))
 
     torch.manual_seed(1234)
     layers, d, h = SIZES[a.model]
     model = GPT(layers, d, h, a.vocab, a.seq).to(dev)
     nparams = sum(p.numel() for p in model.parameters())
     ddp = torch.nn.parallel.DistributedDataParallel(model, device_ids=[dev.index], gradient_as_bucket_view=True)
-    opt = torch.optim.AdamW(ddp.parameters(), lr=3e-4, betas=(0.9, 0.95), weight_decay=0.1, fused=False, foreach=True)
-    scaler = torch.amp.GradScaler('cuda')
+    if a.opt == 'sgd':
+        opt = torch.optim.SGD(ddp.parameters(), lr=1e-3, foreach=False)
+    else:
+        opt = torch.optim.AdamW(ddp.parameters(), lr=3e-4, betas=(0.9, 0.95), weight_decay=0.1, fused=False, foreach=True)
+    scaler = torch.amp.GradScaler(DT)
     g = torch.Generator(device=dev)
     g.manual_seed(1000 + rank)
     if rank == 0:
-        cap = torch.cuda.get_device_capability(dev)
+        cap = torch.cuda.get_device_capability(dev) if DT == 'cuda' else None
+        card = f'sm_{cap[0]}{cap[1]}' if cap else ACC.get_device_name(dev)
         print(f'# GPT {a.model}: {layers} layers x {d}, {h} heads, vocab {a.vocab}, {nparams / 1e6:.0f} M parameters '
               f'({nparams * 4 / 2**20:.0f} MiB of fp32 gradients per step); {world} ranks on GPUs {gpus[:world]}; '
-              f'micro {a.micro} x {a.seq} tokens, accum {a.accum}: {a.micro * a.seq * a.accum * world} tokens per step; '
-              f'float16 autocast; deterministic {a.deterministic}; rank 0 sm_{cap[0]}{cap[1]}', flush=True)
+              f'micro {a.micro} x {a.seq} tokens, accum {"/".join(map(str, accs))}: {a.micro * a.seq * total} tokens per step; '
+              f'float16 autocast; deterministic {a.deterministic}; rank 0 {card}; backend {backend}', flush=True)
 
-    tokens_per_step = a.micro * a.seq * a.accum * world
+    tokens_per_step = a.micro * a.seq * total
     t0 = None
     for step in range(a.warmup + a.steps):
         if step == a.warmup:
-            torch.cuda.synchronize()
+            ACC.synchronize()
             dist.barrier()
             t0 = time.time()
         opt.zero_grad(set_to_none=True)
-        for m in range(a.accum):
+        for m in range(acc):
             x = torch.randint(0, a.vocab, (a.micro, a.seq + 1), device=dev, generator=g)
-            ctx = ddp.no_sync() if m < a.accum - 1 else nullcontext()
+            ctx = ddp.no_sync() if m < acc - 1 else nullcontext()
             with ctx:
-                with torch.autocast('cuda', dtype=torch.float16):
+                with torch.autocast(DT, dtype=torch.float16):
                     logits = ddp(x[:, :-1])
-                    loss = F.cross_entropy(logits.float().view(-1, a.vocab), x[:, 1:].reshape(-1)) / a.accum
+                    # DDP averages over ranks: world / total makes it the mean over every rank's micro-batches
+                    loss = F.cross_entropy(logits.float().view(-1, a.vocab), x[:, 1:].reshape(-1)) * world / total
                 scaler.scale(loss).backward()
         scaler.unscale_(opt)
-        torch.nn.utils.clip_grad_norm_(ddp.parameters(), 1.0)
+        if a.opt == 'adamw':
+            torch.nn.utils.clip_grad_norm_(ddp.parameters(), 1.0)
         scaler.step(opt)
         scaler.update()
         if step % 5 == 0 or step == a.warmup + a.steps - 1:
-            lv = loss.detach() * a.accum
+            lv = loss.detach() * total / world
             dist.all_reduce(lv)
             if rank == 0:
                 print(f'step {step:3d} loss {lv.item() / world:.6f}', flush=True)
-    torch.cuda.synchronize()
+    ACC.synchronize()
     dt = time.time() - t0
     ms = dt * 1000 / a.steps
     tps = tokens_per_step * a.steps / dt
-    peak = torch.tensor([torch.cuda.max_memory_allocated(dev) / 2**30], device=dev)
+    peak = torch.tensor([ACC.max_memory_allocated(dev) / 2**30], device=dev)
     peaks = [torch.zeros_like(peak) for _ in range(world)]
     dist.all_gather(peaks, peak)
     hsh = hashlib.sha256()
@@ -159,6 +188,16 @@ def main():
     lo, hi = dv.clone(), dv.clone()
     dist.all_reduce(lo, op=dist.ReduceOp.MIN)
     dist.all_reduce(hi, op=dist.ReduceOp.MAX)
+    # how far apart the ranks' weights are (not bit-identical when two kinds of card do the optimizer's arithmetic)
+    flat = torch.cat([p.detach().float().reshape(-1) for p in model.parameters()])
+    ref = flat.clone()
+    dist.broadcast(ref, 0)
+    md = (flat - ref).abs().max()
+    rel = md / ref.abs().max().clamp_min(1e-30)
+    dist.all_reduce(md, op=dist.ReduceOp.MAX)
+    dist.all_reduce(rel, op=dist.ReduceOp.MAX)
+    if rank == 0:
+        print(f'# weights: max |rank - rank 0| {md.item():.3e} ({rel.item():.2e} of the largest weight); optimizer {a.opt}', flush=True)
     if rank == 0:
         print(f'# {ms:.1f} ms per step, {tps:,.0f} training tokens/s (steps {a.warmup}-{a.warmup + a.steps - 1}); '
               f'peak GiB per rank {" ".join(f"{p.item():.1f}" for p in peaks)}; final weights sha256 {digest}; '
