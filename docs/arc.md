@@ -127,7 +127,8 @@ Every step spends about 0.3 s exchanging the gradients, so larger batches gain m
 ## Limits
 
 - One machine was tested: an Arc B580 with a Tesla P100 on an AMD Ryzen 5 5500, kernel 7.0.
-- `xe_nv_peer` was loaded for about an hour of tests and chats; no longer run yet.
+- `xe_nv_peer` was tested loaded for two soaks of 2 h 22 min together (224 chats, 263 runs of the library's test
+  suite, 65 training runs, nothing wrong) and through a night of benchmarks; not yet for days.
 - vLLM and Strata do not run on a Tesla P100, so they were not tried on this pair.
 - The module hooks one function of `xe` by name. A kernel that renames it makes the module refuse to load, with a
   message; nothing else changes.
