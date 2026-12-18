@@ -93,7 +93,8 @@ GGML_VK_ALLREDUCE_P2P=1 build/bin/llama-server -m model.gguf -ngl 99 -sm tensor 
 ```
 
 Expected, in llama-server's log with `-lv 4`: `ggml_vulkan: all-reduce writes straight into peer VRAM`.
-Without `xe_nv_peer` the patch still works one way: the Intel card writes into the NVIDIA card's memory, and reads
+For generation, add `GGML_VK_ALLREDUCE_SPIN_US=2000`: 19 instead of 18 tokens per second on the test machine, prompts
+unchanged (it keeps one CPU thread busy while the model runs). Without `xe_nv_peer` the patch still works one way: the Intel card writes into the NVIDIA card's memory, and reads
 the NVIDIA card's results from there. Its log then says `one-way imports`, and prompts were 3-5 % slower than both ways.
 
 **A Tesla P100 on Vulkan.** llama.cpp's Vulkan backend uses an instruction the Tesla P100 does not have, and reads
