@@ -113,9 +113,10 @@ class Park:
 
     def fetch(self, dsts, srcs, stream):
         """dsts[i] <- srcs[i] (parked), pushed by the AMD card, in order with `stream` (the NVIDIA card's): work queued
-        on `stream` afterwards sees them done. With this library's async fetch it returns at once (a thread of the
-        library does the AMD card's copies, and `stream` waits for them on the GPU); an older library, or
-        VRAMSHARE_PARK_SYNC=1, blocks while the AMD card copies."""
+        on `stream` afterwards sees them done. With this library's async fetch it returns at once: the copies out of
+        the landing slots are queued on `stream`, each behind a wait on a counter that a thread of the library writes
+        once the AMD card's copy into that slot is done. An older library, or VRAMSHARE_PARK_SYNC=1, blocks while the
+        AMD card copies."""
         n = len(srcs)
         arr = ctypes.c_ulonglong * n
         d = arr(*[t.data_ptr() for t in dsts])

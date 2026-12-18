@@ -20,9 +20,10 @@
 //   vsp_push_init(slot_mib)           the AMD card writes instead of the NVIDIA card reading (below); 0 or -1
 //   vsp_fetch(n, dst, src, size, s)   n copies from parked memory into the NVIDIA card's dst pointers, pushed by the
 //                                     AMD card; returns once the last one is queued on the NVIDIA card's stream s
-//   vsp_fetch_async(n, dst, src, size, s)  the same without waiting: a thread of the library does the AMD card's
-//                                     copies, and stream s waits on the GPU for them (cuStreamWaitValue32); returns
-//                                     at once. -1 where stream memory operations are missing (then vsp_fetch)
+//   vsp_fetch_async(n, dst, src, size, s)  the same without waiting: the copies out of the landing slots are queued
+//                                     on s at once, each behind a wait on a counter in pinned system memory, and a
+//                                     thread of the library runs the AMD card's copies and writes the counter from
+//                                     the CPU. -1 where stream memory operations are missing (then vsp_fetch)
 //   vsp_reserve(bytes)                makes pieces in a thread of its own until `bytes` are reserved (or the card is
 //                                     full), so later vsp_alloc calls find room instead of making a piece each; 0
 //   vsp_reserving()                   1 while that thread runs
@@ -56,6 +57,7 @@
 #include <vulkan/vulkan.h>
 
 #include <atomic>
+#include <chrono>
 #include <cctype>
 #include <cerrno>
 #include <condition_variable>
@@ -124,18 +126,24 @@ VkCommandBuffer g_cb = VK_NULL_HANDLE;
 VkFence g_fence = VK_NULL_HANDLE;
 bool g_push = false;
 std::mutex& g_fetchMu = *new std::mutex;
-// async push: the worker thread's jobs; the caller's stream waits until g_flag (NVIDIA memory) reaches its ticket
-struct Part { CUdeviceptr dst; Piece* piece; size_t off, n; };
-struct Job { std::vector<Part> parts; uint32_t ticket; CUevent ready; };
-std::deque<Job>& g_jobs = *new std::deque<Job>;
+// async push (vsp_fetch_async). The caller's thread queues on its own stream, for each chunk of up to one landing
+// slot: a wait until a counter in pinned system memory reaches the chunk's number, the copy out of the slot, an event.
+// The worker thread runs the AMD card's copies into the slots (each once the slot's previous chunk was copied out:
+// its event) and writes the counter from the CPU. So every command on the NVIDIA card is queued by the caller, in its
+// program order, and nothing on the GPU waits for GPU work queued later. (A first version had the worker queue the
+// copies on a stream of its own and the caller's stream wait for a flag that stream wrote. In ComfyUI, a process with
+// many streams, the driver puts streams on shared hardware channels, which run commands in the order they were queued:
+// a copy the worker queued late sat behind the caller's wait for a later chunk, and both waited for ever.)
+struct Chunk { Piece* piece; size_t off, n; uint32_t seq; };
+std::deque<Chunk>& g_chunks = *new std::deque<Chunk>;
 std::mutex& g_jobMu = *new std::mutex;
 std::condition_variable& g_jobCv = *new std::condition_variable;
-bool g_async = false, g_asyncStop = false, g_asyncRunning = false, g_asyncTried = false;
-uint32_t g_issued = 0, g_queued = 0;  // tickets handed out; tickets whose copies the worker has queued
-CUstream g_wstream = nullptr;
-CUdeviceptr g_flag = 0;
-const int kRing = 64, kDepth = 32;    // ready events, reused every kRing tickets; at most kDepth jobs waiting
-CUevent g_readyEv[kRing] = {};
+bool g_async = false, g_asyncStop = false, g_asyncRunning = false, g_asyncTried = false, g_asyncBroken = false;
+uint32_t g_cIssued = 0, g_cDone = 0;  // chunks queued by callers; chunks whose AMD copy is done (counter written)
+volatile uint32_t* g_counter = nullptr;  // pinned system memory, mapped for the card (cuStreamWaitValue32 reads it)
+CUdeviceptr g_counterDev = 0;
+const uint32_t kRing = 256, kAhead = 128;  // chunk events, reused every kRing chunks; at most kAhead chunks queued ahead
+CUevent g_chunkEv[kRing] = {};
 std::string g_asyncErr;
 #if CUDA_VERSION >= 13000
 CUresult (*g_batch)(CUdeviceptr*, CUdeviceptr*, size_t*, size_t, CUmemcpyAttributes*, size_t*, size_t, CUstream) = nullptr;
@@ -605,76 +613,95 @@ void reserve_loop() {
   g_cv.notify_all();
 }
 
-// One job of the async push, on the worker thread (context current, g_fetchMu held): the AMD card writes each chunk
-// into a landing slot, and the worker's stream copies it on into dst once the caller's stream reached the job (its
-// ready event: dst's earlier users done). Then the flag gets the job's ticket and the caller's stream goes on. On an
-// error the rest is read by the NVIDIA card directly (slow but right), so the caller's stream never waits forever.
-void run_job(const Job& j) {
-  int k = 0;
-  bool waited = false, ok = true;
-  for (const Part& p : j.parts) {
-    for (size_t done = 0; done < p.n; done += g_slot) {
-      const size_t len = p.n - done < g_slot ? p.n - done : g_slot;
-      if (ok && (cuEventSynchronize(g_slotEv[k]) != CUDA_SUCCESS || !amd_copy(p.piece, p.off + done, len, k))) {
-        ok = false;
-        g_asyncErr = "the AMD card's copy into the landing buffer";
-      }
-      if (!waited) { cuStreamWaitEvent(g_wstream, j.ready, 0); waited = true; }
-      if (ok) {
-        cuMemcpyAsync(p.dst + done, g_landing + (CUdeviceptr)k * g_slot, len, g_wstream);
-        cuEventRecord(g_slotEv[k], g_wstream);
-        k ^= 1;
-      } else {
-        cuMemcpyAsync(p.dst + done, p.piece->ptr + p.off + done, len, g_wstream);
-      }
+// cuEventSynchronize on the worker thread; with VRAMSHARE_PARK_DEBUG=1 it says once, after 10 s, what it waits for.
+bool wait_ev(CUevent e, uint32_t seq) {
+  static const bool debug = getenv("VRAMSHARE_PARK_DEBUG") && getenv("VRAMSHARE_PARK_DEBUG")[0] == '1';
+  if (!debug) return cuEventSynchronize(e) == CUDA_SUCCESS;
+  auto t0 = std::chrono::steady_clock::now();
+  bool told = false;
+  for (;;) {
+    CUresult r = cuEventQuery(e);
+    if (r == CUDA_SUCCESS) return true;
+    if (r != CUDA_ERROR_NOT_READY) return false;
+    if (!told && std::chrono::steady_clock::now() - t0 > std::chrono::seconds(10)) {
+      told = true;
+      uint32_t issued, done;
+      { std::lock_guard<std::mutex> lk(g_jobMu); issued = g_cIssued; done = g_cDone; }
+      fprintf(stderr, "[vramshare_park] the worker waits >10 s for landing slot %u to be copied out (chunk %u; chunks "
+              "queued %u, done %u)\n", seq & 1, seq, issued, done);
     }
+    std::this_thread::sleep_for(std::chrono::microseconds(50));
   }
-  if (!waited) cuStreamWaitEvent(g_wstream, j.ready, 0);
-  cuStreamWriteValue32(g_wstream, g_flag, j.ticket, 0);
 }
 
 void worker_loop() {
   cuCtxSetCurrent(g_ctx);
   std::unique_lock<std::mutex> lk(g_jobMu);
   for (;;) {
-    g_jobCv.wait(lk, [] { return g_asyncStop || !g_jobs.empty(); });
-    if (g_jobs.empty()) break;  // stopping, nothing left
-    Job j = std::move(g_jobs.front());
-    g_jobs.pop_front();
+    g_jobCv.wait(lk, [] { return g_asyncStop || !g_chunks.empty(); });
+    if (g_chunks.empty()) break;  // stopping, nothing left
+    const Chunk c = g_chunks.front();
+    g_chunks.pop_front();
+    const bool broken = g_asyncBroken;
     lk.unlock();
-    {
-      std::lock_guard<std::mutex> fk(g_fetchMu);
-      run_job(j);
+    bool ok = !broken;
+    if (ok) {
+      std::lock_guard<std::mutex> fk(g_fetchMu);  // the AMD card's queue and fence (shared with vsp_fetch)
+      const uint32_t prev = c.seq - 2;          // the slot's previous chunk (or vsp_fetch's last use of it)
+      ok = (prev >= 2 ? wait_ev(g_chunkEv[prev % kRing], c.seq)
+                                    : wait_ev(g_slotEv[0], c.seq) && wait_ev(g_slotEv[1], c.seq)) &&
+           amd_copy(c.piece, c.off, c.n, (int)(c.seq & 1));
     }
+    // The counter goes on even after an error, so no stream waits for ever (that chunk is then wrong; every later
+    // vsp_fetch_async call fails, and the caller learns of it at once).
+    __atomic_store_n(g_counter, c.seq, __ATOMIC_RELEASE);
     lk.lock();
-    g_queued = j.ticket;
+    if (!ok && !broken) {
+      g_asyncBroken = true;
+      g_asyncErr = "the AMD card's copy into the landing buffer failed";
+    }
+    g_cDone = c.seq;
     g_jobCv.notify_all();
   }
   g_asyncRunning = false;
   g_jobCv.notify_all();
 }
 
-// The worker's stream, the flag and the ready events, and a check that the card takes stream memory operations.
+// The counter (pinned system memory) and the chunk events, and a check that a stream waits on the counter until the
+// CPU writes it (stream memory operations on host memory).
 bool async_setup() {
   Push on;
   if (!on.ok) return false;
-  if (cuStreamCreate(&g_wstream, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS) return false;
-  if (cuMemAlloc(&g_flag, 64) != CUDA_SUCCESS || cuMemsetD32(g_flag, 0, 16) != CUDA_SUCCESS) return false;
-  for (CUevent& e : g_readyEv)
+  void* h = nullptr;
+  if (cuMemHostAlloc(&h, 4096, CU_MEMHOSTALLOC_PORTABLE | CU_MEMHOSTALLOC_DEVICEMAP) != CUDA_SUCCESS) return false;
+  g_counter = (volatile uint32_t*)h;
+  *g_counter = 0;
+  if (cuMemHostGetDevicePointer(&g_counterDev, h, 0) != CUDA_SUCCESS) return false;
+  for (CUevent& e : g_chunkEv)
     if (cuEventCreate(&e, CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS) return false;
-  if (cuStreamWriteValue32(g_wstream, g_flag, 0, 0) != CUDA_SUCCESS ||
-      cuStreamWaitValue32(g_wstream, g_flag, 0, CU_STREAM_WAIT_VALUE_GEQ) != CUDA_SUCCESS ||
-      cuStreamSynchronize(g_wstream) != CUDA_SUCCESS)
-    return false;
+  CUstream s;
+  if (cuStreamCreate(&s, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS) return false;
+  if (cuStreamWaitValue32(s, g_counterDev, 1, CU_STREAM_WAIT_VALUE_GEQ) != CUDA_SUCCESS) { cuStreamDestroy(s); return false; }
+  bool early = cuStreamQuery(s) == CUDA_SUCCESS;  // must still wait
+  __atomic_store_n(g_counter, 1u, __ATOMIC_RELEASE);
+  bool seen = false;
+  for (int i = 0; i < 2000 && !seen; i++) {
+    seen = cuStreamQuery(s) == CUDA_SUCCESS;
+    if (!seen) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  if (!seen) return false;  // the card never saw the CPU's write: the stream stays blocked (left alone)
+  cuStreamDestroy(s);
+  if (early) return false;
+  g_cIssued = g_cDone = 1;  // the check used 1; chunks count from 2
   g_asyncRunning = true;
   std::thread(worker_loop).detach();
   return true;
 }
 
-// Waits until the worker has queued every job handed to it (g_jobMu not held).
+// Waits until the worker has done the AMD card's copy of every chunk handed to it (g_jobMu not held).
 void drain_async() {
   std::unique_lock<std::mutex> lk(g_jobMu);
-  g_jobCv.wait(lk, [] { return !g_asyncRunning || g_queued == g_issued; });
+  g_jobCv.wait(lk, [] { return !g_asyncRunning || g_cDone == g_cIssued; });
 }
 
 }  // namespace
@@ -725,7 +752,7 @@ int vsp_reserve(unsigned long long bytes) {
 int vsp_reserving(void) { return g_resRunning ? 1 : 0; }
 
 int vsp_free(unsigned long long ptr) {
-  drain_async();  // a job handed to the worker may still read it: its copies queued first (the caller then waits)
+  drain_async();  // a chunk handed to the worker may still be read from it by the AMD card
   std::lock_guard<std::mutex> lk(g_mu);
   auto it = g_live.find(ptr);
   if (it == g_live.end()) return fail("vsp_free: not a pointer vsp_alloc handed out");
@@ -773,7 +800,6 @@ int vsp_copy(unsigned long long dst, unsigned long long src, unsigned long long 
 void vsp_reset(void) {
   stop_reserve();
   drain_async();
-  if (g_wstream) { Push on; cuStreamSynchronize(g_wstream); }
   std::lock_guard<std::mutex> lk(g_mu);
   for (auto& p : g_pieces) release(p);
   g_pieces.clear();
@@ -793,9 +819,16 @@ int vsp_push_init(int slot_mib) {
 int vsp_fetch(int n, const unsigned long long* dst, const unsigned long long* src, const unsigned long long* size,
               unsigned long long stream) {
   if (!g_push) return fail("push not set up");
+  drain_async();  // the async fetch's chunks: their AMD copies done, and (below) the last two copied out
   std::lock_guard<std::mutex> lk(g_fetchMu);  // one fetch at a time: the landing slots and the AMD queue are shared
   Push on;
   if (!on.ok) return fail("no CUDA context");
+  if (g_async) {
+    uint32_t last;
+    { std::lock_guard<std::mutex> jk(g_jobMu); last = g_cIssued; }
+    for (uint32_t c = last - 1; c <= last; c++)
+      if (c >= 2 && cuEventSynchronize(g_chunkEv[c % kRing]) != CUDA_SUCCESS) return fail("cuEventSynchronize");
+  }
   int k = 0;
   for (int i = 0; i < n; i++) {
     size_t off = 0;
@@ -825,35 +858,49 @@ int vsp_fetch_async(int n, const unsigned long long* dst, const unsigned long lo
     if (!g_asyncTried) {
       g_asyncTried = true;
       g_async = async_setup();
-      if (!g_async) g_asyncErr = "no stream memory operations on this card or driver";
+      if (!g_async) g_asyncErr = "no stream memory operations on host memory with this card or driver";
     }
+    if (!g_async || g_asyncBroken) return fail("async fetch: " + g_asyncErr);
   }
-  if (!g_async) return fail("async fetch: " + g_asyncErr);
-  Job j;
+  struct Out { CUdeviceptr dst; size_t n; };
+  std::vector<Chunk> cs;
+  std::vector<Out> outs;
   {
     std::lock_guard<std::mutex> lk(g_mu);
     for (int i = 0; i < n; i++) {
       size_t off = 0;
       Piece* p = piece_of((CUdeviceptr)src[i], (size_t)size[i], &off);
       if (!p) return fail("a source outside the parked memory");
-      j.parts.push_back({(CUdeviceptr)dst[i], p, off, (size_t)size[i]});
+      for (size_t done = 0; done < size[i]; done += g_slot) {
+        const size_t len = size[i] - done < g_slot ? size[i] - done : g_slot;
+        cs.push_back({p, off + done, len, 0});
+        outs.push_back({(CUdeviceptr)dst[i] + done, len});
+      }
     }
   }
   Push on;
   if (!on.ok) return fail("no CUDA context");
+  const CUstream s = (CUstream)stream;
   std::unique_lock<std::mutex> lk(g_jobMu);
-  g_jobCv.wait(lk, [] { return !g_asyncRunning || g_issued - g_queued < (uint32_t)kDepth; });
-  if (!g_asyncRunning) return fail("async fetch: the worker stopped");
-  j.ticket = ++g_issued;
-  if (j.ticket == 0) j.ticket = ++g_issued;  // 0 is the flag's start value
-  j.ready = g_readyEv[j.ticket % kRing];
-  if (cuEventRecord(j.ready, (CUstream)stream) != CUDA_SUCCESS ||
-      cuStreamWaitValue32((CUstream)stream, g_flag, j.ticket, CU_STREAM_WAIT_VALUE_GEQ) != CUDA_SUCCESS) {
-    g_issued--;
-    return fail("async fetch: could not queue the wait on the stream");
+  for (size_t i = 0; i < cs.size(); i++) {
+    g_jobCv.wait(lk, [] { return !g_asyncRunning || g_cIssued - g_cDone < kAhead; });
+    if (!g_asyncRunning) return fail("async fetch: the worker stopped");
+    const uint32_t seq = g_cIssued + 1;
+    if (cuStreamWaitValue32(s, g_counterDev, seq, CU_STREAM_WAIT_VALUE_GEQ) != CUDA_SUCCESS)
+      return fail("async fetch: could not queue the wait on the stream");
+    const bool queued =
+        cuMemcpyAsync(outs[i].dst, g_landing + (CUdeviceptr)(seq & 1) * g_slot, outs[i].n, s) == CUDA_SUCCESS &&
+        cuEventRecord(g_chunkEv[seq % kRing], s) == CUDA_SUCCESS;
+    cs[i].seq = seq;
+    g_cIssued = seq;
+    g_chunks.push_back(cs[i]);  // the wait is queued: the worker must pass it, whatever else failed
+    g_jobCv.notify_all();
+    if (!queued) {
+      g_asyncBroken = true;
+      g_asyncErr = "could not queue the copy out of the landing buffer";
+      return fail("async fetch: " + g_asyncErr);
+    }
   }
-  g_jobs.push_back(std::move(j));
-  g_jobCv.notify_all();
   return 0;
 }
 
@@ -882,15 +929,7 @@ void vsp_shutdown(void) {
     g_jobCv.notify_all();
     g_jobCv.wait(lk, [] { return !g_asyncRunning; });
   }
-  if (g_wstream) {
-    Push on;
-    cuStreamSynchronize(g_wstream);
-    for (CUevent& e : g_readyEv) if (e) cuEventDestroy(e);
-    if (g_flag) cuMemFree(g_flag);
-    cuStreamDestroy(g_wstream);
-    g_wstream = nullptr;
-    g_flag = 0;
-  }
+  // The counter and the chunk events stay: a stream may still be about to read the counter's last value.
   std::lock_guard<std::mutex> lk(g_mu);
   for (auto& p : g_pieces) release(p);
   g_pieces.clear();
