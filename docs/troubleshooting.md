@@ -45,6 +45,7 @@
 | The machine slows down and stops answering while a model sits idle on an AMD card; the kernel log says `Out of memory: Killed process`; the AMD card's `mem_info_gtt_used` grows as `mem_info_vram_used` falls | [Out of memory with a model idle on an AMD card](#the-machine-runs-out-of-memory-when-a-model-sits-idle-on-an-amd-card) |
 | PyTorch or the NCCL bridge across an NVIDIA card and an RX 6000 (or newer) card: wrong values from about 4 MB up with `XCCL_TRANSPORT=vram` or `vram2`, right through system RAM | [Wrong results card to card with an RX 6000](#wrong-results-card-to-card-with-an-rx-6000-or-newer) |
 | PyTorch 2.15 on the AMD card and an older PyTorch on the NVIDIA card: both wait at the start, then `bootstrap socket ... Connection timed out` or `Failed to recv, got 0 bytes` from `ProcessGroupNCCL2` | [PyTorch 2.15 beside an older PyTorch](#pytorch-215-beside-an-older-pytorch-both-sides-wait-at-the-start) |
+| A PyTorch job with the `nccl` backend on a Tesla M40 (Maxwell) stops at the start: `Cuda failure 'operation not supported'`, `init.cc:519`; or, with a newer NCCL, at the first exchange: `Cuda failure 'named symbol not found'` | [A Maxwell card: PyTorch's NCCL stops at the start](#a-maxwell-card-tesla-m40-pytorchs-nccl-stops-at-the-start) |
 | PyTorch or vLLM across an NVIDIA and an AMD card: both sides wait without a message; `VRAMShare's nvidia-drm is not loaded`; `hipErrorLaunchOutOfResources` on a 4 GB AMD card; `a transfer timed out waiting for the peer` | [PyTorch or vLLM across an NVIDIA and an AMD card](#pytorch-or-vllm-across-an-nvidia-and-an-amd-card-stops-or-fails) |
 | An NVIDIA card's Vulkan import of an AMD card's buffer fails: `VK_ERROR_OUT_OF_DEVICE_MEMORY` (`ErrorOutOfDeviceMemory`) | [The NVIDIA card cannot import an AMD buffer](#the-nvidia-card-cannot-import-an-amd-buffer-vk_error_out_of_device_memory) |
 | llama.cpp's tensor parallel with VRAMShare: `radv/amdgpu: Not enough memory for command submission.`, then `device lost on Vulkan0` | [An AMD card cannot use an NVIDIA card's memory](#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission) |
@@ -1088,6 +1089,54 @@ which both versions have.
 
 **How it was found:** an RX 6800 XT with AMD's `rocm/pytorch` ROCm 10.2 / PyTorch 2.15 image beside PyTorch 2.14.1 on an
 RTX 3080, 2026-12-09; with the setting, 471 of 471 operations right on both sides.
+
+## A Maxwell card (Tesla M40): PyTorch's NCCL stops at the start
+
+**You see:** a PyTorch job with the `nccl` backend on a Maxwell card such as a Tesla M40 stops before its first step:
+`DistBackendError: NCCL error ... unhandled cuda error` and `Cuda failure 'operation not supported'`; with
+`NCCL_DEBUG=INFO`, `init.cc:519 NCCL WARN Cuda failure 'operation not supported'`. With NVIDIA's newer NCCL (the
+`nvidia-nccl-cu12` 2.32 package) it gets further and stops at the first exchange: `Cuda failure 'named symbol not
+found'` from `ncclLaunchKernel`.
+
+**What it means:** two things keep NCCL off the card. NCCL 2.23 to 2.31 (PyTorch 2.14 ships 2.29.3) set up a CUDA
+memory pool when they start, and a Tesla M40 has none (its driver reports `MEMORY_POOLS_SUPPORTED = 0`); NCCL 2.32.3
+and later check first and do without. And NVIDIA's own builds of NCCL carry code for Pascal and newer cards only.
+
+**What to do:** build NCCL 2.32.3 or newer for your cards with a CUDA 12 toolkit (CUDA 13 no longer builds for
+Maxwell), and start PyTorch with it in place of its own. Your cards' numbers (`5.2` for a Tesla M40, `6.0` for a Tesla
+P100):
+
+```bash
+nvidia-smi --query-gpu=name,compute_cap --format=csv
+```
+
+One `-gencode` for each number, here a Tesla M40 and a Tesla P100:
+
+```bash
+git clone --depth 1 -b v2.32.7-1 https://github.com/NVIDIA/nccl.git ~/nccl-maxwell
+cd ~/nccl-maxwell
+make -j8 src.build NVCC_GENCODE="-gencode=arch=compute_52,code=sm_52 -gencode=arch=compute_60,code=sm_60"
+```
+
+With Ubuntu's CUDA package (`nvidia-cuda-toolkit`) instead of NVIDIA's, add `CUDA_HOME=/usr
+CUDA_LIB=/usr/lib/x86_64-linux-gnu` to the `make` line; if `nvcc` stops at the compiler, see
+[CUDA 12 on Ubuntu 26.04](#cuda-12-on-ubuntu-2604-unsupported-gnu-version-or-exception-specification-is-incompatible).
+Then start every process of the job with the new library loaded first:
+
+```bash
+LD_PRELOAD=~/nccl-maxwell/build/lib/libnccl.so.2 python3 train.py
+```
+
+Expected, with `NCCL_DEBUG=INFO`: `NCCL version 2.32.7` and `CUDA memory pools are not supported on device 0; using
+synchronous allocations`, then the job runs. `torch.cuda.nccl.version()` keeps printing the version PyTorch was built
+with. Without NCCL, a Maxwell card trains through PyTorch's `gloo` backend or VRAMShare's library.
+
+**How it was found:** a Tesla M40 24GB beside a Tesla P100 on a reader's machine lent to me (NVIDIA 580.196.07,
+PyTorch 2.14.1+cu126), 2026-12-18 ([the report](../reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100_tesla-m40-24gb-chipset.md)). The bundled NCCL 2.29.3 stopped at `init.cc:519`,
+the line that creates the memory pool; NVIDIA's 2.32.7 got past it and stopped at the first all-reduce (its library
+holds code for sm_60 to sm_120). NCCL v2.32.7-1 built for sm_52 alone (Ubuntu's CUDA 12.4, 282 s on 12 threads) ran
+on the M40, with NVIDIA's 2.32.7 in the Tesla P100's process: a 64 MiB all-reduce came out right, and a small DDP job
+left the weights identical on both cards. One build for both cards (two `-gencode`s) was not tried.
 
 ## The NVIDIA card cannot import an AMD buffer: `VK_ERROR_OUT_OF_DEVICE_MEMORY`
 

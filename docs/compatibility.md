@@ -45,7 +45,7 @@ already works, so this table lists every pair from this repository and from the 
 | [Arc B580 + Tesla P100](#arc-b580--tesla-p100) | Intel Battlemage + NVIDIA Pascal | not possible (two vendors) | **works**: each card reads and writes the other's memory (the Tesla P100 with `xe_nv_peer`); llama.cpp prompts 2.5-2.8x faster card to card than through system RAM; PyTorch training across both |
 | [Arc B580 behind an X470 chipset + Tesla P100](#arc-b580-behind-an-x470-chipset--tesla-p100) | Intel Battlemage + NVIDIA Pascal | not possible (two vendors) | works, **slow card to card** there (PCIe 2.0 x4): llama.cpp's tensor split only 5 % faster than through system RAM; put the Arc card in a CPU slot |
 | [Arc B580 + Tesla M40](#arc-b580--tesla-m40) | Intel Battlemage + NVIDIA Maxwell | not possible (two vendors) | **works**: each card reads and writes the other's memory (the Tesla M40 with `xe_nv_peer`); llama.cpp across both, best with the M40 on CUDA and the Arc card on Vulkan; PyTorch training across both, slower than the Arc card alone |
-| [Tesla M40 behind an X470 chipset + Tesla P100 + Arc B580](#tesla-m40-behind-an-x470-chipset--tesla-p100--arc-b580) | NVIDIA Maxwell + Pascal + Intel Battlemage | not offered between the two Teslas on that board (`NS`) | works between all three, **slow card to card** (PCIe 2.0 x4): reading the M40's memory is the slow direction (0.9 GB/s, writes 1.66); copy tests only |
+| [Tesla M40 behind an X470 chipset + Tesla P100 + Arc B580](#tesla-m40-behind-an-x470-chipset--tesla-p100--arc-b580) | NVIDIA Maxwell + Pascal + Intel Battlemage | not offered between the two Teslas on that board (`NS`) | works between all three, **slow card to card** (PCIe 2.0 x4): reading the M40's memory is the slow direction (0.9 GB/s, writes 1.66); PyTorch DDP across the two Teslas with NCCL built for the M40 |
 | [RTX 3080 12 GB + RTX 3080 10 GB](#pairs-vramshare-has-not-run-on) | Ampere | works | not tested |
 | [RTX 2060 + GTX 1650 SUPER](#pairs-vramshare-has-not-run-on) | Turing | works | not tested |
 | [Two P106-090s](#pairs-vramshare-has-not-run-on) | Pascal | works | not tested |
@@ -471,14 +471,14 @@ The same machine with a Tesla M40 24GB (Maxwell, 2015) in the Tesla P100's CPU s
   180 W power limit (89 against 66 tokens per second).
 - **Training** runs across both through VRAMShare's library, but Maxwell has no fast fp16: the M40 alone trains 1,480
   tokens per second, the Arc card 50,618, so the pair is 20-35 % slower than the Arc card alone. PyTorch's own NCCL
-  fails on the M40.
+  fails on the M40; NCCL 2.32 built for it works ([troubleshooting](troubleshooting.md#a-maxwell-card-tesla-m40-pytorchs-nccl-stops-at-the-start)).
 - **Not tested:** ComfyUI, vLLM, Strata, FSDP2 with the M40.
 - **CUDA P2P: not possible.** CUDA does not run on Intel cards.
 
 ### Tesla M40 behind an X470 chipset + Tesla P100 + Arc B580
 
 The same machine's last layout: its owner moved the Tesla M40 into the slot wired to the X470 chipset (PCIe 2.0 x4,
-about 2 GB/s) and put the Tesla P100 back beside the Arc B580 on the CPU's lanes (2026-12-18). Copy tests only. Every
+about 2 GB/s) and put the Tesla P100 back beside the Arc B580 on the CPU's lanes (2026-12-18). Copy tests and a PyTorch check. Every
 number: [the report](../reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100_tesla-m40-24gb-chipset.md).
 
 - **VRAMShare: works between all three cards**, every word checked, the two Teslas included: NVIDIA's driver does not
@@ -489,7 +489,10 @@ number: [the report](../reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-
   behind the chipset is the slow direction, whichever card sits there. llama.cpp's all-reduce through VRAMShare
   writes, the fast direction.
 - **Put the cards you pair in the CPU slots**, as in the section above.
-- **Not tested:** llama.cpp and PyTorch on this layout, the two Teslas together on the CPU's lanes.
+- **PyTorch across the two Teslas:** DDP over NCCL ran with the weights identical on both, once NCCL 2.32.7 was built
+  for the M40; PyTorch's own NCCL does not start on a Maxwell card ([troubleshooting](troubleshooting.md#a-maxwell-card-tesla-m40-pytorchs-nccl-stops-at-the-start)).
+- **Not tested:** llama.cpp on this layout, PyTorch training beyond that check, the two Teslas together on the CPU's
+  lanes.
 - **CUDA P2P:** not offered between the two Teslas here (`NS`); not possible with the Arc card (CUDA does not run on
   Intel cards).
 

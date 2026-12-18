@@ -7,6 +7,11 @@
 
 ## 2026-12-18
 
+- [A Maxwell card: PyTorch's NCCL stops at the start](docs/troubleshooting.md#a-maxwell-card-tesla-m40-pytorchs-nccl-stops-at-the-start): a Tesla M40 has no
+  CUDA memory pools, which NCCL 2.23 to 2.31 (PyTorch 2.14 ships 2.29.3) set up when they start, and NVIDIA's NCCL
+  builds carry no Maxwell code. NCCL 2.32.7 built for the M40 with a CUDA 12 toolkit and loaded in PyTorch's place
+  works: an M40 + Tesla P100 all-reduce came out right, and DDP across both left the weights identical. The M40
+  reports say so.
 - Two more reports from the reader's machine lent to me for issue 6: [a Tesla M40 24GB with the Arc
   B580](reports/ryzen5-5500_msi-x470-gaming-plus_tesla-m40-24gb_arc-b580.md), both in the CPU slots, and [the M40 behind the chipset with the Tesla P100
   back](reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100_tesla-m40-24gb-chipset.md). The M40 (Maxwell) and the Arc card share memory both ways at the Tesla P100's speeds; for a

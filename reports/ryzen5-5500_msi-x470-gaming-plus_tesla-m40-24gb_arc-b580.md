@@ -114,7 +114,12 @@ cards' measured speed (`--accum-ranks`), against the B580 alone with the same ba
   B580 50,618), so even one micro-batch of 42 on it holds the B580 back. Train on the B580 alone. The lane makes no
   difference. Weights identical or within 1.2e-07 (AdamW's rounding on two vendors, as in the other reports).
 - **PyTorch's own NCCL fails on the M40**: PyTorch 2.14.1's NCCL 2.29.3 stops even a one-card DDP job at the start
-  ("Cuda failure 'operation not supported'"). The M40-alone row ran through gloo; VRAMShare's library runs on it.
+  ("Cuda failure 'operation not supported'"): the M40 has no CUDA memory pools, which NCCL 2.23 to 2.31 set up when
+  they start, and NVIDIA's NCCL builds carry no Maxwell code. The M40-alone row ran through gloo; VRAMShare's library
+  runs on it. **NCCL 2.32.7 built for the M40 works:** later the same day, with the M40 behind the chipset, an M40 +
+  Tesla P100 all-reduce came out right and a DDP job across both left the weights identical
+  ([the report](ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100_tesla-m40-24gb-chipset.md#pytorch-nccl-built-for-the-m40); how:
+  [troubleshooting](../docs/troubleshooting.md#a-maxwell-card-tesla-m40-pytorchs-nccl-stops-at-the-start)).
 
 ## Temperatures and cooling
 
