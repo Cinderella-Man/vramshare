@@ -208,15 +208,16 @@ BIOS, and Resizable BAR on if it offers it. Secure Boot off. The NVIDIA driver o
    behind (`nvidia-smi`: "Driver/library version mismatch").
 
    ```bash
-   dpkg -l | awk '/^ii/ && $2 ~ /620/ {print $2}' | xargs sudo apt-mark hold
+   dpkg -l | awk '/^(ii|hi)/ && $2 ~ /620/ {print $2}' | xargs sudo apt-mark hold
    ```
 
    Running the earlier 615.71.09 build of this setup? Ubuntu's archive no longer has 615.71.09; the P2P guide's
    [step 17](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/procedure.md#from-61571-09-to-62073-04)
    explains the way up, and the steps here then apply as written: move the 615 boot install aside
    (`sudo contrib/p2p-fallback.sh --yes` in the old tree), release the 615 packages
-   (`dpkg -l | awk '/^ii/ && $2 ~ /615/ {print $2}' | xargs sudo apt-mark unhold`), install 620 removing them in the
-   same command (`sudo apt install nvidia-driver-620-open $(dpkg -l | awk '/^ii/ && $2 ~ /615/ {print $2 "-"}')`),
+   (`dpkg -l | awk '/^(ii|hi)/ && $2 ~ /615/ {print $2}' | xargs sudo apt-mark unhold`: held packages show as `hi`),
+   install 620 removing them in the same command, looking first with `apt-get -s` and then for real
+   (`sudo apt install -y nvidia-driver-620-open $(dpkg -l | awk '/^(ii|hi)/ && $2 ~ /615/ {print $2 "-"}')`),
    hold the 620 packages, reboot, and continue with step 4 in a fresh clone.
 
 2. **[IOMMU](glossary.md#iommu-passthrough-iommupt) in passthrough**: add `iommu=pt` (Intel:

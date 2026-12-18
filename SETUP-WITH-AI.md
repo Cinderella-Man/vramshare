@@ -47,13 +47,17 @@ can be installed. Tell the owner so, and that what works is Ubuntu 26.04 install
 SSD is the simplest), with you started again on that Linux. `which-setup.py` says the same (`Linux only: ...`).
 
 **Where you run.** Step 7 of the guide stops the desktop, and every program started from it. If you run in a terminal
-on this machine's desktop, that ends you mid-step. You need to run inside `tmux`, in a login that is not the
-desktop's:
+on this machine's desktop, that ends you mid-step. Run in one of these ways instead:
 
-- **Over SSH from another computer** (a laptop is fine).
-- **Or on a text console of this machine** (Ctrl+Alt+F3, log in). Not tested with an agent yet.
+- **On another computer, sending each command to this machine over SSH** (one `ssh <user>@<this machine> '<command>'`
+  per command). Stopping this machine's desktop cannot end you, and you need no `tmux` here. Start long jobs
+  (installs, builds) detached with a log, so that a dropped connection does not end them:
+  `nohup bash job.sh > job.log 2>&1 < /dev/null &`, then read `job.log`. Such commands skip `~/.bashrc`: give
+  programs by their full path where a step relies on its `PATH`.
+- **Inside `tmux` on this machine, over SSH from another computer** (a laptop is fine).
+- **Or inside `tmux` on a text console of this machine** (Ctrl+Alt+F3, log in). Not tested with an agent yet.
 
-What the owner does to start you that way:
+What the owner does to start you inside `tmux`:
 
 ```bash
 ssh <user>@<this machine>
@@ -66,12 +70,15 @@ tmux new -A -s vramshare
 Then start the agent inside `tmux` (Claude Code: `claude`; Codex: `codex`) in the clone's folder. `tmux` also keeps
 you running when the SSH connection drops: the owner reattaches with the same `tmux new -A -s vramshare`.
 
-**Check it before step 7**, and stop if it does not hold: `$TMUX` is set, and either `$SSH_CONNECTION` is set or
-`loginctl show-session "$XDG_SESSION_ID" -p Type` prints `Type=tty`. A `tmux` started from a terminal on the desktop
-does not count: it may stop with the desktop. Everything before step 7 may run on the desktop.
+**Check it before step 7**, and stop if it does not hold. Inside `tmux`: `$TMUX` is set, and either `$SSH_CONNECTION`
+is set or `loginctl show-session "$XDG_SESSION_ID" -p Type` prints `Type=tty`. On another computer: `$SSH_CONNECTION`
+is set in the shell your commands run in on this machine, and your own process does not run on this machine. A `tmux`
+started from a terminal on the desktop does not count: it may stop with the desktop. Everything before step 7 may run
+on the desktop.
 
-**Root commands.** Many steps use `sudo`. You cannot answer sudo's password prompt. Ask the owner to choose before you
-start, and write the choice in the progress file:
+**Root commands.** Many steps use `sudo`. You cannot answer sudo's password prompt. If you are logged in as root
+already, (c) below applies. Otherwise ask the owner to choose before you start, and write the choice in the progress
+file:
 
 - **(a) The owner runs them, you check (the default).** For each step with root commands, write exactly that step's
   commands, nothing else, to `~/vramshare-setup/step-<number>.sh`, and show it. The owner runs it in a second `tmux`
@@ -90,6 +97,13 @@ start, and write the choice in the progress file:
   ```bash
   echo "$USER ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/90-vramshare-setup && sudo chmod 440 /etc/sudoers.d/90-vramshare-setup
   ```
+- **(c) You are root already** (`whoami` prints `root`, for example an SSH login as root). Run the commands as written:
+  `sudo` asks no password for root. Tell the owner, ask them to confirm it in the plan, and write it in the progress
+  file. Your home is `/root`, so every `~` of the pages is `/root`. If the owner wants your files in one folder of
+  their choosing instead, use that folder for every `~` of the pages, in every command.
+
+`sudo` replaces your `PATH` with its own: a `sudo` command does not see a compiler that only your `PATH` names. Give it
+by its full path.
 
 ## 2. Find the path, then show the owner the plan
 
@@ -116,6 +130,10 @@ Read its section **Your setup** and pick the path:
 
 **Check it against the owner.** The owner's prompt usually names their cards. If `which-setup.py` sees other cards,
 fewer cards, or a card marked `NOT RUNNING`, stop and ask before anything else.
+
+**A machine set up before**, by this guide, the P2P guide or by hand: what later steps write may be there already (a
+held driver of another branch, VRAMShare's boot install, BAR1 settings). Keep it. When you reach each step, run its
+check, and redo its command where the step allows it. Step 5 has the way from a held driver of another branch.
 
 **Show the owner the plan, and wait for a yes.** In their words, not the guide's (no "BAR1", "IOMMU", "dma-buf"
 without a few plain words beside it):
@@ -156,8 +174,10 @@ working on; never mark a step `done` without its check in `check`.
 ```
 
 **Before every reboot**, tell the owner how to start you again: SSH in, `tmux new -A -s vramshare`, then in the
-clone's folder `claude --continue` (Codex: `codex resume --last`), and say "continue from the progress file". **When
-you start again**, read the file, run the check of the last step again, then go on with the next one.
+clone's folder `claude --continue` (Codex: `codex resume --last`), and say "continue from the progress file". If you
+run on another computer (section 1), the reboot does not end you: tell the owner that you wait until the machine
+answers SSH again, and that they continue you then. **When you start again**, or the machine is back, read the file,
+run the check of the last step again, then go on with the next one.
 
 ## 4. The steps
 
@@ -171,6 +191,8 @@ and "tell me 'done' when it is", wait, then run the step's check yourself. Never
   missing, by the names their board's maker uses ([docs/machine-setup.md](docs/machine-setup.md) lists them). When they are back, run the checks again.
 - **Every reboot.** Write the progress file, tell the owner how to start you again (section 3), and reboot only after
   their yes.
+- **Step 5 (the driver).** Run `apt-mark showhold` first. If it lists packages of another driver branch, follow the
+  step's way from a held driver, with `apt-get -s` before the install.
 - **Step 7 (the desktop stops).** Run the check of section 1 first.
 - **Step 8 (copy test).** `ALL OK` in both directions, with `nvidia_drm` on the `dma-buf in the kernel` line, is the
   only result that lets you go on. Wrong words: stop, do not install, report (section 6).
@@ -195,7 +217,8 @@ and "tell me 'done' when it is", wait, then run the step's check yourself. Never
 2. **Their program, timed before and after.** This is the number the owner came for. Before the first change to the
    machine, time their program as they run it today (if it runs already), on their own model, with fixed settings (a
    prompt of about 2,000 tokens, then 128 generated). At the end, time it again the same way with everything step 9 set
-   up, and give them both numbers.
+   up, and give them both numbers. If the prompt names no program, ask in the plan which program and model they run.
+   If they name none, or want no timing, skip this item, and say in the final report that nothing was timed.
 3. **Remove the temporary sudo rule** if they chose (b): `sudo rm /etc/sudoers.d/90-vramshare-setup`, then check that
    it is gone: `sudo -k; sudo -n true` must fail with "a password is required".
 4. **Tell the owner**, in a few lines: what now works, the numbers if measured, the settings their programs need
@@ -206,8 +229,15 @@ and "tell me 'done' when it is", wait, then run the step's check yourself. Never
 ## 6. When you stop
 
 Stop and report to the owner when a check fails and its step and the troubleshooting page do not fix it, when the
-machine hangs or reboots by itself, when `sudo dmesg` shows new `Xid` or `AER` lines, or when anything does not match
-what the page says. Your report:
+machine hangs or reboots by itself, when the kernel log shows new errors, or when anything does not match what the
+page says. The errors that count are what this prints:
+
+```bash
+sudo dmesg | grep -E 'Xid|PCIe Bus Error|AER: .*error|IO_PAGE_FAULT|DMAR: \[DMA'
+```
+
+Lines from the boot such as `AER: enabled with IRQ ...` or `DMAR: IOMMU enabled` are not errors, and this does not
+print them. Your report:
 
 - the step and the command;
 - what the page expected and what the machine printed (the exact lines);

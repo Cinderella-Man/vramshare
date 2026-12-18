@@ -197,7 +197,9 @@ through the CPU's host bridge, the usual case on one CPU. `NODE` and `SYS`: acro
 
 What `nvidia-smi topo -p2p r` prints for a pair of cards. `OK`: P2P offered. `GNS`: GPU not supported, what the stock
 driver says for GeForce cards. `CNS`: chipset not supported. `TNS`: topology not supported, as between two CPU
-sockets. `NS`: not supported.
+sockets. `NS`: not supported, what the stock driver 620 printed for an RTX 3060 beside an RTX 3090;
+like `GNS`, it means no P2P. The legend under the table also lists `DR`: disabled by a driver setting (a registry
+key).
 
 ### Riser, OCuLink, bifurcation, splitter
 

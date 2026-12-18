@@ -108,11 +108,44 @@ sudo reboot
 Check: `nvidia-smi` lists both cards with driver 580 (580.196.07 when this was written), and
 `ls -d /usr/src/nvidia-$(modinfo -F version nvidia)` prints the folder of its source.
 
-**Only Turing or newer cards:** Ubuntu's open driver 620 (the one `ubuntu-drivers` recommends). Install it by name:
+**Only Turing or newer cards:** Ubuntu's open driver 620 (the one `ubuntu-drivers` recommends). First see whether
+another driver's packages are held:
+
+```bash
+apt-mark showhold
+```
+
+Nothing listed, or only packages with `620` in their names: install it by name.
 
 ```bash
 sudo apt install -y nvidia-driver-620-open
 ```
+
+Packages of another driver branch listed (`580`, `595`, `615`, ...): apt does not replace a held driver, and the
+install above stops with `nvidia-kernel-common-620 Conflicts nvidia-kernel-common`. Release them, look at what apt
+would do, then install 620 and remove them in one command. The lines below are for `580`; put in the number
+`apt-mark showhold` printed:
+
+```bash
+apt-mark showhold | tee ~/holds-before-620.txt
+dpkg -l | awk '/^(ii|hi)/ && $2 ~ /-580/ {print $2}' | xargs sudo apt-mark unhold
+```
+
+```bash
+apt-get -s install nvidia-driver-620-open $(dpkg -l | awk '/^(ii|hi)/ && $2 ~ /-580/ {print $2 "-"}')
+```
+
+Every `Remv` line must name a package with `580` in it, every `Inst` line one with `620`. Then for real:
+
+```bash
+sudo apt install -y nvidia-driver-620-open $(dpkg -l | awk '/^(ii|hi)/ && $2 ~ /-580/ {print $2 "-"}')
+```
+
+`dpkg -l` marks held packages `hi`, so the pattern takes `hi` as well as `ii`. A line `dpkg:
+nvidia-kernel-common-580: dependency problems, but removing anyway as you requested` is expected: its 620 replacement
+comes in the same command. (On my test rig, from NVIDIA's closed 580.178.04 with its packages held: 21 packages out,
+21 in.) A 615.71.09 build of this setup installed for every boot: first
+[boot-install.md](boot-install.md), step 1.
 
 ```bash
 sudo reboot
@@ -121,7 +154,7 @@ sudo reboot
 Then hold its packages, so that no update moves the driver away from the module you build next:
 
 ```bash
-dpkg -l | awk '/^ii/ && $2 ~ /620/ {print $2}' | xargs sudo apt-mark hold
+dpkg -l | awk '/^(ii|hi)/ && $2 ~ /620/ {print $2}' | xargs sudo apt-mark hold
 ```
 
 Check: `cat /proc/driver/nvidia/version` shows `620.73.04`, and `/usr/src/nvidia-620.73.04` exists. (Ubuntu's archive

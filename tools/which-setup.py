@@ -491,6 +491,21 @@ def chip_impl(chip):
     return CHIP_IMPL.get(chip, int(chip[-1]))
 
 
+def held_branches():
+    """Driver branches (580, 595, ...) whose NVIDIA packages are held: apt will not replace them by itself."""
+    held = run(['apt-mark', 'showhold']).split()
+    return sorted({m.group(1) for pkg in held if 'nvidia' in pkg
+                   for m in [re.search(r'-(\d{3})(?:[-:]|$)', pkg)] if m})
+
+
+def opt_in_set(text, bdf):
+    """RMDynBar1P2PEnable=1 for this card in a RegistryDwordsPerDevice string (driver params or modprobe.d)."""
+    for card, keys in re.findall(r'pci=([0-9a-fA-F:.]+);([^"\n]*?)(?=pci=|"|\n|$)', text):
+        if card.lower() == bdf.lower() and 'RMDynBar1P2PEnable=1' in keys:
+            return True
+    return False
+
+
 def other_chips(p):
     """Two different chips of a generation where CUDA is known to refuse them without the chip shim."""
     a, b = p.a, p.b
@@ -954,10 +969,37 @@ def main():
                       f'{P2P_GUIDE}/blob/main/docs/procedure.md' +
                       ('' if drv or base else f'; driver {driver or "none"} ({mods} modules) is loaded now'))
                 if not drv and not base:
+                    other = [b for b in held_branches() if b != '620']
+                    if other:
+                        pat = other[0] if len(other) == 1 else '(' + '|'.join(other) + ')'
+                        sel = f"dpkg -l | awk '/^(ii|hi)/ && $2 ~ /-{pat}/ {{print $2}}'"
+                        out = f"$(dpkg -l | awk '/^(ii|hi)/ && $2 ~ /-{pat}/ {{print $2 \"-\"}}')"
+                        lines = [f'# driver {"/".join(other)} is held: apt does not replace it by itself (step 3, '
+                                 f'"Coming from another driver branch")'] + \
+                                (['# a 615 boot install of this guide: step 17 first (p2p-fallback.sh --yes)']
+                                 if '615' in other else []) + \
+                                ['apt-mark showhold | tee ~/holds-before-620.txt',
+                                 f'{sel} | xargs sudo apt-mark unhold',
+                                 f'apt-get -s install nvidia-driver-620-open {out}   # look first: only -{pat} out, '
+                                 f'only -620 in',
+                                 f'sudo apt install -y nvidia-driver-620-open {out}',
+                                 'sudo reboot']
+                    else:
+                        lines = ['sudo apt install -y nvidia-driver-620-open   # 620.73.04; from a held 615 see step 17',
+                                 'sudo reboot']
                     cmds.append(('driver 620 with the open modules, the base of the P2P guide\'s patched driver '
-                                 '(docs/procedure.md step 3; then its steps 4-16)',
-                                 ['sudo apt install -y nvidia-driver-620-open   # 620.73.04; from a held 615 see step 17',
-                                  'sudo reboot']))
+                                 '(docs/procedure.md step 3; then its steps 4-16)', lines))
+                optin = [g for g in gpus if getattr(g, 'geforce', False) and
+                         (g.arch == 'Turing' or (g.arch == 'Ampere' and g.chip and g.chip != 'GA102'))]
+                if optin:
+                    params = sysread('/proc/driver/nvidia/params')
+                    conf = '\n'.join(sysread(f) for f in sorted(glob.glob('/etc/modprobe.d/*.conf')))
+                    done = all(opt_in_set(params, g.bdf) and opt_in_set(conf, g.bdf) for g in optin)
+                    chips_in = ', '.join(sorted({g.chip or g.arch for g in optin}))
+                    print(f'  {mark(done)} the opt-in for {names(optin)} ({chips_in}): RMDynBar1P2PEnable=1 switches '
+                          f'P2P on for {"these cards" if len(optin) > 1 else "this card"}; P2P_ENABLE=1 sets it for the '
+                          f'trial load (step 13), p2p-enable.sh for every boot after the integrity test '
+                          f'({P2P_GUIDE}/blob/main/docs/procedure.md#cards-that-need-the-opt-in)')
             shim = [p for p in pairs if p.route == 'p2p' and other_chips(p)]
             if box == 'p2p-one' and shim:
                 chips = sorted({g.chip for p in shim for g in (p.a, p.b)})
@@ -972,7 +1014,8 @@ def main():
                            'numbers')
                 print(f'  {mark(all(p.cuda for p in shim) if cuda else None)} the chip shim for two different '
                       f'{arch} chips ({" + ".join(chips)}): CUDA pairs a chip only with itself; {how} '
-                      f'({P2P_GUIDE}/blob/main/docs/turing.md); then check the data with the integrity test')
+                      f'({P2P_GUIDE}/blob/main/docs/procedure.md#t5-cuda-and-the-integrity-test); then check the data '
+                      f'with the integrity test')
             if box == 'p2p-mix':
                 mixp = [p for p in pairs if p.a.arch != p.b.arch and p.route == 'p2p']
                 print(f'  {mark(all(p.cuda for p in mixp) if mixp and cuda else None)} the shim: a patched copy of '

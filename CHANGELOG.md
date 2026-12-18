@@ -7,6 +7,17 @@
 
 ## 2026-12-18
 
+- [Driver 620 over a held driver of another branch](docs/guide.md#5-install-the-driver) (580, 595, 615): step 5
+  releases the holds with a pattern that takes held packages (`dpkg -l` marks them `hi`, not `ii`), looks first with
+  `apt-get -s`, then installs 620 and removes the old branch in one command. The same fix in
+  [dmabuf-615.md](docs/dmabuf-615.md) and [boot-install.md](docs/boot-install.md), whose release lines found no held
+  package before; a troubleshooting entry for `nvidia-kernel-common-620 Conflicts nvidia-kernel-common`.
+  `which-setup.py` prints the route when it sees held packages of another branch, and shows the P2P path's opt-in for
+  an RTX 3060 and other cards that are not GA102.
+- `SETUP-WITH-AI.md`: an agent on another computer sending commands over SSH, a root login, a machine set up before,
+  reboots for a remote agent, what to do when no program is named, and the kernel-log check as one `grep` (boot lines
+  such as `AER: enabled` are not errors). The glossary lists `NS` and `DR` from `nvidia-smi topo -p2p r`.
+
 - README title: "NVIDIA, AMD and Intel cards share VRAM on Linux" (the three vendors alike; "Arc" stays where a line names
   the cards, beside "Radeon" or next to an Intel Core CPU). Links to the old heading still land.
 - [docs/intel.md](docs/intel.md#another-cpu-instead): another CPU instead. An AMD CPU or an Intel Xeon workstation

@@ -23,6 +23,7 @@
 | The whole machine freezes and resets; the next boot logs `data fabric sync flood` | [The machine resets](#the-machine-resets-data-fabric-sync-flood) |
 | A card on an x1 riser falls off the bus when the driver starts: `Xid 79`, `GPU has fallen off the bus`, `RmInitAdapter failed` | [A card on a PCIe x1 riser](#a-card-on-a-pcie-x1-riser-falls-off-the-bus-xid-79-when-the-driver-starts-it) |
 | Copies between two cards at 1.7 GB/s (or 3.4, or 6.9) where the slot carries 13, changing from run to run; `nvidia-smi` shows a card in `P8`, link generation 1 | [A card that sat idle](#copies-between-cards-at-17-gbs-where-the-slot-carries-13-a-card-that-sat-idle) |
+| `apt install nvidia-driver-620-open` stops with `Unable to satisfy dependencies` and `nvidia-kernel-common-620 Conflicts nvidia-kernel-common` | [Installing driver 620 over a held driver](#installing-driver-620-apt-stops-nvidia-kernel-common-620-conflicts-nvidia-kernel-common) |
 | A Vulkan program finds no NVIDIA card, or `VK_ERROR_INITIALIZATION_FAILED`, on a machine with no desktop | [Vulkan finds no NVIDIA card](#vulkan-finds-no-nvidia-card-on-a-machine-with-no-desktop) |
 | The kernel log fills with `dmaAllocMapping_GM107` lines while a model loads, or `VK_ERROR_OUT_OF_DEVICE_MEMORY` | [Static BAR1](#vulkan-the-kernel-log-fills-with-dmaallocmapping_gm107-cant-alloc-va-space) |
 | `peer_vidmem_dmabuf` is missing after a reboot with the boot install: `No such file or directory`, `unknown parameter 'peer_vidmem_dmabuf' ignored`, `no common memory type` | [Boot install](#boot-install-after-a-reboot-peer_vidmem_dmabuf-is-missing) |
@@ -1199,6 +1200,40 @@ grep -c 'noexcept (true);' $f
 Expected: `6`. The build then goes through. Found building llama.cpp for a GTX 1070 Ti
 ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060_gtx1070ti-chipset.md#rtx-3060--gtx-1070-ti-b550-nvidias-closed-driver-580-llamacpps-prompts-on-the-newer-card-works)).
 
+<a id="installing-driver-620-apt-stops-nvidia-kernel-common-620-conflicts-nvidia-kernel-common"></a>
+## Installing driver 620: apt stops, `nvidia-kernel-common-620 Conflicts nvidia-kernel-common`
+
+**You see:** `sudo apt install -y nvidia-driver-620-open` ([guide step 5](guide.md#5-install-the-driver)) stops with:
+
+```
+E: Unable to satisfy dependencies. Reached two conflicting assignments:
+...
+nvidia-kernel-common-620:amd64 Conflicts nvidia-kernel-common [selected nvidia-kernel-common-580:amd64=580.178.04-...]
+```
+
+(with `580` or the number of another driver branch).
+
+**What it means:** another driver is installed and its packages are held (`apt-mark showhold` lists them). apt does
+not replace a held package, and the 620 packages cannot sit beside the old ones.
+
+**What to do:** release the old packages, then install 620 and remove them in one command, looking first with
+`apt-get -s`. For `580` (put in the number `apt-mark showhold` printed):
+
+```bash
+dpkg -l | awk '/^(ii|hi)/ && $2 ~ /-580/ {print $2}' | xargs sudo apt-mark unhold
+```
+
+```bash
+apt-get -s install nvidia-driver-620-open $(dpkg -l | awk '/^(ii|hi)/ && $2 ~ /-580/ {print $2 "-"}')
+```
+
+Every `Remv` line must name a 580 package, every `Inst` line a 620 one. Then the same line for real, with
+`sudo apt install -y` in place of `apt-get -s install`. `dpkg -l` marks held packages `hi`, not `ii`: a pattern with
+`/^ii/` alone finds none of them, and the install stops the same way again.
+
+**How it was found:** an AI agent setting up my RTX 3060 + RTX 3090 test rig with the P2P guide, from NVIDIA's closed
+580.178.04 with its 21 packages held.
+
 <a id="a-build-or-vllms-first-start-picks-ubuntus-older-cuda-124"></a>
 ## A build or vLLM's first start picks Ubuntu's older CUDA 12.4
 
@@ -1216,7 +1251,7 @@ Expected: `6`. The build then goes through. Found building llama.cpp for a GTX 1
 in `/usr/bin` and its libraries in the system's library folder, where builds look first. To check:
 
 ```bash
-dpkg -l nvidia-cuda-toolkit | grep ^ii; /usr/bin/nvcc --version | tail -1
+dpkg -l nvidia-cuda-toolkit | grep -E '^(ii|hi)'; /usr/bin/nvcc --version | tail -1
 ```
 
 **What to do:** point everything at CUDA 13. For vLLM, in the shell that starts it:
@@ -1234,6 +1269,11 @@ For a CMake build (llama.cpp), start from an empty build folder and add both of 
 Check: `ldd` on `libggml-cuda.so` lists `libcudart.so.13`. Or remove Ubuntu's 12.4 if nothing else needs it:
 `sudo apt remove nvidia-cuda-toolkit`. (Building the NCCL fork with Ubuntu's toolkit on purpose is a different case:
 [nccl.md](nccl.md) has its settings.)
+
+**Over SSH, or under `sudo`:** a line in `~/.bashrc` that puts CUDA 13 first works only in a terminal you type in.
+Commands sent one at a time over SSH (an AI agent on another computer) skip `~/.bashrc`, and `sudo` sets a `PATH` of
+its own: in both, plain `nvcc` is Ubuntu's 12.4 again. Put `export PATH=/usr/local/cuda-13.5/bin:$PATH;` in front of
+each SSH command, and name the compiler for `sudo` commands by its full path.
 
 **How it was found:** on the test rig, building llama.cpp and starting vLLM 0.34.0 for an RTX 3060 + RTX 3090
 measurement of CUDA P2P (the P2P guide's

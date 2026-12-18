@@ -50,11 +50,13 @@ every step.
 
 Then install Ubuntu's own packages of the 620 branch, with the open kernel modules (the package `ubuntu-drivers
 devices` recommends). They put the driver source in `/usr/src/nvidia-620.73.04`, which D1 builds from. Coming from
-driver 580: first `sudo apt-mark unhold` the 580 packages and `sudo apt purge` them, as
-[volta-dmabuf.md V1](volta-dmabuf.md#v1-switch-to-nvidias-closed-580-driver) does. Coming from a held 615.71.09:
-`sudo apt-mark unhold` its packages, then install 620 and remove them in the same command,
-`sudo apt install nvidia-driver-620-open $(dpkg -l | awk '/^ii/ && $2 ~ /615/ {print $2 "-"}')` (apt does not remove
-them by itself).
+a held driver of another branch (580, 595, or 615.71.09): release its packages, then install 620 and remove them in
+the same command (apt does not remove them by itself; it stops with `nvidia-kernel-common-620 Conflicts
+nvidia-kernel-common`). For `580`: `dpkg -l | awk '/^(ii|hi)/ && $2 ~ /-580/ {print $2}' | xargs sudo apt-mark unhold`,
+look first with `apt-get -s install nvidia-driver-620-open $(dpkg -l | awk '/^(ii|hi)/ && $2 ~ /-580/ {print $2 "-"}')`
+(every `Remv` a 580 package, every `Inst` a 620 one), then the same line with `sudo apt install -y`. `dpkg -l` marks
+held packages `hi`, so the pattern takes both. [guide.md step 5](guide.md#5-install-the-driver) has it step by
+step.
 
 ```bash
 sudo apt install -y nvidia-driver-620-open
@@ -77,7 +79,7 @@ Expected: the first line contains `NVIDIA UNIX Open Kernel Module for x86_64  62
 every 620 package, so that apt or unattended-upgrades does not move them to a newer release:
 
 ```bash
-dpkg -l | awk '/^ii/ && $2 ~ /620/ {print $2}' | xargs sudo apt-mark hold
+dpkg -l | awk '/^(ii|hi)/ && $2 ~ /620/ {print $2}' | xargs sudo apt-mark hold
 ```
 
 Undo it later with `apt-mark unhold`, the same way.
