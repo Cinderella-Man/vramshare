@@ -28,7 +28,8 @@ AMD Ryzen 5 5500:
 RAM. Long prompts alone are read fastest by stock llama.cpp with two thirds of the model on the Arc B580 and the rest
 on the Tesla P100 (420 tokens per second), at 13 tokens per second of generation. A model that fits the faster card
 runs fastest on that card alone.
-Every number, with its settings: [the report](../reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100.md).
+The settings behind the llama.cpp numbers are in the sections below; the PyTorch numbers and their settings are on
+[the library's page](../tools/amd/nccl-bridge/README.md#an-intel-card-with-an-nvidia-card).
 
 ## Will it work with my Intel card?
 
