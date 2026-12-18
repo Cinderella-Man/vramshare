@@ -49,6 +49,8 @@
 | llama.cpp's tensor parallel with VRAMShare: `radv/amdgpu: Not enough memory for command submission.`, then `device lost on Vulkan0` | [An AMD card cannot use an NVIDIA card's memory](#an-amd-card-cannot-use-an-nvidia-cards-memory-not-enough-memory-for-command-submission) |
 | The machine stops answering for many minutes while llama.cpp loads a big model, then llama.cpp is killed (exit 137) | [The machine freezes while llama.cpp loads a model larger than the cards and RAM](#the-machine-freezes-while-llamacpp-loads-a-model-larger-than-the-cards-and-ram) |
 | vLLM's first start fails with `nvcc fatal : Unknown option '--compress-mode=size'`; a CMake build stops at `ptxas fatal : Value 'sm_52'`; a build uses `libcudart.so.12` although CUDA 13 is installed | [A build or vLLM's first start picks Ubuntu's older CUDA 12.4](#a-build-or-vllms-first-start-picks-ubuntus-older-cuda-124) |
+| An NVIDIA card beside an Intel Arc card: the copy test says `cannot import the dma-buf: no common memory type`; a CUDA program or the park library says `did not import the dma-buf (/dev/dri/renderD128: Operation not supported)`; llama.cpp's log says `one-way imports` | [The NVIDIA card cannot use an Intel Arc card's memory](#the-nvidia-card-cannot-use-an-intel-arc-cards-memory-no-common-memory-type-operation-not-supported) |
+| `insmod xe_nv_peer.ko` loads, but the kernel log says `xe_nv_peer: cannot probe xe_dma_buf_attach (is xe loaded?)` | [`xe_nv_peer`: cannot probe xe_dma_buf_attach](#xe_nv_peer-cannot-probe-xe_dma_buf_attach) |
 
 The problems on the hardware side are the same as for [CUDA P2P](glossary.md#p2p-peer-to-peer-peer-access), NVIDIA's
 own way for one card to reach another card's memory: a board that does not carry traffic between cards, a chipset
@@ -1236,3 +1238,40 @@ Check: `ldd` on `libggml-cuda.so` lists `libcudart.so.13`. Or remove Ubuntu's 12
 **How it was found:** on the test rig, building llama.cpp and starting vLLM 0.34.0 for an RTX 3060 + RTX 3090
 measurement of CUDA P2P (the P2P guide's
 [report](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060_rtx3090-chipset.md)).
+
+## The NVIDIA card cannot use an Intel Arc card's memory: `no common memory type`, `Operation not supported`
+
+**You see:** an NVIDIA card beside an Intel Arc card. The copy test (`xv_dmabuf`) with the NVIDIA card copying into
+the Arc card's memory ends with `cannot import the dma-buf: no common memory type` and `FAIL`. A CUDA program or
+VRAMShare's park library says `did not import the dma-buf (/dev/dri/renderD128: Operation not supported)`.
+llama.cpp's shared-VRAM patch still runs, and its log says `one-way imports`. The other direction, the Arc card
+using the NVIDIA card's memory, works.
+
+**What it means:** Intel's driver `xe` refused to hand its video memory to the NVIDIA card.
+
+**What to do:** load `xe_nv_peer` before the program starts ([docs/arc.md](arc.md#try-it), step 4). If it is
+loaded and the import still fails, check that Resizable BAR is on for the Arc card (the same page, step 2). On an
+Intel Core CPU this direction cannot work: Linux lets one card read another card's memory through the CPU only on
+AMD's Zen CPUs.
+
+**Cause:** like `amdgpu`, `xe` hands out video memory only to importers that set the kernel's `peer2peer` flag, and
+NVIDIA's closed driver is not allowed to set it. `xe_nv_peer` sets it for NVIDIA cards; `xe` still checks that the two
+cards can reach each other.
+
+**How it was found:** an Arc B580 beside a Tesla P100 on an AMD Ryzen 5 5500, 2026-12-17 ([docs/arc.md](arc.md)).
+
+## `xe_nv_peer`: cannot probe xe_dma_buf_attach
+
+**You see:** `sudo insmod tools/intel/xe_nv_peer.ko` returns an error, and `sudo dmesg | tail` says
+`xe_nv_peer: cannot probe xe_dma_buf_attach (is xe loaded?)`.
+
+**What it means:** the module found no function of that name in the running kernel. Either the Arc card runs on the
+older driver `i915` (Arc A770, A750, A380 and other Alchemist cards), or `xe` is not loaded, or a newer kernel renamed
+the function.
+
+**What to do:** check which driver the card uses: `lspci -k -d 8086: | grep -A3 -E "VGA|Display"` says `Kernel driver
+in use: xe` or `i915`. With `i915` the NVIDIA card cannot use the Arc card's memory at all ([docs/arc.md](arc.md),
+"Will it work with my Intel card?"); the Arc card using the NVIDIA card's memory needs no module. With `xe` loaded and
+the message still there, open an issue with your kernel version (`uname -r`).
+
+**Cause:** `xe_nv_peer` hooks one function of `xe` by its name. Nothing else changes when it refuses to load.

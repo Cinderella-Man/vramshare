@@ -322,6 +322,12 @@ Linux's own driver for AMD Radeon cards, and Mesa's Vulkan driver on top of it. 
 NVIDIA's driver is to an NVIDIA card. VRAMShare uses them to share an AMD card's video memory with an NVIDIA card
 ([amd.md](amd.md)).
 
+### `xe`, ANV, `xe_nv_peer`
+
+Linux's own driver for Intel Arc B-series cards (`xe`), and Mesa's Vulkan driver on top of it (ANV). `xe_nv_peer` is
+VRAMShare's small module that lets `xe` hand its video memory to an NVIDIA card, loaded until the next reboot
+([arc.md](arc.md)).
+
 ### dma-buf
 
 The Linux kernel's way to hand a piece of memory from one device driver to another. VRAMShare hands one card's

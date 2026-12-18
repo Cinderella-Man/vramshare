@@ -1,26 +1,30 @@
-<a id="vramshare-share-video-memory-between-nvidia-gpus-of-different-generations"></a><a id="vramshare-nvidia-cards-share-vram-where-cuda-p2p-is-not-possible"></a><a id="vramshare-nvidia-and-amd-cards-share-vram-where-cuda-p2p-is-not-possible"></a>
-# VRAMShare: NVIDIA and AMD cards share VRAM on Linux
+<a id="vramshare-share-video-memory-between-nvidia-gpus-of-different-generations"></a><a id="vramshare-nvidia-cards-share-vram-where-cuda-p2p-is-not-possible"></a><a id="vramshare-nvidia-and-amd-cards-share-vram-where-cuda-p2p-is-not-possible"></a><a id="vramshare-nvidia-and-amd-cards-share-vram-on-linux"></a>
+# VRAMShare: NVIDIA, AMD and Intel Arc cards share VRAM on Linux
 
 You have two or more cards that CUDA will not connect: NVIDIA cards of different generations, such as a Tesla V100
-beside an RTX 3090, or an RTX 2060 with an RTX 3060, or an NVIDIA card beside an AMD Radeon card, or any two cards in a
-PC with an Intel Core CPU. When one model runs across them, everything one card sends the other takes a detour through
+beside an RTX 3090, or an RTX 2060 with an RTX 3060, or an NVIDIA card beside an AMD Radeon or an Intel Arc card, or any
+two cards in a PC with an Intel Core CPU. When one model runs across them, everything one card sends the other takes a detour through
 system RAM.
 
 VRAMShare lets the cards share video memory directly instead. On most pairs of two cards tested that was faster than
 NCCL through system RAM, and your programs stay as they are: llama.cpp, PyTorch and vLLM. It is not faster on every
 machine: [where it was level or slower](#where-it-was-not-faster).
 
-**Linux only.** VRAMShare is a change to NVIDIA's Linux driver, and for a Radeon card a small Linux module. It cannot
+**Linux only.** VRAMShare is a change to NVIDIA's Linux driver, and for a Radeon or an Arc card a small Linux module. It cannot
 work on Windows, and not in [WSL2](docs/glossary.md#linux-only-wsl2-dual-boot) either: there Windows' own driver keeps
 the cards. On a Windows PC, install Ubuntu 26.04 beside Windows (dual boot; a second SSD is the simplest) and run your models from Linux.
 
 It was tested between NVIDIA cards of five generations in one machine: Maxwell, Pascal, Volta, Turing and Ampere, from
 a GTX 750 Ti to an RTX 3090. Every answer was right. It also works across vendors: an NVIDIA card and an AMD Radeon
 card train and run one model together. In a small training test across an RTX 3080 and a Radeon RX 6800 XT, a step
-took 20 % less time with the AMD card writing straight into the NVIDIA card's memory than through system RAM.
+took 20 % less time with the AMD card writing straight into the NVIDIA card's memory than through system RAM. An Intel
+Arc card works with an NVIDIA card too: across an Arc B580 and a Tesla P100, llama.cpp read prompts 2.5 to 2.8 times
+faster card to card than through system RAM, and PyTorch trained across both, which stock PyTorch cannot do.
 
 - **An NVIDIA card beside an AMD Radeon card?** Your page is [docs/amd.md](docs/amd.md): training, llama.cpp and
   vLLM across both, what each gains, which AMD cards work, and the steps.
+- **An NVIDIA card beside an Intel Arc card?** Your page is [docs/arc.md](docs/arc.md): llama.cpp, PyTorch training
+  and ComfyUI across both, which Arc cards work, and the steps. It needs an AMD CPU.
 - **Two cards in a PC with an Intel Core CPU** (desktop or laptop)? CUDA P2P is impossible in its slots on any
   driver, whatever the cards, two RTX 3090s too: the CPU passes writes between them, not reads. VRAMShare works there
   by writing only. On an RTX 3060 + RTX 3090 llama.cpp read prompts 11-13 % faster and NCCL ran 1.5 times as fast as
@@ -55,6 +59,12 @@ model picked other words. Both orders are valid arithmetic, but the output was n
 **An NVIDIA card beside an AMD card:** in a small PyTorch training test across an RTX 3080 and a Radeon RX 6800 XT a
 step took 20 % less time than through system RAM, with one direction card to card. An RX 6800 XT worked with every
 mix of three NVIDIA cards. Everything else, with whose gain each number is: [docs/amd.md](docs/amd.md).
+
+**An NVIDIA card beside an Intel Arc card:** on an Arc B580 + Tesla P100, a 27B model too big for either card
+answered a long chat in 33 s across both, against 60 s on the Tesla P100 alone, and llama.cpp's tensor parallel read
+prompts 2.5 to 2.8 times faster card to card than through system RAM. PyTorch trained across both, 10 % faster than
+the Arc B580 alone with the work split by the cards' speed. The Arc side needs a small module for Intel's driver.
+Everything else: [docs/arc.md](docs/arc.md).
 
 **Without swapping NCCL:** [the CUDA layer](docs/cuda-layer.md) lets programs keep NVIDIA's own NCCL and still go card
 to card. On three RTX 3090s with NVIDIA's stock driver, GPT training ran 30 % faster, vLLM 10-39 % and llama.cpp's
@@ -115,6 +125,7 @@ on, success or failure, one file each named after its CPU, board and cards: [rep
 | Five cards of five generations in one machine | **works, with limits**: every answer right, but one job across all of them read prompts slower than through system RAM ([results](docs/results/three-generations.md)) |
 | An AMD Radeon card beside an NVIDIA card (tested: Radeon RX 470 and RX 6800 XT, each with an RTX 3080; a reader's Radeon AI PRO R9700 with an RTX 3090 Ti) | **works**. A 27B model too big for the RTX 3080 ran at 31 tokens per second across it and an RX 6800 XT, against 9 with the CPU: that is llama.cpp as it comes, and the RX 6800 XT alone ran the same file at 27. VRAMShare's own part: a small PyTorch training test took 20 % less time per step than through system RAM. llama.cpp, vLLM and storage numbers: [docs/amd.md](docs/amd.md) |
 | One or two AMD Radeon cards with up to three NVIDIA cards in one job (tested: an RX 6800 XT, alone or with an RX 470, with mixes of a GTX 750 Ti, GTX 1070 Ti, GTX 1650 SUPER, RTX 2060, Tesla V100, RTX 3060, RTX 3080 and RTX 3090: 52 mixes) | **works**: PyTorch training across all the cards of each mix, every check right, and vLLM wherever the cards run it ([results](reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-chipset_rx470-splitter_tesla-v100-32gb-splitter_rtx3080-12gb-splitter.md#two-amd-cards-rx-6800-xt-rx-470-tesla-v100-rtx-3080)) |
+| An Intel Arc B-series card beside an NVIDIA card (tested: an Arc B580 with a Tesla P100, on an AMD Ryzen CPU) | **works**, with a small module for Intel's driver. llama.cpp prompts 2.5-2.8x faster card to card than through system RAM; PyTorch trains across both (stock PyTorch cannot); in ComfyUI the Arc card holds what does not fit the NVIDIA card. On an Intel Core CPU the NVIDIA card cannot use the Arc card's memory ([docs/arc.md](docs/arc.md)) |
 | RTX 4090 with an RTX 3060 behind the chipset (a reader's report) | **works**, every result right. On that AM5 board it was slower than system RAM: set `NCCL_VRAMSHARE_SPLIT_BYTES=auto` ([troubleshooting](docs/troubleshooting.md#a-card-behind-an-am5-chipset-slower-than-system-ram)) |
 | Other RTX 40 cards, RTX 50 and H100 cards | not tested yet. The change builds for their driver, but no such card has run it |
 | Two cards behind the same chipset | **failed on two of three boards**: on an AMD B550 (VRAMShare) and an Intel Z390 (CUDA P2P, a reader's report) nothing arrived, and nothing said so. On an AMD X570 two RTX 3060s passed, with CUDA P2P and with VRAMShare (a reader's report). Keep at most one card there unless your board is known to carry it |
@@ -126,8 +137,9 @@ tried so far, with its numbers, and the pairs not tried yet: [docs/compatibility
 ### Ask your machine
 
 `tools/which-setup.py` looks at your NVIDIA cards and the slots they sit in. It tells you which setup fits each pair
-of cards and lists the steps left. It changes nothing. It does not count AMD cards yet: with one NVIDIA card and an
-AMD card it says there is one GPU, and your page is [docs/amd.md](docs/amd.md).
+of cards and lists the steps left. It changes nothing. It does not count AMD or Intel Arc cards yet: with one NVIDIA
+card beside one of them it says there is one GPU. Your page is then [docs/amd.md](docs/amd.md) or
+[docs/arc.md](docs/arc.md).
 
 ```bash
 curl -sO https://raw.githubusercontent.com/Cinderella-Man/vramshare/main/tools/which-setup.py && python3 which-setup.py

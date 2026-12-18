@@ -116,7 +116,9 @@ const R = (k) => ({ result: k });
 // "Not sure" goes on as "No"; the message then asks the AI to check the slots first.
 const QUESTIONS = {
   intel: { q: 'Is one of your GPUs an Intel GPU?', hint: 'Intel Arc or Arc Pro.',
-    a: [['yes', 'Yes', R('intelgpu')], ['no', 'No', 'cpus']] },
+    a: [['yes', 'Yes', 'arccpu'], ['no', 'No', 'cpus']] },
+  arccpu: { q: 'Which CPU?', hint: 'An Intel Arc card works with an NVIDIA card on an AMD CPU.',
+    a: [['amd', 'AMD Ryzen or Threadripper', R('intelgpu')], ['core', 'Intel Core, desktop or laptop', R('arcCore')], ['xeon', 'Intel Xeon', R('arcXeon')]] },
   cpus: { q: 'How many CPUs are on your board?', hint: 'Two sockets means a server or workstation board.',
     a: [['one', 'One', 'chip2'], ['two', 'Two', 'sockets']] },
   sockets: { q: 'Which CPUs, with one card on each?',
@@ -146,13 +148,20 @@ const WHAT_IT_TAKES = [
   "Programs use it through VRAMShare's NCCL build (PyTorch and vLLM included), or llama.cpp built with NCCL. Experimental.",
 ];
 const AMD_TAKES = 'For the AMD card: a small Linux module (amdgpu_nv_peer) and, for PyTorch or vLLM, a ROCm build: docs/amd.md.';
+const ARC_TAKES = "For the Arc card: Resizable BAR on and a small Linux module for Intel's driver (xe_nv_peer), loaded until the next reboot. llama.cpp then runs with Vulkan and the shared-VRAM patch, PyTorch with VRAMShare's library instead of NCCL: docs/arc.md.";
 const NOT_TESTED_NOTE = 'Nobody has run VRAMShare on a machine like this yet. Your AI can run the checks up to the copy test, which changes nothing for good, and show you the result. A report is welcome either way.';
 const GENERIC_GAIN = 'On most pairs of two cards tested, faster than NCCL through system RAM: PyTorch training 20-26 %, vLLM prompts about 15 %, llama.cpp prompts 22 % (Tesla V100 + RTX 3090).';
 
 // setup: 'full' (the whole setup), 'check' (the whole setup, one pair checked first), 'test' (up to the copy test), '' (nothing to set up)
 const RESULTS = {
-  intelgpu: { v: ['Not tested yet', 'v-info'], what: 'No Intel GPU has run VRAMShare yet, in any setup.', setup: '',
-    src: [], page: ['every setup tried', doc('compatibility.md')] },
+  intelgpu: { v: ['Works', 'v-ok'], what: 'An Intel Arc B-series card (Arc B580, B570, Arc Pro B50 / B60) and an NVIDIA card run and train one model together.',
+    head: 'llama.cpp across an Arc B580 and a Tesla P100: prompts 2.5 to 2.8 times faster card to card than through system RAM. PyTorch trains across both, which stock PyTorch cannot.',
+    setup: 'full', arc: true, src: ["My tests: an Arc B580 with a Tesla P100 on a Ryzen 5 5500, a reader's machine"],
+    extra: 'An Arc A-series card (A770, A750, A380): the NVIDIA card cannot use its memory, because its driver hands out a copy in system RAM.',
+    page: ['the Arc page', doc('arc.md')] },
+  arcCore: { v: ['Not tested yet', 'v-info'], what: "On an Intel Core CPU Linux does not let the NVIDIA card read the Arc card's memory. The Arc card writing into the NVIDIA card's memory could still work, but nobody has run it.",
+    setup: 'test', arc: true, src: [], page: ['the Arc page', doc('arc.md')] },
+  arcXeon: { v: ['Not tested yet', 'v-info'], what: NOT_TESTED_NOTE, setup: 'test', arc: true, src: [], page: ['the Arc page', doc('arc.md')] },
   xeon2: { v: ['Works, slower than system RAM', 'v-exp'], what: 'Every result right, but the cards reach each other across the link between the two CPUs very slowly.',
     head: "The NCCL fork switches such a pair to system RAM by itself, so VRAMShare gains nothing here.", setup: '',
     src: ['User report: two Tesla P40s on an X99 server, llama.cpp prompts 71 % slower card to card'],
@@ -270,7 +279,7 @@ function renderResult(k) {
   if (r.extra) html += `<p class="muted">${esc(r.extra)}</p>`;
   let more = '';
   if (r.setup === 'full' || r.setup === 'check') {
-    const takes = r.amd ? [...WHAT_IT_TAKES, AMD_TAKES] : WHAT_IT_TAKES;
+    const takes = r.amd ? [...WHAT_IT_TAKES, AMD_TAKES] : r.arc ? [...WHAT_IT_TAKES, ARC_TAKES] : WHAT_IT_TAKES;
     more += `<p><b>What it takes:</b></p><ul>${takes.map(c => `<li>${esc(c)}</li>`).join('')}</ul>`;
   }
   if (Object.values(state.answers).includes('unsure')) more += '<p>You were not sure where your cards sit: your AI checks the slots first, without changing anything, and tells you.</p>';
@@ -293,7 +302,8 @@ function machineText(path) {  // the reader's answers, in words, for the message
   const a = state.answers, parts = [];
   if (a.cpus === 'two') parts.push(a.sockets === 'amd' ? 'two AMD CPUs, one card on each' : 'two Intel Xeon CPUs, one card on each');
   else {
-    parts.push(a.cpu === 'amd' ? 'one AMD Ryzen CPU' : a.cpu === 'core' ? 'one Intel Core CPU' : a.cpu === 'xeon' ? 'one Intel Xeon CPU' : 'one CPU');
+    const cpu = a.cpu || a.arccpu;
+    parts.push(cpu === 'amd' ? 'one AMD Ryzen CPU' : cpu === 'core' ? 'one Intel Core CPU' : cpu === 'xeon' ? 'one Intel Xeon CPU' : 'one CPU');
     if (a.chip2 === 'yes') parts.push('two or more cards behind the chipset');
     if (a.switch === 'card') parts.push('the cards behind a PCIe switch card');
     const ch = a.chipA || a.chipI;
@@ -302,7 +312,7 @@ function machineText(path) {  // the reader's answers, in words, for the message
     const cards = a.cardsA || a.cardsI;
     if (cards) parts.push({ nn: 'two NVIDIA cards', na: 'an NVIDIA and an AMD card', three: 'three or more cards' }[cards]);
   }
-  if (a.intel === 'yes') parts.unshift('one of my GPUs is an Intel GPU');
+  if (a.intel === 'yes') parts.unshift('one of my GPUs is an Intel Arc card, beside an NVIDIA card');
   return parts.join(', ');
 }
 
@@ -315,6 +325,7 @@ function promptText(k, path) {
   ];
   if (r.amd === true) lines.push(`One of my cards is an AMD Radeon card: follow docs/amd.md as ${AGENT_FILE} says.`);
   if (r.amd === 'maybe') lines.push(`If one of my cards is an AMD Radeon card, follow docs/amd.md as ${AGENT_FILE} says.`);
+  if (r.arc) lines.push(`One of my cards is an Intel Arc card: follow docs/arc.md as ${AGENT_FILE} says.`);
   if (Object.values(state.answers).includes('unsure')) lines.push("I am not sure where my cards sit: check the slots first and tell me.");
   if (k === 'amdChip') lines.push('If the board is an AM5 board (B650, X670 and the like), set NCCL_VRAMSHARE_SPLIT_BYTES=auto.');
   if (r.setup === 'check') lines.push('Two or more of my cards are behind the chipset: tell me in the plan that this failed on two of three boards, and check that pair with the copy test (step 8 of docs/guide.md) before anything else.');

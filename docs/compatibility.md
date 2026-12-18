@@ -41,6 +41,7 @@ already works, so this table lists every pair from this repository and from the 
 | [Radeon RX 6800 XT + RTX 3080 12 GB](#radeon-rx-6800-xt--rtx-3080-12-gb) | AMD RDNA 2 + NVIDIA Ampere | not possible (two vendors) | **works**: each card reads and writes the other's memory; PyTorch across both, DDP 20 % faster with VRAMShare; the AMD card kept awake with a big model on it |
 | [Radeon RX 6800 XT + RTX 3080 + Tesla V100 + RTX 2060](#radeon-rx-6800-xt--rtx-3080--tesla-v100--rtx-2060) | AMD RDNA 2 + NVIDIA Ampere, Volta, Turing | not possible (two vendors) | **works with limits**: PyTorch training across all four with identical weights; a fine-tune too big for the V100 alone as a pipeline; llama.cpp a 42 GB model; vLLM across all four (the V100 through volta-forever) with swap beside the 8 GB of RAM |
 | [Radeon AI PRO R9700 + RTX 3090 Ti](#radeon-ai-pro-r9700--rtx-3090-ti) | AMD RDNA 4 + NVIDIA Ampere | not possible (two vendors) | **works** (a reader's report): each card reads and writes the other's memory at 13-14 GB/s; needs `amdgpu_nv_peer` from 2026-12-11 on |
+| [Arc B580 + Tesla P100](#arc-b580--tesla-p100) | Intel Battlemage + NVIDIA Pascal | not possible (two vendors) | **works**: each card reads and writes the other's memory (the Tesla P100 with `xe_nv_peer`); llama.cpp prompts 2.5-2.8x faster card to card than through system RAM; PyTorch training across both |
 | [RTX 3080 12 GB + RTX 3080 10 GB](#pairs-vramshare-has-not-run-on) | Ampere | works | not tested |
 | [RTX 2060 + GTX 1650 SUPER](#pairs-vramshare-has-not-run-on) | Turing | works | not tested |
 | [Two P106-090s](#pairs-vramshare-has-not-run-on) | Pascal | works | not tested |
@@ -391,6 +392,22 @@ PCIe 4.0 x8; Ubuntu 26.04, NVIDIA's driver 620 open, Secure Boot on (2026-12-11)
 - **Not tested:** PyTorch, vLLM and llama.cpp across the pair.
 - **CUDA P2P: not possible.** CUDA does not run on AMD cards.
 
+### Arc B580 + Tesla P100
+
+A reader's machine, lent to me ([issue 6](https://github.com/Cinderella-Man/vramshare/issues/6)): an AMD Ryzen 5 5500
+with both cards in PCIe 3.0 x8 slots wired to the CPU, 18 GB of RAM; Ubuntu 26.04, NVIDIA's driver 580 with
+VRAMShare's option, Intel's `xe` (2026-12-17 and 18).
+
+- **VRAMShare: works.** Each card reads and writes the other's memory, every word checked, at 5-7 GB/s. The Arc B580
+  uses the Tesla P100's memory with VRAMShare's `nvidia-drm` option alone; the Tesla P100 uses the Arc B580's memory
+  only with `xe_nv_peer` loaded. A 27B model too big for either card answered a 3,700-token chat in 33 s across both,
+  against 60 s on the Tesla P100 alone; llama.cpp's tensor parallel read prompts at 207-215 tokens per second card to
+  card, against 75-82 through system RAM. PyTorch trained across both through VRAMShare's library, 10 % faster than
+  the Arc B580 alone with the work split by the cards' speed; stock PyTorch cannot run that job. In ComfyUI the Arc
+  B580 held 11 GB of a model too big for the Tesla P100 ([docs/arc.md](arc.md)).
+- **Not tested:** vLLM and Strata (neither runs on a Tesla P100), FSDP2, an Intel Core CPU, an Arc A-series card.
+- **CUDA P2P: not possible.** CUDA does not run on Intel cards.
+
 ## Not tested yet
 
 Driver 580 (Tesla V100, Pascal, Maxwell):
@@ -421,6 +438,7 @@ Other driver versions:
 |---|---|---|---|
 | Tesla V100 + a GeForce card (Volta + Ampere, Turing or Pascal), or two V100s; a Maxwell or Pascal card with a newer one | NVIDIA's driver 580 (the closed package: the open modules do not run Volta, Pascal or Maxwell) | [volta-dmabuf.md](volta-dmabuf.md) | **works**: V100 + RTX 3090, V100 + RTX 2060, V100 + GTX 1070 Ti, V100 + GTX 1650 SUPER ([three cards](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_tesla-v100-32gb_rtx3090-chipset_gtx1650super-chipset-x1-riser.md#v100--gtx-1650-super-volta--turing-tu116-three-cards-in-one-machine)); two V100s; GTX 750 Ti + RTX 3090 ([Maxwell](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_gtx750ti-chipset.md#gtx-750-ti--rtx-3090-maxwell--ampere-no-v100)) |
 | Two or more cards of Turing or newer, any generations | Ubuntu's driver 615 (or 595) | [dmabuf-615.md](dmabuf-615.md) | **works**: RTX 2060 + RTX 3060; three RTX 3090s ([D5](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_2x-rtx3090_rtx3090-chipset.md#d5-three-rtx-3090s)) |
+| An Intel Arc B-series card beside an NVIDIA card | the NVIDIA card's row, plus `xe_nv_peer` for Intel's driver | [arc.md](arc.md) | **works**: Arc B580 + Tesla P100 |
 | Another driver version (580 open modules, 590, 610, 620) | | [dmabuf-drivers.md](dmabuf-drivers.md) | 580 open modules **works**; 590, 610, 620: the change applies, not run |
 | Any of the above, for CUDA programs that exchange data through NCCL: llama.cpp's CUDA backend, PyTorch DDP, vLLM | the same as your cards' row | [nccl.md](nccl.md): the NCCL fork, a drop-in `libnccl.so.2` | **works**: GPT training 20-26 % faster than stock NCCL through system RAM (V100 + RTX 3090, RTX 2060 + V100), vLLM prompts +15-17 % (RTX 2060 + RTX 3090; V100 + RTX 3090 through volta-forever), three RTX 3090s for four hours with every answer identical to stock NCCL; where real CUDA P2P works too, as fast as P2P or faster ([with real CUDA P2P too](nccl.md#with-real-cuda-p2p-too-p2p-for-small-calls-read-mode-for-large-ones)) |
 | One model across both cards with llama.cpp | any of the above | [benchmarks/llama](../benchmarks/llama/README.md), [volta-dmabuf.md V6](volta-dmabuf.md#v6-llamacpp-tensor-parallel-with-an-all-reduce-through-shared-video-memory) | **works**: Qwen3.8-27B on V100 + RTX 3090, on RTX 2060 + RTX 3060 and on three RTX 3090s |

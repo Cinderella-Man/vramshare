@@ -72,9 +72,14 @@
 |---|---|---|---|---|---|
 | [celeron-3865u_sunrise-point-lp_8x-p106-090-asm1184e_p106-090-chipset](celeron-3865u_sunrise-point-lp_8x-p106-090-asm1184e_p106-090-chipset.md) | P106-090s (Pascal mining cards) | Celeron 3865U, a mining board, model not recorded | two ASMedia ASM1184e PCIe switches, four GPUs each, PCIe 1.0 x1 | nothing arrives, no error: the board does not route traffic between cards | my machine |
 
+## Run, report to follow
+
+- [Issue 6](https://github.com/Cinderella-Man/vramshare/issues/6): Intel Arc support. The reader lent me their Arc
+  B580 + Tesla P100 (2026-12-17 and 18): it works, with the numbers in [docs/arc.md](../docs/arc.md). The report
+  follows with the reader's OK.
+
 ## Asked, not run
 
-- [Issue 6](https://github.com/Cinderella-Man/vramshare/issues/6): Intel Arc support, a request; no machine run yet.
 - [Issue 7](https://github.com/Cinderella-Man/vramshare/issues/7): two AMD cards with ROCm and no NVIDIA card, a question;
   no run.
 

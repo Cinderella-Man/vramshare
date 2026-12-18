@@ -85,7 +85,8 @@ function leaf(id, t, [s, badge, note]) {
 }
 const put = (id, html) => document.getElementById(id).insertAdjacentHTML("beforeend", html);
 
-put("a0", leaf("l0", "Any setup with an Intel GPU", NT));
+put("a0", leaf("l0", "An Arc B-series card with an NVIDIA card, AMD CPU", ["ok", "WORKS", "My tests: Arc B580 with a Tesla P100 on a Ryzen 5 5500"]));
+put("a0", leaf("l0b", "An Intel Core CPU, or an Arc A-series card", ["mixed", "ONE WAY AT MOST", "The NVIDIA card cannot use the Arc card's memory there|The Arc card using the NVIDIA card's: not tested"]));
 put("a1", leaf("l1a", "Two Intel Xeon CPUs", ["slow", "WORKS, SLOWER THAN SYSTEM RAM", "User report: two Tesla P40s on an X99 server|The NCCL fork switches such a pair to system RAM by itself"]));
 put("a1", leaf("l1b", "Two AMD CPUs", NT));
 put("a2", leaf("l2", "", ["mixed", "FAILED ON 2 OF 3 BOARDS", "My tests: B550 board (AMD CPU), nothing arrives and no error is shown|User report: Z390 board (Intel CPU), nothing arrives with CUDA P2P|User report: X570 board (AMD CPU), two RTX 3060s passed, with CUDA P2P and with VRAMShare|Fix: keep at most one card behind the chipset, the others on CPU lanes|Tip: a PCIe splitter card puts up to four cards on CPU lanes, if the BIOS can split the x16 slot (x4x4x4x4). In my tests it worked with three NVIDIA cards and one AMD card. An AMD card there needs Re-Size BAR on in the BIOS; if it still does not show up, plug it into another of the splitter's four connectors"]));

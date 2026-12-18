@@ -12,6 +12,11 @@
   ComfyUI with ComfyUI-GPU-Offload 0.3.2, an Arc B580 held 11 GB of Chroma1-HD for a Tesla P100, every image the same
   as ComfyUI's own; on that machine 4-14 % faster or level, because the Tesla P100's computing sets the pace.
   `Park.vram_free()` gives the room left on the parking card, for cards without amdgpu's counters.
+- The pages name Intel Arc cards beside NVIDIA cards, which worked on an Arc B580 + Tesla P100: the README (its title,
+  a pointer to [docs/arc.md](docs/arc.md), the results and a row), [compatibility.md](docs/compatibility.md#arc-b580--tesla-p100)
+  (a row, a section, the driver table), the setup page and the decision tree (an Intel GPU: works with an NVIDIA card
+  on an AMD CPU; on an Intel Core CPU or with an Arc A-series card the NVIDIA card cannot use the Arc card's memory),
+  SETUP-WITH-AI.md, the glossary, how-it-works and two troubleshooting entries.
 
 ## 2026-12-17
 
