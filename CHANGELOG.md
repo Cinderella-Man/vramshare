@@ -7,6 +7,12 @@
 
 ## 2026-12-18
 
+- [Two RTX 3060s behind the chipset of an AMD X570](reports/ryzen5-3600_gigabyte-x570-ud_2x-rtx3060-ga104-chipset.md#llamacpp-and-vllm-through-the-nccl-fork): a reader's llama.cpp and vLLM runs.
+  Through the NCCL fork, memory sharing read prompts 14 % faster and generated 10 % faster than NVIDIA's NCCL through
+  system RAM, the same as the fork over CUDA P2P on that pair. The fork as it comes kept CUDA P2P there and generated
+  7 % faster than NVIDIA's NCCL over CUDA P2P, with 4 % less GPU energy per token: the first measurement of
+  [faster over CUDA P2P](docs/nccl.md#faster-over-cuda-p2p-rtx-30-cards-on-one-machine) outside my machines. vLLM on
+  three of those cards made 15 % more tokens/s with memory sharing than over CUDA P2P.
 - [A Maxwell card: PyTorch's NCCL stops at the start](docs/troubleshooting.md#a-maxwell-card-tesla-m40-pytorchs-nccl-stops-at-the-start): a Tesla M40 has no
   CUDA memory pools, which NCCL 2.23 to 2.31 (PyTorch 2.14 ships 2.29.3) set up when they start, and NVIDIA's NCCL
   builds carry no Maxwell code. NCCL 2.32.7 built for the M40 with a CUDA 12 toolkit and loaded in PyTorch's place
