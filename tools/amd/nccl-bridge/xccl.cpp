@@ -1307,10 +1307,6 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
     c->vsImports.push_back(im);
     if (im.size < laneBytes) return fail(ncclSystemError, "vram2: the peer's lane is smaller than ours");
     n2a = (char*)im.ptr;
-    // an Intel peer's lane is cleared from here: if that card wrote it, the lines would sit in its L2, and an uncached
-    // read on the Intel card still takes a line L2 holds, so it would never see our writes (2026-12-17, B580)
-    if (strcmp(pv, "intel") == 0 && (cudaMemset(n2a, 0, laneBytes) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess))
-      return fail(ncclSystemError, "vram2: clearing the peer's lane failed");
   }
   std::string r;
   if (!msg_recv(c->sock, r)) return fail(ncclSystemError, "bootstrap: peer gone while mapping the lanes");
@@ -1335,8 +1331,8 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   }
   c->transport = want;
   c->n2aKind = want == "vram2" ? "vram2" : n2aVram ? "vram" : "host";
-  // the acknowledgements in our own VRAM for an AMD or Intel peer, as that peer's rAckAt (Intel: the same reasoning,
-  // its writes into its own VRAM may sit in its caches; never seen failing, not tried the other way)
+  // the acknowledgements in our own VRAM for an AMD or Intel peer, as that peer's rAckAt (Intel: as for AMD, so each
+  // flag is polled by the card whose memory holds it; the other way round not tried on Intel)
   if (want == "vram2" && (strcmp(pv, "amd") == 0 || strcmp(pv, "intel") == 0))
     c->sAckAt = (uint64_t*)(a2n + dataBytes + (uint64_t)c->nc * 512);
   c->send = {n2a, dataBytes};
@@ -1404,8 +1400,10 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
     void* own = xsy::export_vram(c->dev, laneBytes, &fd, err);
     if (!own) return refuse("exporting the lane: " + err);
     c->ownLanes.push_back(own);
-    // not cleared here: the NVIDIA card clears it through its import. Written by this card, the lines would stay in
-    // its L2, and our uncached reads would keep taking them (they skip caches only on a miss).
+    if (syclMemset(own, 0, laneBytes) != syclSuccess || syclDeviceSynchronize() != syclSuccess) {
+      close(fd);
+      return refuse("clearing the lane failed");
+    }
     lanes[0] = (char*)own;
     msg_send(c->sock, fd, "LANE n2a vram %llu", (unsigned long long)laneBytes);
     close(fd);
@@ -1423,14 +1421,25 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
     if (ran) {
       uint64_t* lane = (uint64_t*)own;
       ps->single_task([=]() {
-        auto rd = [&]() -> uint64_t { return xsy::ld_uc(lane); };  // uncached in L1, L2 and L3 (sycl_gpu.h)
+        // the uncached load, then a fence: without it the compiler may read once and spin on that value (this loop has
+        // no other effect), which looked like the card not seeing the write (2026-12-17/18)
+        auto rd = [&]() -> uint64_t {
+          const uint64_t x = xsy::ld_uc(lane);
+          sycl::atomic_fence(sycl::memory_order::acquire, sycl::memory_scope::system);
+          return x;
+        };
         uint64_t v = rd();
+        const uint64_t first = v;
         xsy::st_uc(st + 1, 1u);
         sycl::atomic_fence(sycl::memory_order::seq_cst, sycl::memory_scope::system);
-        for (uint32_t k = 0; v != magic && k < 0x80000000u; k++) {
+        uint32_t k = 0;
+        for (; v != magic && k < 0x80000000u; k++) {
           v = rd();
           if ((k & 255) == 0 && xsy::ld_uc(st + 2) != 0) break;
         }
+        xsy::st_uc(st + 3, k);  // for the diagnosis: loads, the first and the last value read
+        xsy::st_uc((uint64_t*)(st + 4), first);
+        xsy::st_uc((uint64_t*)(st + 6), v);
         xsy::st_uc(st, v == magic ? 1u : 0u);
         sycl::atomic_fence(sycl::memory_order::seq_cst, sycl::memory_scope::system);
       });
@@ -1449,16 +1458,20 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
       (void)syclStreamDestroy(ps);
     }
     const uint32_t seen = __atomic_load_n(&st[0], __ATOMIC_ACQUIRE);
+    char diag[160];
+    snprintf(diag, sizeof diag, "%u loads, first %016llx, last %016llx, wanted %016llx", st[3],
+             (unsigned long long)*(uint64_t*)(st + 4), (unsigned long long)*(uint64_t*)(st + 6), (unsigned long long)magic);
+    if (dbg()) logf("vram2 check: %s", diag);
     (void)syclFreeHost(st);
     if (!ran) return refuse("the lane check did not run");
     if (seen != 1) {
       uint64_t back = 0;  // did the write land? (a copy after the kernel ended, so not the running kernel's view)
       (void)syclMemcpy(&back, own, 8, 0);
       return refuse(std::string("a running kernel on this Intel card never saw the NVIDIA card's write into its VRAM") +
-                    (back == magic ? " (a copy after it ended reads the value: the write landed)" : " (the write is not there either)"));
+                    (back == magic ? " (a copy after it ended reads the value: the write landed; " : " (the write is not there either; ") + diag + ")");
     }
-    // the check value stays in the lane's first data word: no flag lives there, and the NVIDIA card overwrites it
-    if (dbg()) logf("vram2: our kernels see the NVIDIA card's writes into our VRAM: the lane is ours");
+    if (syclMemset(own, 0, 64) != syclSuccess || syclDeviceSynchronize() != syclSuccess) return refuse("clearing the lane failed");
+    if (dbg()) logf("vram2: our kernels see the NVIDIA card's writes into our VRAM: the lane is ours (%s)", diag);
 #else
     // Our own VRAM as the NVIDIA -> AMD lane: the NVIDIA card writes into it across PCIe (VRAMShare's import of our
     // dma-buf; amdgpu_nv_peer makes amdgpu hand over VRAM instead of moving the buffer to system RAM), and our kernels

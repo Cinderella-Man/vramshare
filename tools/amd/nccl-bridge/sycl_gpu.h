@@ -65,11 +65,11 @@ namespace xsy {
 #if XSY_CACHE_CONTROLS
 namespace uc_sx = sycl::ext::oneapi::experimental;
 namespace uc_ix = sycl::ext::intel::experimental;
-// Uncached in L2 too: a running kernel polling this card's own VRAM (vram2's lane, written by the NVIDIA card across
-// PCIe) never saw the write with L1 and L3 alone (the line stays in L2; a copy after the kernel read it), and saw it
-// at once with L2 added (2026-12-17, B580 + P100 with xe_nv_peer; a system-scope atomic load saw it too).
-typedef decltype(uc_sx::properties(uc_ix::read_hint<uc_ix::cache_control<uc_ix::cache_mode::uncached, uc_sx::cache_level::L1,
-                                                                         uc_sx::cache_level::L2, uc_sx::cache_level::L3>>)) UcProps;
+// The same works for this card's own VRAM written by the NVIDIA card (vram2's lane): seen within ~20-30 us every time,
+// as is a system-scope atomic load; a volatile load or the streaming hint never (2026-12-18, B580 + P100, lanecheck).
+// Not volatile, so a loop that does nothing but this load may be hoisted by the compiler: follow it with a fence.
+typedef decltype(uc_sx::properties(uc_ix::read_hint<uc_ix::cache_control<uc_ix::cache_mode::uncached,
+                                                                         uc_sx::cache_level::L1, uc_sx::cache_level::L3>>)) UcProps;
 template <class W> inline W ld_uc(const W* p) {  // W: an unsigned integer of 1, 2, 4 or 8 bytes
   uc_sx::annotated_ptr<W, UcProps> a(const_cast<W*>(p));
   return a[0];
