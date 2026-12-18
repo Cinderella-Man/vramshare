@@ -1,7 +1,7 @@
 # Reports: every machine VRAMShare ran on, one file each
 
 - **What you find here:** every success and every failure, mine and readers', one file per set of hardware: the CPU,
-  the board, the cards and the slot each one sat in. 42 reports so far.
+  the board, the cards and the slot each one sat in. 44 reports so far.
 - **How to find yours:** each file is named after its hardware, `<cpu>_<board>_<card>_<card>.md`: search this page for
   your card (`rtx3090`, `tesla-v100`, `rx6800xt`), your board (`b550`, `x570`) or your CPU (`ryzen9`, `core-i9`). A
   card's name ends in `-chipset` when it sat in a slot wired through the board's chipset, `-splitter` on a PCIe
@@ -20,6 +20,7 @@
 | Report | Cards | CPU, board | Slots, switches, cables | Result | From |
 |---|---|---|---|---|---|
 | [ryzen5-3600_gigabyte-x570-ud_2x-rtx3060-ga104-chipset](ryzen5-3600_gigabyte-x570-ud_2x-rtx3060-ga104-chipset.md) | 2x RTX 3060 (GA104) | Ryzen 5 3600, Gigabyte X570 UD | both behind the X570 chipset (PCIe 4.0 x4 each) | the copy test passed both ways, writes 6.45 GB/s, reads 2.0, every word right: an X570 chipset carries it, a B550 did not | [geforce-dynbar1-p2p#3](https://github.com/Cinderella-Man/geforce-dynbar1-p2p/issues/3#issuecomment-7807198099) |
+| [ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100](ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100.md) | Arc B580 + Tesla P100 | Ryzen 5 5500, MSI X470 GAMING PLUS | both on CPU lanes (PCIe 3.0 x8 each) | both ways at 5-7 GB/s with `xe_nv_peer`, every word checked; llama.cpp prompts 2.5-2.8x faster card to card than through system RAM; PyTorch DDP and FSDP2 across both | a reader's machine lent to me, [issue 6](https://github.com/Cinderella-Man/vramshare/issues/6) |
 | [ryzen7-5700x_asus-tuf-gaming-b450-plus-ii_tesla-v100-32gb_tesla-v100-32gb-chipset](ryzen7-5700x_asus-tuf-gaming-b450-plus-ii_tesla-v100-32gb_tesla-v100-32gb-chipset.md) | two Tesla V100s | Ryzen 7 5700X, ASUS TUF GAMING B450-PLUS II | one CPU slot (PCIe 3.0 x16); one chipset slot (PCIe 2.0 x4) | 1.67 / 1.63 GB/s, soak 20/20; CUDA P2P works here too and is as fast | my machine |
 | [ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-chipset_rtx2060-splitter_rtx3090-splitter_tesla-v100-32gb-splitter](ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-chipset_rtx2060-splitter_rtx3090-splitter_tesla-v100-32gb-splitter.md) | GTX 1070 Ti + RTX 2060 + RTX 3090 + Tesla V100 | Ryzen 9 3900X, MSI MPG B550 GAMING PLUS | three on a splitter in the CPU slot; the GTX 1070 Ti in the chipset slot (PCIe 3.0 x4) | 0 wrong with `readback`; both routes at once: prompts +6 % over stock NCCL | my machine |
 | [ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-splitter_gtx750ti-splitter_rx6800xt-chipset_rx470-splitter](ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-splitter_gtx750ti-splitter_rx6800xt-chipset_rx470-splitter.md) | GTX 1070 Ti + GTX 750 Ti + Radeon RX 6800 XT + Radeon RX 470 | Ryzen 9 3900X, MSI MPG B550 GAMING PLUS | RX 6800 XT chipset slot (x4); the other three on a splitter in the CPU slot (x4 each) | every check right in its six mixes; Maxwell, Pascal, Polaris and RDNA 2 in one job | my machine |
@@ -54,6 +55,7 @@
 |---|---|---|---|---|---|
 | [2x-xeon_x99_2x-tesla-p40](2x-xeon_x99_2x-tesla-p40.md) | two Tesla P40s | two Xeon E5 v3 / v4 (model not given), a dual-socket X99 board | each on PCIe 3.0 x16 of a different CPU socket | right results, but slower than system RAM across the sockets: the fork keeps such a pair on RAM | a reader, [issue 2](https://github.com/Cinderella-Man/vramshare/issues/2) |
 | [core-i9-10900kf_alienware-0n43jm_rtx3060_rtx3090](core-i9-10900kf_alienware-0n43jm_rtx3060_rtx3090.md) | RTX 3060 + RTX 3090 | Core i9-10900KF (Comet Lake, Alienware, board 0N43JM | each in a CPU slot, PCIe 3.0 x8 (root ports 00:01.0 and 00:01.1) | writes only: NCCL 1.5 times as fast as through RAM, llama.cpp prompts 7-13 % faster | a reader, [the P2P guide's issue 10](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/issues/10) |
+| [ryzen5-5500_msi-x470-gaming-plus_tesla-p100_arc-b580-chipset](ryzen5-5500_msi-x470-gaming-plus_tesla-p100_arc-b580-chipset.md) | Tesla P100 + Arc B580 | Ryzen 5 5500, MSI X470 GAMING PLUS | P100 CPU slot (PCIe 3.0 x16); B580 behind the X470 chipset (PCIe 2.0 x4) | works both ways, every word right, but card to card slow (the P100 reads the B580 at 0.6 GB/s); llama.cpp's tensor split only 5 % faster than system RAM; put both cards in CPU slots | a reader's machine lent to me, [issue 6](https://github.com/Cinderella-Man/vramshare/issues/6) |
 | [ryzen5-7600_msi-b650-gaming-plus-wifi_rtx4090_rtx3060-chipset](ryzen5-7600_msi-b650-gaming-plus-wifi_rtx4090_rtx3060-chipset.md) | RTX 4090 + RTX 3060 | Ryzen 5 7600, MSI B650 GAMING PLUS WIFI | RTX 4090 CPU slot (PCIe 4.0 x16); RTX 3060 chipset slot (PCIe 4.0 x4) | right results, but slower than system RAM on this board; `auto` keeps it on system RAM | a reader, [issue 5](https://github.com/Cinderella-Man/vramshare/issues/5) |
 | [ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-chipset_gtx750ti-splitter_rtx2060-splitter_rtx3090-splitter_tesla-v100-32gb-splitter](ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti-chipset_gtx750ti-splitter_rtx2060-splitter_rtx3090-splitter_tesla-v100-32gb-splitter.md) | GTX 1070 Ti + GTX 750 Ti + RTX 2060 + RTX 3090 + Tesla V100 | Ryzen 9 3900X, MSI MPG B550 GAMING PLUS | four on a splitter in the CPU slot; the GTX 1070 Ti in the chipset slot (PCIe 3.0 x4) | 0 wrong with 32 MiB buffers, 3 of 20 directions stopped with 64 MiB; 375 against 784 tokens/s | my machine |
 | [ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti_tesla-v100-32gb-chipset](ryzen9-3900x_msi-mpg-b550-gaming-plus_gtx1070ti_tesla-v100-32gb-chipset.md) | Tesla V100 + GTX 1070 Ti | Ryzen 9 3900X, MSI MPG B550 GAMING PLUS | GTX 1070 Ti CPU slot (PCIe 3.0 x16); V100 chipset slot (PCIe 3.0 x4) | 0 wrong words, but the GTX 1070 Ti shares buffers of up to 224 MiB only | my machine |
@@ -71,12 +73,6 @@
 | Report | Cards | CPU, board | Slots, switches, cables | Result | From |
 |---|---|---|---|---|---|
 | [celeron-3865u_sunrise-point-lp_8x-p106-090-asm1184e_p106-090-chipset](celeron-3865u_sunrise-point-lp_8x-p106-090-asm1184e_p106-090-chipset.md) | P106-090s (Pascal mining cards) | Celeron 3865U, a mining board, model not recorded | two ASMedia ASM1184e PCIe switches, four GPUs each, PCIe 1.0 x1 | nothing arrives, no error: the board does not route traffic between cards | my machine |
-
-## Run, report to follow
-
-- [Issue 6](https://github.com/Cinderella-Man/vramshare/issues/6): Intel Arc support. The reader lent me their Arc
-  B580 + Tesla P100 (2026-12-17 and 18): it works, with the numbers in [docs/arc.md](../docs/arc.md). The report
-  follows with the reader's OK.
 
 ## Asked, not run
 

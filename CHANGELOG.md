@@ -7,6 +7,11 @@
 
 ## 2026-12-18
 
+- Two new reports, the reader's machine lent to me for issue 6 (a Ryzen 5 5500 on an MSI X470 GAMING PLUS):
+  [Arc B580 + Tesla P100 in the CPU slots](reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100.md) and
+  [the Arc B580 behind the chipset](reports/ryzen5-5500_msi-x470-gaming-plus_tesla-p100_arc-b580-chipset.md): every
+  number and the machine in full, FSDP2 included. compatibility.md and arc.md link them; the "run, report to follow"
+  entry is gone.
 - The patched driver's pin in [boot-install.md](docs/boot-install.md) is now `35e997e` (scripts only, the same driver
   code as `cfcccdc`): its integrity test builds with the newest CUDA toolkit the driver runs, from `/usr/local/cuda`
   even under `sudo`. geforce-bar1-resize's pin ([machine-setup.md](docs/machine-setup.md), boot-install.md) is now

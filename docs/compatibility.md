@@ -397,7 +397,8 @@ PCIe 4.0 x8; Ubuntu 26.04, NVIDIA's driver 620 open, Secure Boot on (2026-12-11)
 
 A reader's machine, lent to me ([issue 6](https://github.com/Cinderella-Man/vramshare/issues/6)): an AMD Ryzen 5 5500
 with both cards in PCIe 3.0 x8 slots wired to the CPU, 18 GB of RAM; Ubuntu 26.04, NVIDIA's driver 580 with
-VRAMShare's option, Intel's `xe` (2026-12-17 and 18).
+VRAMShare's option, Intel's `xe` (2026-12-17 and 18). Every number and the machine in full:
+[the report](../reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100.md).
 
 - **VRAMShare: works.** Each card reads and writes the other's memory, every word checked, at 5-7 GB/s. The Arc B580
   uses the Tesla P100's memory with VRAMShare's `nvidia-drm` option alone; the Tesla P100 uses the Arc B580's memory
@@ -414,7 +415,7 @@ VRAMShare's option, Intel's `xe` (2026-12-17 and 18).
 
 The same machine after its owner moved the Arc B580 into the long slot wired to the X470 chipset: PCIe 2.0 x4, about
 2 GB/s, with the chipset's own PCIe 3.0 x4 link to the CPU; the Tesla P100 alone on the CPU's lanes, now at x16
-(2026-12-18). Same software, `xe_nv_peer` loaded.
+(2026-12-18). Same software, `xe_nv_peer` loaded. Every number: [the report](../reports/ryzen5-5500_msi-x470-gaming-plus_tesla-p100_arc-b580-chipset.md).
 
 - **VRAMShare: works, slowly.** Each card still reads and writes the other's memory, every word checked, and
   llama.cpp's log shows each card writing into the other's memory. But card to card is slow: the Arc B580 copies to

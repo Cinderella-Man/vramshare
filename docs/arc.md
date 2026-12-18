@@ -203,8 +203,8 @@ disk. The first image after ComfyUI starts took 430-440 s alone and 440-530 s wi
 
 ## Limits
 
-- One machine was tested: an Arc B580 with a Tesla P100 on an AMD Ryzen 5 5500, kernel 7.0, both cards in CPU slots,
-  then the Arc card behind the chipset.
+- One machine was tested: an Arc B580 with a Tesla P100 on an AMD Ryzen 5 5500, kernel 7.0, both cards in CPU slots
+  ([the report](../reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100.md)), then the Arc card behind the chipset ([the report](../reports/ryzen5-5500_msi-x470-gaming-plus_tesla-p100_arc-b580-chipset.md)).
 - `xe_nv_peer` was tested loaded for two soaks of 2 h 22 min together (224 chats, 263 runs of the library's test
   suite, 65 training runs, nothing wrong) and through a night of benchmarks; not yet for days.
 - vLLM and Strata do not run on a Tesla P100, so they were not tried on this pair.
