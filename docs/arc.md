@@ -2,8 +2,8 @@
 
 - **What you get:** an NVIDIA card and an Intel Arc card run or train one model together, and share their video
   memory in both directions instead of going through system RAM. In llama.cpp, a model too big for either card reads
-  long prompts 2.7 times faster across both cards than through system RAM. PyTorch trains across both, which stock
-  PyTorch cannot do at all.
+  long prompts 2.5 to 2.8 times faster across both cards than through system RAM. PyTorch trains across both, which
+  stock PyTorch cannot do at all; with the work split by the cards' speed, 10 % faster than the faster card alone.
 - **Who it is for:** you have an NVIDIA card and an Intel Arc B-series card (Arc B580, B570, Arc Pro B50, B60) in one
   Linux machine with an AMD Ryzen or Threadripper CPU.
 - **What you need first:** Linux with the `xe` driver for the Arc card (Ubuntu 26.04, kernel 7.0 was tested),
@@ -16,7 +16,7 @@ AMD Ryzen 5 5500:
 | What | Result | Whose gain |
 |---|---|---|
 | A 27B model too big for either card, in llama.cpp: a 3,700-token chat with a 200-token answer | 33 s across both cards, against 60 s on the Tesla P100 alone (with the rest in system RAM) and 60 s across both through system RAM | VRAMShare's |
-| The same model with llama.cpp's tensor parallel | prompts 207-215 tokens per second card to card, against 75-82 through system RAM (2.7 times) | VRAMShare's |
+| The same model with llama.cpp's tensor parallel | prompts 207-215 tokens per second card to card, against 75-82 through system RAM (2.5 to 2.8 times) | VRAMShare's |
 | Text generation of that 27B | 18 tokens per second across both cards, against 14 on the Tesla P100 alone and 4 on the Arc B580 alone | both cards; through system RAM it is the same 18 |
 | A 30B model too big for either card (Muse-Glimmer-30B, 16.8 GB) | a 3,400-token chat with a 200-token answer in 29 s across both cards, against 43 s on the Tesla P100 alone and 55 s across both through system RAM; 24 tokens per second of generation against 14 on the P100 alone | both cards; VRAMShare's for the prompts |
 | A 20B model that fits only the Tesla P100 (gpt-oss-20b, 12.1 GB) | across both cards prompts 1.4-1.6 times and generation 1.26 times as fast as on the Tesla P100 alone (970 against 711, 77 against 62 tokens per second); through system RAM the pair reads prompts slower than the P100 alone | VRAMShare's |
@@ -26,7 +26,8 @@ AMD Ryzen 5 5500:
 
 **What does not get faster:** text generation stays at about 18 tokens per second, card to card or through system
 RAM. Long prompts alone are read fastest by stock llama.cpp with two thirds of the model on the Arc B580 and the rest
-on the Tesla P100 (414 tokens per second), at 13 tokens per second of generation. A model that fits one card runs fastest on that card alone.
+on the Tesla P100 (420 tokens per second), at 13 tokens per second of generation. A model that fits the faster card
+runs fastest on that card alone.
 Every number, with its settings: [the report](../reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100.md).
 
 ## Will it work with my Intel card?
@@ -96,13 +97,15 @@ GGML_VK_ALLREDUCE_P2P=1 build/bin/llama-server -m model.gguf -ngl 99 -sm tensor 
 
 Expected, in llama-server's log with `-lv 4`: `ggml_vulkan: all-reduce writes straight into peer VRAM`.
 For generation, add `GGML_VK_ALLREDUCE_SPIN_US=2000`: 19 instead of 18 tokens per second on the test machine, prompts
-unchanged (it keeps one CPU thread busy while the model runs). Without `xe_nv_peer` the patch still works one way: the Intel card writes into the NVIDIA card's memory, and reads
-the NVIDIA card's results from there. Its log then says `one-way imports`, and prompts were 3-5 % slower than both ways.
+unchanged (it keeps one CPU thread busy while the model runs). Without `xe_nv_peer` the patch still works one way:
+the Intel card writes into the NVIDIA card's memory, and reads the NVIDIA card's results from there. Its log then
+says `one-way imports`, and prompts were 3-5 % slower than both ways.
 
 **A Tesla P100 on Vulkan.** llama.cpp's Vulkan backend uses an instruction the Tesla P100 does not have, and reads
-prompts at a twelfth of the speed (40 instead of 504 tokens per second on an 8B model). Until llama.cpp knows the
-card, start llama.cpp with `GGML_VK_DISABLE_INTEGER_DOT_PRODUCT=1`. That setting also slows the Arc card's text
-generation by about a fifth.
+prompts at a twelfth of the speed (40 instead of 503 tokens per second on an 8B model). Add the patch
+[vulkan-gp100-no-intdot](https://github.com/Cinderella-Man/patches/tree/main/ggml-org/llama.cpp/patches/vulkan-gp100-no-intdot),
+which takes only the Tesla P100 off that path. Without it, `GGML_VK_DISABLE_INTEGER_DOT_PRODUCT=1` does the same for
+every card in the process, and slows the Arc card's text generation by about a fifth.
 
 ## PyTorch across both cards
 
