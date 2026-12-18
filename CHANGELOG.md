@@ -7,6 +7,8 @@
 
 ## 2026-12-18
 
+- README title: "NVIDIA, AMD and Intel cards share VRAM on Linux" (the three vendors alike; "Arc" stays where a line names
+  the cards, beside "Radeon" or next to an Intel Core CPU). Links to the old heading still land.
 - [docs/intel.md](docs/intel.md#another-cpu-instead): another CPU instead. An AMD CPU or an Intel Xeon workstation
   board makes CUDA P2P possible with the P2P guide's patched driver, only for a pair it can pair (two cards on the
   same chip, or two chips of one generation with its chip shim); a Tesla V100 or GTX 10 card with another generation

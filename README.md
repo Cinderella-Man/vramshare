@@ -1,5 +1,5 @@
-<a id="vramshare-share-video-memory-between-nvidia-gpus-of-different-generations"></a><a id="vramshare-nvidia-cards-share-vram-where-cuda-p2p-is-not-possible"></a><a id="vramshare-nvidia-and-amd-cards-share-vram-where-cuda-p2p-is-not-possible"></a><a id="vramshare-nvidia-and-amd-cards-share-vram-on-linux"></a>
-# VRAMShare: NVIDIA, AMD and Intel Arc cards share VRAM on Linux
+<a id="vramshare-share-video-memory-between-nvidia-gpus-of-different-generations"></a><a id="vramshare-nvidia-cards-share-vram-where-cuda-p2p-is-not-possible"></a><a id="vramshare-nvidia-and-amd-cards-share-vram-where-cuda-p2p-is-not-possible"></a><a id="vramshare-nvidia-and-amd-cards-share-vram-on-linux"></a><a id="vramshare-nvidia-amd-and-intel-arc-cards-share-vram-on-linux"></a>
+# VRAMShare: NVIDIA, AMD and Intel cards share VRAM on Linux
 
 You have two or more cards that CUDA will not connect: NVIDIA cards of different generations, such as a Tesla V100
 beside an RTX 3090, or an RTX 2060 with an RTX 3060, or an NVIDIA card beside an AMD Radeon or an Intel Arc card, or any
@@ -60,7 +60,7 @@ model picked other words. Both orders are valid arithmetic, but the output was n
 step took 20 % less time than through system RAM, with one direction card to card. An RX 6800 XT worked with every
 mix of three NVIDIA cards. Everything else, with whose gain each number is: [docs/amd.md](docs/amd.md).
 
-**An NVIDIA card beside an Intel Arc card:** on an Arc B580 + Tesla P100, a 27B model too big for either card
+**An NVIDIA card beside an Intel card:** on an Arc B580 + Tesla P100, a 27B model too big for either card
 answered a long chat in 33 s across both, against 60 s on the Tesla P100 alone, and llama.cpp's tensor parallel read
 prompts 2.5 to 2.8 times faster card to card than through system RAM. PyTorch trained across both, 10 % faster than
 the Arc B580 alone with the work split by the cards' speed. The Arc side needs a small module for Intel's driver.
@@ -140,7 +140,7 @@ tried so far, with its numbers, and the pairs not tried yet: [docs/compatibility
 ### Ask your machine
 
 `tools/which-setup.py` looks at your NVIDIA cards and the slots they sit in. It tells you which setup fits each pair
-of cards and lists the steps left. It changes nothing. It does not count AMD or Intel Arc cards yet: with one NVIDIA
+of cards and lists the steps left. It changes nothing. It does not count AMD or Intel cards yet: with one NVIDIA
 card beside one of them it says there is one GPU. Your page is then [docs/amd.md](docs/amd.md) or
 [docs/arc.md](docs/arc.md).
 
