@@ -1,0 +1,86 @@
+# nvpark_test.py: the other way round, checked: PyTorch on an AMD card (ROCm) parks data on an NVIDIA card and copies
+# it back. Run with ROCm PyTorch and libvramshare_park.so next to vramshare_park.py:
+#     python nvpark_test.py            (the first NVIDIA card; VRAMSHARE_PARK_NVIDIA=<n> another)
+import os
+import sys
+import time
+
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from vramshare_park import NvPark  # noqa: E402
+
+dev = torch.device("cuda", 0)
+park = NvPark(dev)
+print("working card:", torch.cuda.get_device_name(dev), "| parking card:", park.card,
+      "| free on it: %.1f GiB" % (park.vram_free() / 2**30))
+wrong = 0
+
+# 1. store and fetch, sizes that do and do not fill the 64 MiB slots
+for n in (1, 4096, 64 << 20, (64 << 20) + 1, 300 << 20):
+    t = torch.randint(0, 255, (n,), dtype=torch.uint8, device=dev)
+    p = park.empty_like(t)
+    s = torch.cuda.Stream(device=dev)
+    park.store(p, t, s)
+    w = torch.zeros_like(t)
+    park.fetch([w], [p], s)
+    s.synchronize()
+    ok = torch.equal(w, t)
+    wrong += not ok
+    park.free(p)
+    print("1 store + fetch %d bytes: %s" % (n, "right" if ok else "WRONG"))
+
+# 2. speed, and how long the caller's thread is held (it should not wait for the copies)
+N, piece = 2 << 30, 128 << 20
+src = torch.randint(0, 255, (piece,), dtype=torch.uint8, device=dev)
+parked = []
+for _ in range(N // piece):
+    p = park.empty_like(src)
+    park.store(p, src)
+    parked.append(p)
+dst = torch.empty(N, dtype=torch.uint8, device=dev)
+s = torch.cuda.Stream(device=dev)
+for rep in range(2):
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for i, p in enumerate(parked):
+        park.fetch([dst[i * piece:(i + 1) * piece]], [p], s)
+    t1 = time.perf_counter()
+    s.synchronize()
+    t2 = time.perf_counter()
+print("2 NVIDIA -> AMD, %d GiB: %.2f GB/s; the caller's thread held %.1f ms of %.0f ms" %
+      (N >> 30, N / (t2 - t0) / 1e9, (t1 - t0) * 1e3, (t2 - t0) * 1e3))
+ok = all(torch.equal(dst[i * piece:(i + 1) * piece], src) for i in range(len(parked)))
+wrong += not ok
+print("   contents:", "right" if ok else "WRONG")
+for p in parked:
+    park.free(p)
+
+# 3. as ComfyUI does it: two offload streams take turns, the compute stream waits for each and computes, buffers reused
+compute = torch.cuda.current_stream(dev)
+streams = [torch.cuda.Stream(device=dev) for _ in range(2)]
+weights = [torch.randint(0, 255, (int(m) << 20,), dtype=torch.uint8, device=dev) for m in (37, 74, 110, 55, 18, 130)]
+parked = [park.empty_like(w) for w in weights]
+for p, w in zip(parked, weights):
+    park.store(p, w)
+bufs = [torch.empty(max(w.numel() for w in weights), dtype=torch.uint8, device=dev) for _ in range(2)]
+a = torch.randn(2048, 2048, device=dev)
+sums = []
+t0 = time.perf_counter()
+for step in range(120):
+    k = step % len(weights)
+    st, buf = streams[step % 2], bufs[step % 2]
+    st.wait_stream(compute)                     # the buffer's last user is done
+    park.fetch([buf[:weights[k].numel()]], [parked[k]], st)
+    compute.wait_stream(st)
+    a = torch.tanh(a @ a) * 0.5                 # some work on the compute stream
+    sums.append(buf[:weights[k].numel()].sum())
+torch.cuda.synchronize()
+ok = all(int(sums[i]) == int(weights[i % len(weights)].sum()) for i in range(len(sums)))
+wrong += not ok
+print("3 120 fetches over two streams with compute between: %.2f s, %s" % (time.perf_counter() - t0,
+                                                                         "right" if ok else "WRONG"))
+for p in parked:
+    park.free(p)
+print("left on the NVIDIA card: %d bytes" % park.live())
+print("RESULT", "ALL OK" if wrong == 0 else "%d WRONG" % wrong)

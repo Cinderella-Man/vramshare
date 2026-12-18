@@ -48,6 +48,17 @@ def _lib():
             lib.vsp_live.restype = ctypes.c_ulonglong
         if hasattr(lib, "vsp_reserve"):  # nor before pieces made ahead
             lib.vsp_reserve.argtypes = [ctypes.c_ulonglong]
+        if hasattr(lib, "vsp_rev_init"):  # the other way round (a program on the AMD card)
+            ull_p = ctypes.POINTER(ctypes.c_ulonglong)
+            lib.vsp_rev_init.argtypes = [ctypes.c_char_p, ctypes.c_int]
+            lib.vsp_rev_alloc.restype = ctypes.c_ulonglong
+            lib.vsp_rev_alloc.argtypes = [ctypes.c_ulonglong]
+            lib.vsp_rev_free.argtypes = [ctypes.c_ulonglong]
+            lib.vsp_rev_live.restype = ctypes.c_ulonglong
+            lib.vsp_rev_vram_free.restype = ctypes.c_ulonglong
+            lib.vsp_rev_fetch_async.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
+            lib.vsp_rev_store.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
+            lib.vsp_rev_card.restype = ctypes.c_char_p
         lib.vsp_card.restype = ctypes.c_char_p
         lib.vsp_error.restype = ctypes.c_char_p
         _LIB = lib
@@ -183,3 +194,113 @@ class Park:
             return None
         v = lib.vsp_vram_free()
         return None if v == 2**64 - 1 else v
+
+
+def _loaded(key):
+    with open("/proc/self/maps") as f:
+        for line in f:
+            if key in line and ".so" in line:
+                return line.split()[-1]
+    return None
+
+
+class NvPark:
+    """The other way round: an NVIDIA card's memory for a program running on an AMD card (ROCm PyTorch).
+
+    The NVIDIA card's memory cannot be mapped for the AMD card (a GeForce card shows the bus 256 MB of it), so its
+    buffers are handed out as placeholders: `meta` tensors of the right size whose `_vs_ptr` is the NVIDIA card's
+    address. fetch() copies them into the AMD card's tensors (the NVIDIA card writes each chunk into a landing buffer
+    in the AMD card's video memory, the AMD card copies it on, in order with the given stream, without waiting);
+    store() copies an AMD card's tensor into one (waiting).
+
+        park = NvPark(torch.device("cuda:0"))   # the AMD card (ROCm); the first NVIDIA card (VRAMSHARE_PARK_NVIDIA=<n>)
+        p = park.empty_like(t)                   # room for t on the NVIDIA card
+        park.store(p, t, stream)
+        park.fetch([w], [p], stream)             # w <- p
+    """
+
+    reverse = True
+    push = True
+    can_free = True
+
+    def __init__(self, device, nvidia_index=None, slot_mib=64):
+        self.device = torch.device(device)
+        if not getattr(torch.version, "hip", None):
+            raise ValueError("vramshare_park: NvPark is for PyTorch on an AMD card (ROCm)")
+        torch.empty(1, device=self.device)
+        hip = _loaded("amdhip64")
+        if not hip:
+            raise RuntimeError("vramshare_park: PyTorch's libamdhip64 not found")
+        os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")    # NVIDIA cards numbered as nvidia-smi does
+        index = int(os.environ.get("VRAMSHARE_PARK_NVIDIA", "0")) if nvidia_index is None else nvidia_index
+        lib = _lib()
+        if not hasattr(lib, "vsp_rev_init"):
+            raise RuntimeError("vramshare_park: this libvramshare_park.so cannot park on an NVIDIA card (rebuild it)")
+        if lib.vsp_init(index, int(os.environ.get("VRAMSHARE_PARK_AMD", "0"))):
+            raise RuntimeError("vramshare_park: " + lib.vsp_error().decode())
+        if lib.vsp_rev_init(hip.encode(), slot_mib):
+            raise RuntimeError("vramshare_park: " + lib.vsp_error().decode())
+        self.card = lib.vsp_rev_card().decode()
+
+    @staticmethod
+    def ptr(t):
+        """The NVIDIA card's address of a placeholder (or of a slice of one from its start), or an int as it is."""
+        if isinstance(t, int):
+            return t
+        p = getattr(t, "_vs_ptr", None)
+        if p is None and t._base is not None:
+            p = getattr(t._base, "_vs_ptr", None)
+        if p is None:
+            raise ValueError("vramshare_park: not a buffer of NvPark")
+        return p + t.storage_offset() * t.element_size()
+
+    def empty_like(self, t):
+        nbytes = t.numel() * t.element_size()
+        p = _lib().vsp_rev_alloc(max(nbytes, 1))
+        if not p:
+            raise torch.cuda.OutOfMemoryError("vramshare_park: " + _lib().vsp_error().decode())
+        ph = torch.empty(t.shape, dtype=t.dtype, device="meta")
+        ph._vs_ptr = p
+        return ph
+
+    def enable_push(self, slot_mib=64):
+        return None
+
+    def reserve(self, nbytes):
+        return False
+
+    def _arrays(self, dsts, srcs, dptr, sptr):
+        n = len(srcs)
+        arr = ctypes.c_ulonglong * n
+        return (n, arr(*[dptr(t) for t in dsts]), arr(*[sptr(t) for t in srcs]),
+                arr(*[t.numel() * t.element_size() for t in srcs]))
+
+    def fetch(self, dsts, srcs, stream):
+        """dsts[i] (the AMD card's tensors) <- srcs[i] (placeholders), in order with `stream`, without waiting."""
+        n, d, s, z = self._arrays(dsts, srcs, lambda t: t.data_ptr(), self.ptr)
+        if _lib().vsp_rev_fetch_async(n, d, s, z, stream.cuda_stream):
+            raise RuntimeError("vramshare_park: fetch: " + _lib().vsp_error().decode())
+
+    def store(self, dst, src, stream=None):
+        """dst (a placeholder) <- src (the AMD card's tensor, after the work queued on `stream`); returns when done."""
+        s = stream if stream is not None else torch.cuda.current_stream(self.device)
+        n, d, sp, z = self._arrays([dst], [src.contiguous()], self.ptr, lambda t: t.data_ptr())
+        if _lib().vsp_rev_store(n, d, sp, z, s.cuda_stream):
+            raise RuntimeError("vramshare_park: store: " + _lib().vsp_error().decode())
+
+    def free(self, t):
+        if _lib().vsp_rev_free(self.ptr(t)):
+            raise RuntimeError("vramshare_park: free: " + _lib().vsp_error().decode())
+
+    def live(self):
+        return _lib().vsp_rev_live()
+
+    def reserved(self):
+        return _lib().vsp_rev_live()
+
+    def vram_free(self):
+        v = _lib().vsp_rev_vram_free()
+        return None if v == 2**64 - 1 else v
+
+    def reset(self):
+        torch.cuda.synchronize(self.device)
