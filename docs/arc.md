@@ -40,8 +40,8 @@ settings are on [the library's page](../tools/amd/nccl-bridge/README.md#an-intel
 | Arc B580 (tested), B570, Arc Pro B50 / B60 / B70 (Battlemage, `xe` driver) | yes, with VRAMShare's `nvidia-drm` option | yes, with `xe_nv_peer` loaded and Resizable BAR on |
 | Arc A770, A750, A380 (Alchemist, `i915` driver) | should work, not tested | no: `i915` always hands out a copy in system RAM |
 
-Only an Arc B580 with a Tesla P100 was tested. Other NVIDIA cards behave the same way with VRAMShare's option, as
-in [the guide](guide.md).
+An Arc B580 was tested with a Tesla P100 (Pascal) and with a Tesla M40 (Maxwell; [the numbers](compatibility.md#arc-b580--tesla-m40)).
+Other NVIDIA cards behave the same way with VRAMShare's option, as in [the guide](guide.md).
 
 **Your CPU matters.** Linux lets one card read another card's memory through the CPU only on AMD's Zen CPUs (Ryzen,
 Threadripper, EPYC). On an Intel Core CPU the NVIDIA card cannot use the Arc card's memory; the Arc card writing into
@@ -52,7 +52,10 @@ system RAM in those slots. With the Arc B580 moved behind the board's chipset (a
 both ways but card to card fell to 1.6 GB/s, and the Tesla P100 read the Arc card's memory at 0.6 GB/s. llama.cpp's
 tensor split then read prompts at a fifth of the speed, and the Tesla P100 alone answered a chat faster than both
 cards ([the numbers](compatibility.md#arc-b580-behind-an-x470-chipset--tesla-p100)). Put both cards in CPU slots; if
-one must go behind the chipset, use llama.cpp's layer split, which hardly noticed.
+one must go behind the chipset, use llama.cpp's layer split, which hardly noticed. With a Tesla M40 behind the chipset
+instead it was the same: the M40 reached the other cards at 1.4-1.6 GB/s, and they read its memory at 0.9 GB/s (writes
+1.66). Reading the memory of the card behind the chipset is the slow direction
+([the numbers](compatibility.md#tesla-m40-behind-an-x470-chipset--tesla-p100--arc-b580)).
 
 ## Try it
 
@@ -204,7 +207,9 @@ disk. The first image after ComfyUI starts took 430-440 s alone and 440-530 s wi
 ## Limits
 
 - One machine was tested: an Arc B580 with a Tesla P100 on an AMD Ryzen 5 5500, kernel 7.0, both cards in CPU slots
-  ([the report](../reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100.md)), then the Arc card behind the chipset ([the report](../reports/ryzen5-5500_msi-x470-gaming-plus_tesla-p100_arc-b580-chipset.md)).
+  ([the report](../reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100.md)), then the Arc card behind the chipset ([the report](../reports/ryzen5-5500_msi-x470-gaming-plus_tesla-p100_arc-b580-chipset.md)),
+  then a Tesla M40 24GB in the Tesla P100's place ([the report](../reports/ryzen5-5500_msi-x470-gaming-plus_tesla-m40-24gb_arc-b580.md)), then the M40 behind the chipset with
+  the Tesla P100 back ([the report](../reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100_tesla-m40-24gb-chipset.md)).
 - `xe_nv_peer` was tested loaded for two soaks of 2 h 22 min together (224 chats, 263 runs of the library's test
   suite, 65 training runs, nothing wrong) and through a night of benchmarks; not yet for days.
 - vLLM and Strata do not run on a Tesla P100, so they were not tried on this pair.

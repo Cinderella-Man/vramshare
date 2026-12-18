@@ -21,7 +21,7 @@ How to set it up: [docs/arc.md](../docs/arc.md).
 | IOMMU | AMD-Vi on; `iommu=pt`; each card in its own group (P100 group 9; B580 group 10) |
 | Storage | one 750 GB SATA laptop hard disk (Hitachi `HTS54757`); models read from a USB 3.0 stick |
 | Software | as in the CPU-slot report: Ubuntu 26.04.1, kernel 7.0.0-48; NVIDIA 580.196.07 (DKMS) with VRAMShare's `nvidia-drm` (`peer_vidmem_dmabuf=1`); B580 on `xe`, Mesa 26.2.4 (ANV), Level Zero `libze-intel-gpu1` 26.05, oneAPI DPC++ 2026.2; CUDA 12.4 with g++-13; PyTorch 2.14.1+cu126 (P100) and 2.16.0+xpu (B580); llama.cpp `e0c489147` with Cinderella-Man/patches (the GP100 integer-dot fix and the CUDA launch-bounds fix applied); **`xe_nv_peer` loaded for every run** but the B580's copy test (which does not need it); Secure Boot off |
-| Who, when | a reader's machine ([VRAMShare issue 6](https://github.com/Cinderella-Man/vramshare/issues/6)), lent to me; the owner moved the card, I ran everything over SSH, 2026-12-18. The same machine with both cards in the CPU slots: [its report](ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100.md) |
+| Who, when | a reader's machine ([VRAMShare issue 6](https://github.com/Cinderella-Man/vramshare/issues/6)), lent to me; the owner moved the card, I ran everything over SSH, 2026-12-18. The same machine with both cards in the CPU slots: [its report](ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100.md). Then a Tesla M40 24GB with the Arc B580 in the CPU slots: [its report](ryzen5-5500_msi-x470-gaming-plus_tesla-m40-24gb_arc-b580.md); the M40 behind the chipset with the Tesla P100 back: [its report](ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100_tesla-m40-24gb-chipset.md) |
 
 ## Result
 

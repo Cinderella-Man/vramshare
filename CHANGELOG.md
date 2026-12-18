@@ -7,6 +7,13 @@
 
 ## 2026-12-18
 
+- Two more reports from the reader's machine lent to me for issue 6: [a Tesla M40 24GB with the Arc
+  B580](reports/ryzen5-5500_msi-x470-gaming-plus_tesla-m40-24gb_arc-b580.md), both in the CPU slots, and [the M40 behind the chipset with the Tesla P100
+  back](reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100_tesla-m40-24gb-chipset.md). The M40 (Maxwell) and the Arc card share memory both ways at the Tesla P100's speeds; for a
+  27B model the M40 alone on CUDA is fastest, and the M40 on CUDA with the Arc card on Vulkan, split by layers, reads
+  prompts 35 % faster than the M40 alone. Behind the chipset all three cards share memory, the two Teslas included,
+  and reading the memory of the card behind the chipset is the slow direction (0.9 GB/s, writes 1.66).
+  [compatibility.md](docs/compatibility.md#arc-b580--tesla-m40) has both as new pairs; arc.md links them.
 - **The park library parks on two NVIDIA cards (or more) at once** for a program on an AMD card: one `NvPark` per
   card, `NvPark(dev, nvidia_index=n)`. The library keeps one NVIDIA card per process, so each further card gets its
   own copy of `libvramshare_park.so`, loaded from a temporary path. Checked with `nvpark_test.py`'s new step 6

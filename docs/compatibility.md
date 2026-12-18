@@ -44,6 +44,8 @@ already works, so this table lists every pair from this repository and from the 
 | [RTX 3090 + Radeon RX 6800 XT](#rtx-3090--radeon-rx-6800-xt) | NVIDIA Ampere + AMD RDNA 2 | not possible (two vendors) | **works**: each card writes into the other at 13 GB/s on CPU lanes (2.7-6.5 GB/s through a chipset); ComfyUI on either card with the other holding what does not fit in RAM: 4.0x per image with 12 GB of RAM (ComfyUI on the 3090), 1.9x (ComfyUI on the Radeon), level with RAM to spare |
 | [Arc B580 + Tesla P100](#arc-b580--tesla-p100) | Intel Battlemage + NVIDIA Pascal | not possible (two vendors) | **works**: each card reads and writes the other's memory (the Tesla P100 with `xe_nv_peer`); llama.cpp prompts 2.5-2.8x faster card to card than through system RAM; PyTorch training across both |
 | [Arc B580 behind an X470 chipset + Tesla P100](#arc-b580-behind-an-x470-chipset--tesla-p100) | Intel Battlemage + NVIDIA Pascal | not possible (two vendors) | works, **slow card to card** there (PCIe 2.0 x4): llama.cpp's tensor split only 5 % faster than through system RAM; put the Arc card in a CPU slot |
+| [Arc B580 + Tesla M40](#arc-b580--tesla-m40) | Intel Battlemage + NVIDIA Maxwell | not possible (two vendors) | **works**: each card reads and writes the other's memory (the Tesla M40 with `xe_nv_peer`); llama.cpp across both, best with the M40 on CUDA and the Arc card on Vulkan; PyTorch training across both, slower than the Arc card alone |
+| [Tesla M40 behind an X470 chipset + Tesla P100 + Arc B580](#tesla-m40-behind-an-x470-chipset--tesla-p100--arc-b580) | NVIDIA Maxwell + Pascal + Intel Battlemage | not offered between the two Teslas on that board (`NS`) | works between all three, **slow card to card** (PCIe 2.0 x4): reading the M40's memory is the slow direction (0.9 GB/s, writes 1.66); copy tests only |
 | [RTX 3080 12 GB + RTX 3080 10 GB](#pairs-vramshare-has-not-run-on) | Ampere | works | not tested |
 | [RTX 2060 + GTX 1650 SUPER](#pairs-vramshare-has-not-run-on) | Turing | works | not tested |
 | [Two P106-090s](#pairs-vramshare-has-not-run-on) | Pascal | works | not tested |
@@ -452,6 +454,44 @@ The same machine after its owner moved the Arc B580 into the long slot wired to 
 - **On this board, put both cards in the CPU slots.** If one card must go behind the chipset, use llama.cpp's layer
   split, or the bigger card alone.
 - **Not tested:** the Tesla P100 behind the chipset instead, other boards' chipsets.
+
+### Arc B580 + Tesla M40
+
+The same machine with a Tesla M40 24GB (Maxwell, 2015) in the Tesla P100's CPU slot, both cards on PCIe 3.0 x8
+(2026-12-18). Same software, `xe_nv_peer` loaded. Every number: [the report](../reports/ryzen5-5500_msi-x470-gaming-plus_tesla-m40-24gb_arc-b580.md).
+
+- **VRAMShare: works.** Each card reads and writes the other's memory, every word checked, at 5.3-5.6 GB/s, the
+  speeds the Tesla P100 got in that slot; the Tesla M40 uses the Arc card's memory with `xe_nv_peer` loaded. An idle
+  M40 drops its PCIe link, and the Arc card's copies into it then run at 1.5-1.8 GB/s: when the Arc card uses it as
+  storage, keep the M40 busy (one thread block spinning on it is enough).
+- **What that means for a 27B model:** the M40 holds it alone and is fastest on CUDA: a 3,700-token chat in 74 s,
+  against 87 s across both cards with VRAMShare and 91 s through system RAM. llama.cpp's tensor split on Vulkan gained
+  only 2-5 % card to card over system RAM: the M40's computing sets the pace. A llama.cpp build with both backends,
+  the M40 on CUDA and the Arc card on Vulkan, split by layers, read prompts 35 % faster than the M40 alone at the same
+  180 W power limit (89 against 66 tokens per second).
+- **Training** runs across both through VRAMShare's library, but Maxwell has no fast fp16: the M40 alone trains 1,480
+  tokens per second, the Arc card 50,618, so the pair is 20-35 % slower than the Arc card alone. PyTorch's own NCCL
+  fails on the M40.
+- **Not tested:** ComfyUI, vLLM, Strata, FSDP2 with the M40.
+- **CUDA P2P: not possible.** CUDA does not run on Intel cards.
+
+### Tesla M40 behind an X470 chipset + Tesla P100 + Arc B580
+
+The same machine's last layout: its owner moved the Tesla M40 into the slot wired to the X470 chipset (PCIe 2.0 x4,
+about 2 GB/s) and put the Tesla P100 back beside the Arc B580 on the CPU's lanes (2026-12-18). Copy tests only. Every
+number: [the report](../reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100_tesla-m40-24gb-chipset.md).
+
+- **VRAMShare: works between all three cards**, every word checked, the two Teslas included: NVIDIA's driver does not
+  offer CUDA P2P between them on this board (`nvidia-smi topo -p2p r`: `NS`).
+- **Slow card to card.** The M40 reaches the other cards' memory at 1.4-1.6 GB/s, as fast as system RAM through that
+  slot. The Arc B580 and the Tesla P100 write into the M40's memory at 1.66 GB/s but read it at only 0.9. With the
+  Arc card behind the chipset it was the same (read 0.6, write 1.7): on this board, reading the memory of the card
+  behind the chipset is the slow direction, whichever card sits there. llama.cpp's all-reduce through VRAMShare
+  writes, the fast direction.
+- **Put the cards you pair in the CPU slots**, as in the section above.
+- **Not tested:** llama.cpp and PyTorch on this layout, the two Teslas together on the CPU's lanes.
+- **CUDA P2P:** not offered between the two Teslas here (`NS`); not possible with the Arc card (CUDA does not run on
+  Intel cards).
 
 ## Not tested yet
 

@@ -23,7 +23,7 @@ How to set it up: [docs/arc.md](../docs/arc.md).
 | IOMMU | AMD-Vi on; `iommu=pt` set for the tests; each card in its own group (P100 group 10; B580 group 14) |
 | Storage | one 750 GB SATA laptop hard disk (Hitachi `HTS54757`); models read from a USB 3.0 stick |
 | Software | Ubuntu 26.04.1, kernel 7.0.0-48; NVIDIA 580.196.07 (DKMS) with VRAMShare's `nvidia-drm` (`peer_vidmem_dmabuf=1`); B580 on `xe` (DMC 2.6, GuC 70.58.0, HuC 8.2.10), Mesa 26.2.4 (ANV), Level Zero `libze-intel-gpu1` 26.05, oneAPI DPC++ 2026.2; CUDA 12.4 (Ubuntu's) with g++-13; PyTorch 2.14.1+cu126 (P100) and 2.16.0+xpu (B580); llama.cpp `e0c489147` with Cinderella-Man/patches; `xe_nv_peer` loaded for the tests that need it; Secure Boot off |
-| Who, when | a reader's machine ([VRAMShare issue 6](https://github.com/Cinderella-Man/vramshare/issues/6)), lent to me; I ran everything over SSH, 2026-12-17/18. The same machine later with the Arc B580 behind the chipset: [its report](ryzen5-5500_msi-x470-gaming-plus_tesla-p100_arc-b580-chipset.md) |
+| Who, when | a reader's machine ([VRAMShare issue 6](https://github.com/Cinderella-Man/vramshare/issues/6)), lent to me; I ran everything over SSH, 2026-12-17/18. The same machine later with the Arc B580 behind the chipset: [its report](ryzen5-5500_msi-x470-gaming-plus_tesla-p100_arc-b580-chipset.md). Then a Tesla M40 24GB in the Tesla P100's place: [its report](ryzen5-5500_msi-x470-gaming-plus_tesla-m40-24gb_arc-b580.md); the M40 behind the chipset with the Tesla P100 back: [its report](ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100_tesla-m40-24gb-chipset.md) |
 
 ## Result
 
