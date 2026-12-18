@@ -229,7 +229,7 @@ BIOS, and Resizable BAR on if it offers it. Secure Boot off. The NVIDIA driver o
 
    ```bash
    git clone https://github.com/Cinderella-Man/geforce-bar1-resize.git ~/geforce-bar1-resize && cd ~/geforce-bar1-resize
-   git checkout 5033f430c9d0a9728e24386eb310d51e1f1ee8fd
+   git checkout 0fe3e4b2a62fde1dcf1e0c32ebdead6db1d43737
    sudo scripts/geforce-bar1-resize check --vram 24G <card address>      # per card: six "ok" lines and a PLAN line
    sudo ./install.sh --layout off --enable --yes
    sudo sed -i 's/^DRIVER_OPTION=auto$/DRIVER_OPTION=on/' /etc/geforce-bar1-resize.conf
@@ -253,7 +253,7 @@ BIOS, and Resizable BAR on if it offers it. Secure Boot off. The NVIDIA driver o
    ```bash
    sudo apt install pahole build-essential linux-headers-$(uname -r)
    git clone https://github.com/Cinderella-Man/geforce-dynbar1-p2p.git ~/geforce-dynbar1-p2p && cd ~/geforce-dynbar1-p2p
-   git checkout cfcccdcdfaaf35382aaf445d849cee5285ba4913
+   git checkout 35e997e03a2370d24232965a650f8992aa663e60
    patch -p1 < ~/vramshare/scripts/boot/peer-vidmem-dmabuf-615.diff     # -p1 at the root of a driver tree; the 615 file fits 620
    make modules -j"$(nproc)" && (cd kernel-open && sha256sum nvidia*.ko > SHA256SUMS)
    modinfo -p kernel-open/nvidia-drm.ko | grep peer_vidmem_dmabuf      # it must print the option

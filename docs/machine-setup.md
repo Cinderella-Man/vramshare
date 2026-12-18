@@ -162,7 +162,7 @@ here. Pin the reviewed commit:
 cd ~
 git clone https://github.com/Cinderella-Man/geforce-bar1-resize.git
 cd geforce-bar1-resize
-git checkout 5033f430c9d0a9728e24386eb310d51e1f1ee8fd
+git checkout 0fe3e4b2a62fde1dcf1e0c32ebdead6db1d43737
 ```
 
 **Check first, read-only.** One card at a time, with its memory size (`24G` for an RTX 3090, `12G` or `10G` for an

@@ -7,6 +7,10 @@
 
 ## 2026-12-18
 
+- The patched driver's pin in [boot-install.md](docs/boot-install.md) is now `35e997e` (scripts only, the same driver
+  code as `cfcccdc`): its integrity test builds with the newest CUDA toolkit the driver runs, from `/usr/local/cuda`
+  even under `sudo`. geforce-bar1-resize's pin ([machine-setup.md](docs/machine-setup.md), boot-install.md) is now
+  `0fe3e4b`: no note "RMForceStaticBar1=0 verified on 615.71.09 only" on driver 620.73.04.
 - [Arc B580 behind an X470 chipset + Tesla P100](docs/compatibility.md#arc-b580-behind-an-x470-chipset--tesla-p100):
   the lent machine again with the Arc card in the chipset's slot (PCIe 2.0 x4). Both ways still works, every word
   right, but card to card falls to 1.6 GB/s (the Tesla P100 reads the Arc card at 0.6): llama.cpp's tensor split reads
