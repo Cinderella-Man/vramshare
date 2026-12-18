@@ -21,8 +21,9 @@ for n in (1, 4096, 64 << 20, (64 << 20) + 1, 300 << 20):
     t = torch.randint(0, 255, (n,), dtype=torch.uint8, device=dev)
     p = park.empty_like(t)
     s = torch.cuda.Stream(device=dev)
-    park.store(p, t, s)
     w = torch.zeros_like(t)
+    s.wait_stream(torch.cuda.current_stream(dev))  # t made and w zeroed before the copies on s
+    park.store(p, t, s)
     park.fetch([w], [p], s)
     s.synchronize()
     ok = torch.equal(w, t)
@@ -80,6 +81,19 @@ ok = all(int(sums[i]) == int(weights[i % len(weights)].sum()) for i in range(len
 wrong += not ok
 print("3 120 fetches over two streams with compute between: %.2f s, %s" % (time.perf_counter() - t0,
                                                                          "right" if ok else "WRONG"))
+# 4. waiting and not waiting in turn (a program may choose per call): the landing slots pass between the two ways
+mixed = []
+for step in range(60):
+    k = step % len(weights)
+    st, buf = streams[step % 2], bufs[step % 2]
+    st.wait_stream(compute)
+    park.fetch([buf[:weights[k].numel()]], [parked[k]], st, wait=(step % 3 == 0))
+    compute.wait_stream(st)
+    mixed.append(buf[:weights[k].numel()].sum())
+torch.cuda.synchronize()
+ok = all(int(mixed[i]) == int(weights[i % len(weights)].sum()) for i in range(len(mixed)))
+wrong += not ok
+print("4 60 fetches, every third one waiting: %s" % ("right" if ok else "WRONG"))
 for p in parked:
     park.free(p)
 print("left on the NVIDIA card: %d bytes" % park.live())

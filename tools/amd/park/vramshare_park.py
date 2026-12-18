@@ -56,7 +56,7 @@ def _lib():
             lib.vsp_rev_free.argtypes = [ctypes.c_ulonglong]
             lib.vsp_rev_live.restype = ctypes.c_ulonglong
             lib.vsp_rev_vram_free.restype = ctypes.c_ulonglong
-            lib.vsp_rev_fetch_async.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
+            lib.vsp_rev_fetch.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong, ctypes.c_int]
             lib.vsp_rev_store.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
             lib.vsp_rev_card.restype = ctypes.c_char_p
         lib.vsp_card.restype = ctypes.c_char_p
@@ -86,8 +86,14 @@ class Park:
             raise RuntimeError("vramshare_park: " + lib.vsp_error().decode())
         self.card = lib.vsp_card().decode()
         self.push = False
-        # fetch() without waiting for the AMD card's copies (VRAMSHARE_PARK_SYNC=1: the old fetch, which waits)
-        self.fetch_async = hasattr(lib, "vsp_fetch_async") and os.environ.get("VRAMSHARE_PARK_SYNC", "0") != "1"
+        # fetch() waits for the AMD card's copies; VRAMSHARE_PARK_ASYNC=1 returns at once instead. Not the default:
+        # in ComfyUI (RTX 3090 + RX 6800 XT, MiniMax H3) the waiting fetch was 4-6 % faster (11.53 against 12.26 s at
+        # 16 GB of RAM, 11.72 against 12.16 at 12 GB): the stream that waits on the counter holds up other work that
+        # shares its hardware channel, while ComfyUI's thread, which the waiting fetch holds, runs ahead of the card.
+        # fetch(..., wait=False) asks for it per call (ComfyUI-GPU-Offload does when ComfyUI's thread is busy).
+        self.can_fetch_async = hasattr(lib, "vsp_fetch_async")
+        self.fetch_async = (self.can_fetch_async and os.environ.get("VRAMSHARE_PARK_ASYNC", "0") == "1"
+                            and os.environ.get("VRAMSHARE_PARK_SYNC", "0") != "1")
 
     def empty_like(self, t):
         nbytes = t.numel() * t.element_size()
@@ -122,25 +128,26 @@ class Park:
             raise RuntimeError("vramshare_park: push: " + _lib().vsp_error().decode())
         self.push = True
 
-    def fetch(self, dsts, srcs, stream):
+    def fetch(self, dsts, srcs, stream, wait=None):
         """dsts[i] <- srcs[i] (parked), pushed by the AMD card, in order with `stream` (the NVIDIA card's): work queued
-        on `stream` afterwards sees them done. With this library's async fetch it returns at once: the copies out of
-        the landing slots are queued on `stream`, each behind a wait on a counter that a thread of the library writes
-        once the AMD card's copy into that slot is done. An older library, or VRAMSHARE_PARK_SYNC=1, blocks while the
-        AMD card copies."""
+        on `stream` afterwards sees them done. It blocks while the AMD card copies. With wait=False (or
+        VRAMSHARE_PARK_ASYNC=1 and wait=None) it returns at once: the copies out of the landing slots are queued on
+        `stream`, each behind a wait on a counter that a thread of the library writes once the AMD card's copy into
+        that slot is done. Waiting was faster in ComfyUI while its thread had time to spare, not waiting once the
+        thread also read the model file (RTX 3090 + RX 6800 XT, MiniMax H3)."""
         n = len(srcs)
         arr = ctypes.c_ulonglong * n
         d = arr(*[t.data_ptr() for t in dsts])
         s = arr(*[t.data_ptr() for t in srcs])
         z = arr(*[t.numel() * t.element_size() for t in srcs])
         lib = _lib()
-        if self.fetch_async:
+        if self.can_fetch_async and (self.fetch_async if wait is None else not wait):
             if lib.vsp_fetch_async(n, d, s, z, stream.cuda_stream) == 0:
                 return
             err = lib.vsp_error().decode()
             if "stream memory operations" not in err:
                 raise RuntimeError("vramshare_park: fetch: " + err)
-            self.fetch_async = False            # this card or driver cannot: the waiting fetch from now on
+            self.can_fetch_async = self.fetch_async = False   # this card or driver cannot: the waiting fetch from now on
         if lib.vsp_fetch(n, d, s, z, stream.cuda_stream):
             raise RuntimeError("vramshare_park: fetch: " + lib.vsp_error().decode())
 
@@ -241,6 +248,7 @@ class NvPark:
         if lib.vsp_rev_init(hip.encode(), slot_mib):
             raise RuntimeError("vramshare_park: " + lib.vsp_error().decode())
         self.card = lib.vsp_rev_card().decode()
+        self._live = set()
 
     @staticmethod
     def ptr(t):
@@ -261,6 +269,7 @@ class NvPark:
             raise torch.cuda.OutOfMemoryError("vramshare_park: " + _lib().vsp_error().decode())
         ph = torch.empty(t.shape, dtype=t.dtype, device="meta")
         ph._vs_ptr = p
+        self._live.add(p)
         return ph
 
     def enable_push(self, slot_mib=64):
@@ -275,10 +284,13 @@ class NvPark:
         return (n, arr(*[dptr(t) for t in dsts]), arr(*[sptr(t) for t in srcs]),
                 arr(*[t.numel() * t.element_size() for t in srcs]))
 
-    def fetch(self, dsts, srcs, stream):
-        """dsts[i] (the AMD card's tensors) <- srcs[i] (placeholders), in order with `stream`, without waiting."""
+    can_fetch_async = True
+
+    def fetch(self, dsts, srcs, stream, wait=None):
+        """dsts[i] (the AMD card's tensors) <- srcs[i] (placeholders), in order with `stream`: without waiting (the
+        default; VRAMSHARE_PARK_SYNC=1 waits), or as `wait` says."""
         n, d, s, z = self._arrays(dsts, srcs, lambda t: t.data_ptr(), self.ptr)
-        if _lib().vsp_rev_fetch_async(n, d, s, z, stream.cuda_stream):
+        if _lib().vsp_rev_fetch(n, d, s, z, stream.cuda_stream, -1 if wait is None else int(bool(wait))):
             raise RuntimeError("vramshare_park: fetch: " + _lib().vsp_error().decode())
 
     def store(self, dst, src, stream=None):
@@ -289,8 +301,10 @@ class NvPark:
             raise RuntimeError("vramshare_park: store: " + _lib().vsp_error().decode())
 
     def free(self, t):
-        if _lib().vsp_rev_free(self.ptr(t)):
+        p = self.ptr(t)
+        if _lib().vsp_rev_free(p):
             raise RuntimeError("vramshare_park: free: " + _lib().vsp_error().decode())
+        self._live.discard(p)
 
     def live(self):
         return _lib().vsp_rev_live()
@@ -303,4 +317,9 @@ class NvPark:
         return None if v == 2**64 - 1 else v
 
     def reset(self):
+        """Every buffer on the NVIDIA card given back (as Park.reset does on the AMD card); placeholders still held
+        point at nothing after it."""
         torch.cuda.synchronize(self.device)
+        for p in list(self._live):
+            _lib().vsp_rev_free(p)
+        self._live.clear()

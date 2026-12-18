@@ -7,6 +7,8 @@
   4 the same copies while the NVIDIA card computes (fp16 matmuls): do they run beside its kernels?
   5 single frees (a library that has them): every other buffer of step 2 given back, new buffers in their room (the
     room reused, not new pieces), the neighbours and the new ones compared byte by byte
+  6 pushed fetches that wait and fetches that do not, in turn (a library that has both): the landing slots pass
+    between the two ways, every byte compared
 
 usage: python park_test.py [cuda device, default 0] [GiB for step 2, default 3]
 """
@@ -184,4 +186,17 @@ if park.can_free:
           f"their room: pieces grew by {grew >> 20} MiB (0 expected); {bad} wrong so far", flush=True)
 else:
     print("5 single frees: not in this library build", flush=True)
+if park.push and getattr(park, "can_fetch_async", False):
+    side = torch.cuda.Stream(device=dev)
+    srcs, vals = [p for _, p in kept[:6]], [v for v, _ in kept[:6]]
+    outs = [torch.empty_like(p) for p in srcs]
+    for i in range(36):
+        k = i % len(srcs)
+        with torch.cuda.stream(side):
+            outs[k].zero_()
+        park.fetch([outs[k]], [srcs[k]], side, wait=(i % 3 == 0))
+    side.synchronize()
+    w6 = sum(torch.unique(o).tolist() != [v] for o, v in zip(outs, vals))
+    bad += w6
+    print(f"6 36 pushed fetches, every third one waiting: {'right' if w6 == 0 else 'WRONG'}", flush=True)
 print(f"RESULT {'ALL OK' if bad == 0 else 'WRONG'}: {bad} wrong; reserved {park.reserved() / (1 << 30):.1f} GiB", flush=True)

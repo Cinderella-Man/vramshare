@@ -34,9 +34,11 @@
 //                                     through nvidia-drm, HIP reads it through its own import) and HIP's functions,
 //                                     from the libamdhip64 the program loaded; 0 or -1
 //   vsp_rev_alloc(bytes), vsp_rev_free(ptr), vsp_rev_live(), vsp_rev_vram_free()   the NVIDIA card's memory
-//   vsp_rev_fetch_async(n, dst, src, size, s)  dst (AMD card) <- src (NVIDIA card): queued on the HIP stream s behind
-//                                     waits on a counter; a thread of the library copies each chunk into a landing
-//                                     slot (the NVIDIA card writes into the AMD card) and moves the counter
+//   vsp_rev_fetch(n, dst, src, size, s, wait)  dst (AMD card) <- src (NVIDIA card), in order with the HIP stream s.
+//                                     wait 0: queued at once behind waits on a counter; a thread of the library copies
+//                                     each chunk into a landing slot (the NVIDIA card writes into the AMD card) and
+//                                     moves the counter. wait 1: the call writes each slot itself, then queues its
+//                                     copy out. -1: VRAMSHARE_PARK_SYNC=1 waits, else not
 //   vsp_rev_store(n, dst, src, size, s)  dst (NVIDIA card) <- src (AMD card, after the work queued on s): waits
 //   vsp_reserved() (bytes in pieces), vsp_live() (bytes handed out), vsp_card(), vsp_error(), vsp_shutdown()
 //   vsp_vram_free()                   room left in the parking card's video memory: amdgpu's counters for an AMD card,
@@ -660,10 +662,12 @@ void worker_loop() {
     bool ok = !broken;
     if (ok) {
       std::lock_guard<std::mutex> fk(g_fetchMu);  // the AMD card's queue and fence (shared with vsp_fetch)
-      const uint32_t prev = c.seq - g_nslots;   // the slot's previous chunk (or vsp_fetch's last use of the slots)
-      ok = (c.seq >= 2 + g_nslots ? wait_ev(g_chunkEv[prev % kRing], c.seq)
-                                  : wait_ev(g_slotEv[0], c.seq) && wait_ev(g_slotEv[1], c.seq)) &&
-           amd_copy(c.piece, c.off, c.n, (int)(c.seq % g_nslots));
+      // The slot read out: by its previous chunk, and by vsp_fetch's last use of it (slots 0 and 1; a waiting fetch
+      // may have run between two of these).
+      const uint32_t prev = c.seq - g_nslots;
+      const int slot = (int)(c.seq % g_nslots);
+      ok = (c.seq < 2 + g_nslots || wait_ev(g_chunkEv[prev % kRing], c.seq)) &&
+           (slot > 1 || wait_ev(g_slotEv[slot], c.seq)) && amd_copy(c.piece, c.off, c.n, slot);
     }
     // The counter goes on even after an error, so no stream waits for ever (that chunk is then wrong; every later
     // vsp_fetch_async call fails, and the caller learns of it at once).
@@ -960,6 +964,7 @@ struct Hip {  // the few HIP calls, from the libamdhip64 the program loaded (no 
 } g_hip;
 const int kHipD2D = 3, kHipGte = 0;
 bool g_rev = false, g_revRunning = false, g_revBroken = false;
+bool g_revSync = false;         // VRAMSHARE_PARK_SYNC=1: the caller's thread does each chunk (no wait queued on its stream)
 Piece g_rland;                  // 3 slots of the AMD card's video memory: CUDA sees g_rland.ptr, HIP g_rlandHip
 char* g_rlandHip = nullptr;
 volatile uint32_t* g_rcounter = nullptr;  // HIP host memory: the CPU writes it, the AMD card's streams wait on it
@@ -971,7 +976,7 @@ std::deque<RChunk>& g_rChunks = *new std::deque<RChunk>;
 std::mutex& g_rMu = *new std::mutex;
 std::mutex& g_rStoreMu = *new std::mutex;
 std::condition_variable& g_rCv = *new std::condition_variable;
-CUstream g_rStream = nullptr, g_rStoreStream = nullptr;
+CUstream g_rStream = nullptr, g_rStoreStream = nullptr, g_rSyncStream = nullptr;
 std::map<CUdeviceptr, size_t>& g_rLive = *new std::map<CUdeviceptr, size_t>;
 size_t g_rLiveBytes = 0;
 std::string g_revErr;
@@ -1070,7 +1075,8 @@ int vsp_rev_init(const char* hip_lib, int slot_mib) {
   {
     Push on;
     if (!on.ok || cuStreamCreate(&g_rStream, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS ||
-        cuStreamCreate(&g_rStoreStream, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS)
+        cuStreamCreate(&g_rStoreStream, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS ||
+        cuStreamCreate(&g_rSyncStream, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS)
       return fail("cuStreamCreate");
   }
   // A HIP stream waits on the counter until the CPU writes it.
@@ -1088,6 +1094,8 @@ int vsp_rev_init(const char* hip_lib, int slot_mib) {
   g_hip.streamDestroy(s);
   if (early) return fail("the AMD card's stream did not wait on the counter");
   g_rIssued = g_rDone = 1;
+  const char* sy = getenv("VRAMSHARE_PARK_SYNC");
+  g_revSync = sy && *sy == '1';
   g_rev = g_revRunning = true;
   std::thread(rev_worker).detach();
   return 0;
@@ -1132,12 +1140,33 @@ unsigned long long vsp_rev_vram_free(void) {
   return f;
 }
 
-int vsp_rev_fetch_async(int n, const unsigned long long* dst, const unsigned long long* src,
-                        const unsigned long long* size, unsigned long long stream) {
+int vsp_rev_fetch(int n, const unsigned long long* dst, const unsigned long long* src, const unsigned long long* size,
+                  unsigned long long stream, int wait) {
   if (!g_rev) return fail("vsp_rev_init first");
   void* s = (void*)stream;
   std::unique_lock<std::mutex> lk(g_rMu);
   if (g_revBroken) return fail("fetch: " + g_revErr);
+  if (wait < 0 ? g_revSync : wait != 0) {
+    // Waiting: each chunk, once the slot's last copy out is done, the NVIDIA card writes it (the call waits), then the
+    // copy out is queued on the stream. The thread's chunks first (they write the slots too).
+    g_rCv.wait(lk, [] { return g_rDone == g_rIssued; });
+    Push on;
+    if (!on.ok) return fail("no CUDA context");
+    for (int i = 0; i < n; i++)
+      for (size_t done = 0; done < size[i]; done += g_slot) {
+        const size_t len = size[i] - done < g_slot ? size[i] - done : g_slot;
+        const uint32_t seq = g_rIssued + 1;
+        if (seq - 2 >= 2 && g_hip.eventSynchronize(g_rEv[(seq - 2) % kRing]) != 0) return fail("fetch: hipEventSynchronize");
+        if (cuMemcpyAsync(g_rland.ptr + (CUdeviceptr)(seq & 1) * g_slot, (CUdeviceptr)(src[i] + done), len,
+                          g_rSyncStream) != CUDA_SUCCESS || cuStreamSynchronize(g_rSyncStream) != CUDA_SUCCESS)
+          return fail("fetch: the NVIDIA card's copy into the landing buffer");
+        if (g_hip.memcpyAsync((void*)(dst[i] + done), g_rlandHip + (size_t)(seq & 1) * g_slot, len, kHipD2D, s) != 0 ||
+            g_hip.eventRecord(g_rEv[seq % kRing], s) != 0)
+          return fail("fetch: could not queue the copy out of the landing buffer");
+        g_rIssued = g_rDone = seq;
+      }
+    return 0;
+  }
   for (int i = 0; i < n; i++)
     for (size_t done = 0; done < size[i]; done += g_slot) {
       const size_t len = size[i] - done < g_slot ? size[i] - done : g_slot;
