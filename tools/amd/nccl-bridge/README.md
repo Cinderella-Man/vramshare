@@ -221,9 +221,8 @@ Level Zero and runs the same kernels, compiled with SYCL ([`sycl_gpu.h`](sycl_gp
 - **Without an Intel card:** `XCCL_SYCL_DEVICE=cpu` runs the Intel rank's kernels on the processor (Intel's OpenCL CPU
   runtime), against a real NVIDIA rank over host lanes: `RANK=0 build-cuda/xccl_test /tmp/id quick` beside
   `RANK=1 XCCL_SYCL_DEVICE=cpu build-sycl/xccl_test /tmp/id quick`. That runs everything but the Level Zero imports
-  and the Arc card's caches; its speed means nothing. There each block is one work-item: with 256, that runtime
-  (oneAPI 2026.3) let work-item 0 raise a slot's flag before the other work-items had written the slot, in this
-  kernel only (a small kernel of the same shape was fine). `XCCL_SYCL_WG` sets another size.
+  and the Arc card's caches; its speed means nothing. Blocks of 256 work-items, as on the card (`XCCL_SYCL_WG` sets
+  another size).
 - **Tested** on an Arc B580 with a Tesla P100 (PCIe 3.0 x8 each, an AMD Ryzen 5 5500; PyTorch 2.16 XPU and 2.14 CUDA
   in one job): `xccl_test` 1,106 checks right on both cards in every lane mode (host, vram, `XCCL_N2A=vram`, `vram2`),
   `split_test`, DDP training with identical parameters on both cards. All-reduce, rank 0's timing:
