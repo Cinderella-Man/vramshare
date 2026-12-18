@@ -94,6 +94,23 @@ torch.cuda.synchronize()
 ok = all(int(mixed[i]) == int(weights[i % len(weights)].sum()) for i in range(len(mixed)))
 wrong += not ok
 print("4 60 fetches, every third one waiting: %s" % ("right" if ok else "WRONG"))
+# 5. as ComfyUI runs it, in inference mode, where a slice forgets its placeholder: parts passed by address
+with torch.inference_mode():
+    half = parked[0].numel() // 2
+    made_here = park.empty_like(weights[0])       # a placeholder made in inference mode, as ComfyUI makes them
+    try:
+        park.fetch([bufs[0][:half]], [made_here[:half]], streams[0])
+        print("5 a slice in inference mode: accepted (this PyTorch keeps its base)")
+    except ValueError:
+        print("5 a slice in inference mode: refused, as expected (pass its address)")
+    park.free(made_here)
+    dst = torch.empty(half, dtype=weights[0].dtype, device=dev)
+    park.store(park.ptr(parked[0]) + half * weights[0].element_size(), weights[0][:half].clone(), streams[0])
+    park.fetch([dst], [park.ptr(parked[0]) + half * weights[0].element_size()], streams[0], wait=True)
+    torch.cuda.synchronize()
+    ok = torch.equal(dst, weights[0][:half])
+wrong += not ok
+print("5 store and fetch by address in inference mode: %s" % ("right" if ok else "WRONG"))
 for p in parked:
     park.free(p)
 print("left on the NVIDIA card: %d bytes" % park.live())

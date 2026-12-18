@@ -252,7 +252,9 @@ class NvPark:
 
     @staticmethod
     def ptr(t):
-        """The NVIDIA card's address of a placeholder (or of a slice of one from its start), or an int as it is."""
+        """The NVIDIA card's address of a placeholder (or of a slice of one from its start), or an int as it is.
+        Under torch.inference_mode() a slice forgets the tensor it came from: there pass the address
+        (ptr(placeholder) + offset) instead of a slice."""
         if isinstance(t, int):
             return t
         p = getattr(t, "_vs_ptr", None)
@@ -278,25 +280,27 @@ class NvPark:
     def reserve(self, nbytes):
         return False
 
-    def _arrays(self, dsts, srcs, dptr, sptr):
+    def _arrays(self, dsts, srcs, dptr, sptr, sized):
+        """Addresses and sizes; the sizes from `sized`, the AMD card's tensors (placeholders may be addresses)."""
         n = len(srcs)
         arr = ctypes.c_ulonglong * n
         return (n, arr(*[dptr(t) for t in dsts]), arr(*[sptr(t) for t in srcs]),
-                arr(*[t.numel() * t.element_size() for t in srcs]))
+                arr(*[t.numel() * t.element_size() for t in sized]))
 
     can_fetch_async = True
 
     def fetch(self, dsts, srcs, stream, wait=None):
-        """dsts[i] (the AMD card's tensors) <- srcs[i] (placeholders), in order with `stream`: without waiting (the
-        default; VRAMSHARE_PARK_SYNC=1 waits), or as `wait` says."""
-        n, d, s, z = self._arrays(dsts, srcs, lambda t: t.data_ptr(), self.ptr)
+        """dsts[i] (the AMD card's tensors) <- srcs[i] (placeholders or their addresses, dsts[i]'s size), in order
+        with `stream`: without waiting (the default; VRAMSHARE_PARK_SYNC=1 waits), or as `wait` says."""
+        n, d, s, z = self._arrays(dsts, srcs, lambda t: t.data_ptr(), self.ptr, dsts)
         if _lib().vsp_rev_fetch(n, d, s, z, stream.cuda_stream, -1 if wait is None else int(bool(wait))):
             raise RuntimeError("vramshare_park: fetch: " + _lib().vsp_error().decode())
 
     def store(self, dst, src, stream=None):
         """dst (a placeholder) <- src (the AMD card's tensor, after the work queued on `stream`); returns when done."""
         s = stream if stream is not None else torch.cuda.current_stream(self.device)
-        n, d, sp, z = self._arrays([dst], [src.contiguous()], self.ptr, lambda t: t.data_ptr())
+        src = src.contiguous()
+        n, d, sp, z = self._arrays([dst], [src], self.ptr, lambda t: t.data_ptr(), [src])
         if _lib().vsp_rev_store(n, d, sp, z, s.cuda_stream):
             raise RuntimeError("vramshare_park: store: " + _lib().vsp_error().decode())
 
