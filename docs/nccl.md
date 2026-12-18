@@ -162,7 +162,8 @@ drivers 580 (closed) and 615.
 
 `-sm tensor` is llama.cpp's [tensor parallel](glossary.md#tensor-parallel-tensor-split-layer-split) mode: every card
 works on every layer, and the cards exchange results after each one. That exchange is what the fork speeds up. With a
-layer split the cards exchange little, and a faster route gains nothing.
+layer split the cards exchange little, and a faster route gains nothing. Which of the two to use for long prompts and
+for chat: [below](#which-split-for-which-job).
 
 | Setting | What it does |
 |---|---|
@@ -182,6 +183,32 @@ Some machines take one more setting, each in its own section below:
 - **CUDA P2P works on the machine too**:
   [P2P for small calls, read mode for large ones](#with-real-cuda-p2p-too-p2p-for-small-calls-read-mode-for-large-ones).
 - **A Tesla V100 in a chipset slot**: one more setting can protect it ([limits](#limits)).
+
+<a id="which-split-for-which-job"></a>
+### Which split for which job
+
+With two different cards, the faster of llama.cpp's two splits depends on what you do with the model. Layer split,
+llama.cpp's default, gives each card whole layers and moves almost nothing between them. Tensor split (`-sm tensor`)
+gives every card a part of every layer and exchanges after each one: that exchange is what the fork speeds up. `-ts`
+sets each card's share, in the order llama.cpp lists the cards when it starts.
+
+| What you mostly do | Use | RTX 3060 + RTX 3090, `llama-server`, prompt / answer tokens/s |
+|---|---|---|
+| Long prompts: documents, large code, a long chat read back in | layer split (the default); `-ts 5/2` here, a little more on the RTX 3090 than its share of the memory | 1,580 / 28.1 (Qwen3.8-27B Q5_K_S), 1,714 / 20.0 (Q8_0) |
+| Chat: short questions, long answers | `-sm tensor`, the bigger card taking more (`-ts 3/1` here) | through system RAM 761 / 38.8 (Q5_K_S), 796 / 29.9 (Q8_0); over CUDA P2P 910 / 41.4 and 947 / 31.5 |
+
+- Long prompts: layer split read them 1.7-1.8 times as fast as tensor split over CUDA P2P, and 2.1 times as fast as
+  tensor split through system RAM.
+- Chat: tensor split answered 38-57 % faster than layer split, through system RAM as well as over CUDA P2P.
+- **Not the even split.** `-sm tensor` without `-ts` splits evenly; on this pair that was the slowest tensor split.
+- **A model that fits your bigger card** may run as well there alone (`CUDA_VISIBLE_DEVICES=0`): the RTX 3090 alone
+  answered at 39.0 tokens/s and read prompts at 1,350, faster than any tensor split.
+- One load has one split: a chat server takes the chat row, a batch job over long documents the other.
+- Measured by me on one pair: an RTX 3060 on CPU lanes and an RTX 3090 behind a B550 chipset at PCIe 3.0 x4, CUDA P2P
+  from the P2P guide's patched driver, a 7,714-token request, a `q8_0` cache, NVIDIA's NCCL 2.32.6. The route through
+  system RAM is the one VRAMShare replaces; VRAMShare itself was not run on this pair. Another pair moves the numbers:
+  time both splits with your own model. Every ratio and prompt length:
+  [the P2P guide's report](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060_rtx3090-chipset.md#which-split-for-which-job).
 
 <a id="faster-llamacpp-drmshares-tensor-parallel-changes"></a>
 ### Faster: llama.cpp-vramshare's tensor-parallel changes
