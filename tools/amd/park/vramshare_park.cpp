@@ -20,10 +20,18 @@
 //   vsp_push_init(slot_mib)           the AMD card writes instead of the NVIDIA card reading (below); 0 or -1
 //   vsp_fetch(n, dst, src, size, s)   n copies from parked memory into the NVIDIA card's dst pointers, pushed by the
 //                                     AMD card; returns once the last one is queued on the NVIDIA card's stream s
+//   vsp_reserve(bytes)                makes pieces in a thread of its own until `bytes` are reserved (or the card is
+//                                     full), so later vsp_alloc calls find room instead of making a piece each; 0
+//   vsp_reserving()                   1 while that thread runs
 //   vsp_reserved() (bytes in pieces), vsp_live() (bytes handed out), vsp_card(), vsp_error(), vsp_shutdown()
-//   vsp_vram_free()                   room left on the parking card (Vulkan's memory budget), ~0 if unknown
+//   vsp_vram_free()                   room left in the parking card's video memory: amdgpu's counters for an AMD card,
+//                                     else Vulkan's memory budget; ~0 if unknown
 // Pieces: 1 GiB (VRAMSHARE_PARK_PIECE_MIB, under 4096: NVIDIA's driver imports only dma-bufs under 4 GiB); a larger
-// request gets a piece of its own.
+// request gets a piece of its own. Only video memory: when an AMD card's video memory is full, amdgpu puts a new
+// buffer in system RAM instead (GTT) without an error, so each piece is checked against amdgpu's counters before and
+// after it is made, and refused if it would not be, or is not, in video memory (an RX 6800 XT took 15 of its 16 GiB;
+// the 16th piece and every later one went to system RAM until this check). VRAMSHARE_PARK_ALLOW_SYSTEM_RAM=1 turns
+// the check off.
 //
 // Push: an NVIDIA card reads another card's memory slowly where reads cross a chipset (an RTX 3060 read an RX 6800 XT
 // behind the chipset at 0.6-1.0 GiB/s, while writes into it ran at 2.8). With vsp_push_init the AMD card's own copy
@@ -44,12 +52,15 @@
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 
+#include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <condition_variable>
 #include <deque>
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -80,6 +91,12 @@ CUcontext g_ctx = nullptr;
 VkInstance g_inst = VK_NULL_HANDLE;
 VkPhysicalDevice g_pd = VK_NULL_HANDLE;
 bool g_budget = false;  // VK_EXT_memory_budget on the parking card (vsp_vram_free)
+std::string g_sysfs;    // the parking card's /sys/bus/pci/devices/... when it has amdgpu's mem_info_vram_* files
+bool g_allowRam = false;  // VRAMSHARE_PARK_ALLOW_SYSTEM_RAM=1: no check that a piece is in video memory
+std::mutex g_pieceMu;   // one piece made at a time (the video memory counters are read around each)
+std::condition_variable g_cv;  // a piece was added, or the reserve thread stopped (with g_mu)
+std::atomic<bool> g_resStop{false}, g_resRunning{false};  // the reserve thread (detached: nothing to join at exit)
+size_t g_resTarget = 0;
 VkDevice g_vk = VK_NULL_HANDLE;
 VkPhysicalDeviceMemoryProperties g_mp{};
 PFN_vkGetMemoryFdKHR g_getFd = nullptr;
@@ -133,6 +150,39 @@ std::string render_node(CUdevice dev) {
   return found;
 }
 
+// One of the parking card's amdgpu counters (bytes), ~0 if it has none.
+size_t sysfs_bytes(const char* name) {
+  if (g_sysfs.empty()) return ~(size_t)0;
+  FILE* f = fopen((g_sysfs + "/" + name).c_str(), "r");
+  if (!f) return ~(size_t)0;
+  unsigned long long v = 0;
+  const bool ok = fscanf(f, "%llu", &v) == 1;
+  fclose(f);
+  return ok ? (size_t)v : ~(size_t)0;
+}
+
+size_t budget_free() {
+  if (!g_pd || !g_budget) return ~(size_t)0;
+  VkPhysicalDeviceMemoryBudgetPropertiesEXT b{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+  VkPhysicalDeviceMemoryProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+  p2.pNext = &b;
+  vkGetPhysicalDeviceMemoryProperties2(g_pd, &p2);
+  int heap = -1;
+  for (uint32_t i = 0; i < p2.memoryProperties.memoryHeapCount; i++)
+    if ((p2.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+        (heap < 0 || p2.memoryProperties.memoryHeaps[i].size > p2.memoryProperties.memoryHeaps[heap].size))
+      heap = (int)i;
+  if (heap < 0) return ~(size_t)0;
+  return b.heapBudget[heap] > b.heapUsage[heap] ? (size_t)(b.heapBudget[heap] - b.heapUsage[heap]) : 0;
+}
+
+// Room left in the parking card's video memory: amdgpu's counters, else Vulkan's budget, else ~0 (unknown).
+size_t vram_room() {
+  const size_t total = sysfs_bytes("mem_info_vram_total"), used = sysfs_bytes("mem_info_vram_used");
+  if (total != ~(size_t)0 && used != ~(size_t)0) return total > used ? total - used : 0;
+  return budget_free();
+}
+
 void release(Piece& p) {
   {
     Push on;
@@ -147,7 +197,7 @@ void release(Piece& p) {
 }
 
 // A new piece of `size` bytes of the AMD card's video memory, mapped into the NVIDIA card's CUDA.
-bool new_piece(size_t size, Piece& p) {
+bool new_piece(size_t size, Piece& p, std::string& err) {
   p = Piece{};
   VkExternalMemoryBufferCreateInfo eb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
   eb.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
@@ -155,7 +205,7 @@ bool new_piece(size_t size, Piece& p) {
   bi.pNext = &eb;
   bi.size = size;
   bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-  if (vkCreateBuffer(g_vk, &bi, nullptr, &p.buf) != VK_SUCCESS) { g_err = "vkCreateBuffer"; return false; }
+  if (vkCreateBuffer(g_vk, &bi, nullptr, &p.buf) != VK_SUCCESS) { err = "vkCreateBuffer"; return false; }
   VkMemoryRequirements req;
   vkGetBufferMemoryRequirements(g_vk, p.buf, &req);
   // device-local memory the CPU cannot map first (the card's whole memory), then any device-local
@@ -168,7 +218,7 @@ bool new_piece(size_t size, Piece& p) {
       type = i;
       break;
     }
-  if (type == UINT32_MAX) { g_err = "no device-local memory type"; release(p); return false; }
+  if (type == UINT32_MAX) { err = "no device-local memory type"; release(p); return false; }
   VkMemoryDedicatedAllocateInfo ded{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
   ded.buffer = p.buf;
   VkExportMemoryAllocateInfo ex{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
@@ -178,20 +228,37 @@ bool new_piece(size_t size, Piece& p) {
   mai.pNext = &ex;
   mai.allocationSize = req.size;
   mai.memoryTypeIndex = type;
-  if (vkAllocateMemory(g_vk, &mai, nullptr, &p.mem) != VK_SUCCESS) { g_err = "the AMD card has no room for another piece"; release(p); return false; }
+  // Video memory only: refused when amdgpu's counters (or Vulkan's budget) say it does not fit, and freed again when
+  // the counters show it went to system RAM after all (amdgpu does that silently when video memory is full).
+  const size_t room = g_allowRam ? ~(size_t)0 : vram_room();
+  if (room != ~(size_t)0 && room < req.size) {
+    err = "the AMD card's video memory is full (" + std::to_string(room >> 20) + " MiB left)";
+    release(p);
+    return false;
+  }
+  const size_t usedBefore = g_allowRam ? ~(size_t)0 : sysfs_bytes("mem_info_vram_used");
+  if (vkAllocateMemory(g_vk, &mai, nullptr, &p.mem) != VK_SUCCESS) { err = "the AMD card has no room for another piece"; release(p); return false; }
+  if (usedBefore != ~(size_t)0) {
+    const size_t usedAfter = sysfs_bytes("mem_info_vram_used");
+    if (usedAfter == ~(size_t)0 || usedAfter < usedBefore + req.size / 2) {
+      err = "the AMD card's video memory is full (amdgpu put the piece in system RAM)";
+      release(p);
+      return false;
+    }
+  }
   vkBindBufferMemory(g_vk, p.buf, p.mem, 0);
   VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
   gi.memory = p.mem;
   gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
   int dmabuf = -1;
-  if (g_getFd(g_vk, &gi, &dmabuf) != VK_SUCCESS || dmabuf < 0) { g_err = "vkGetMemoryFdKHR"; release(p); return false; }
+  if (g_getFd(g_vk, &gi, &dmabuf) != VK_SUCCESS || dmabuf < 0) { err = "vkGetMemoryFdKHR"; release(p); return false; }
   p.size = (size_t)lseek(dmabuf, 0, SEEK_END);
-  if (p.size >= (4ull << 30)) { close(dmabuf); g_err = "a piece of 4 GiB or more (NVIDIA imports only smaller dma-bufs)"; release(p); return false; }
+  if (p.size >= (4ull << 30)) { close(dmabuf); err = "a piece of 4 GiB or more (NVIDIA imports only smaller dma-bufs)"; release(p); return false; }
   p.renderFd = open(g_node.c_str(), O_RDWR | O_CLOEXEC);
   PrimeHandle ph{0, 0, dmabuf};
   if (p.renderFd < 0 || ioctl(p.renderFd, VSP_IOCTL_PRIME_FD_TO_HANDLE, &ph) < 0) {
     close(dmabuf);
-    g_err = "the NVIDIA card's nvidia-drm did not import the dma-buf (" + g_node + ": " + strerror(errno) + ")";
+    err = "the NVIDIA card's nvidia-drm did not import the dma-buf (" + g_node + ": " + strerror(errno) + ")";
     release(p);
     return false;
   }
@@ -202,7 +269,7 @@ bool new_piece(size_t size, Piece& p) {
   ExportDmabufMemory ep{ph.handle, 0, (uint64_t)(uintptr_t)&kp, sizeof kp};
   if (xfd < 0 || ioctl(p.renderFd, VSP_IOCTL_NV_EXPORT_DMABUF_MEMORY, &ep) < 0) {
     if (xfd >= 0) close(xfd);
-    g_err = std::string("NVIDIA_GEM_EXPORT_DMABUF_MEMORY: ") + strerror(errno);
+    err = std::string("NVIDIA_GEM_EXPORT_DMABUF_MEMORY: ") + strerror(errno);
     release(p);
     return false;
   }
@@ -213,12 +280,12 @@ bool new_piece(size_t size, Piece& p) {
   d.handle.fd = xfd;  // CUDA's on success
   d.size = p.size;
   CUresult r = on.ok ? cuImportExternalMemory(&p.ext, &d) : CUDA_ERROR_INVALID_CONTEXT;
-  if (r != CUDA_SUCCESS) { close(xfd); g_err = "cuImportExternalMemory " + std::to_string((int)r); release(p); return false; }
+  if (r != CUDA_SUCCESS) { close(xfd); err = "cuImportExternalMemory " + std::to_string((int)r); release(p); return false; }
   CUDA_EXTERNAL_MEMORY_BUFFER_DESC bd;
   memset(&bd, 0, sizeof bd);
   bd.size = p.size;
   r = cuExternalMemoryGetMappedBuffer(&p.ptr, p.ext, &bd);
-  if (r != CUDA_SUCCESS) { g_err = "cuExternalMemoryGetMappedBuffer " + std::to_string((int)r); release(p); return false; }
+  if (r != CUDA_SUCCESS) { err = "cuExternalMemoryGetMappedBuffer " + std::to_string((int)r); release(p); return false; }
   return true;
 }
 
@@ -440,6 +507,19 @@ int vsp_init(int cuda_ordinal, int vk_index) {
     if (seen++ == (vk_index < 0 ? 0 : vk_index)) { g_pd = pd; g_name = p.deviceName; break; }
   }
   if (!g_pd) return fail("no AMD or Intel Arc Vulkan device " + std::to_string(vk_index < 0 ? 0 : vk_index));
+  {  // its amdgpu counters, found by its PCI address
+    VkPhysicalDevicePCIBusInfoPropertiesEXT pci{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT};
+    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    p2.pNext = &pci;
+    vkGetPhysicalDeviceProperties2(g_pd, &p2);
+    char path[128];
+    snprintf(path, sizeof path, "/sys/bus/pci/devices/%04x:%02x:%02x.%x", pci.pciDomain, pci.pciBus, pci.pciDevice,
+             pci.pciFunction);
+    g_sysfs = path;
+    if (access((g_sysfs + "/mem_info_vram_used").c_str(), R_OK) != 0) g_sysfs.clear();
+  }
+  const char* ar = getenv("VRAMSHARE_PARK_ALLOW_SYSTEM_RAM");
+  g_allowRam = ar && *ar == '1';
   vkGetPhysicalDeviceMemoryProperties(g_pd, &g_mp);
   uint32_t nq = 0;
   vkGetPhysicalDeviceQueueFamilyProperties(g_pd, &nq, nullptr);
@@ -466,19 +546,93 @@ int vsp_init(int cuda_ordinal, int vk_index) {
   return 0;
 }
 
-unsigned long long vsp_alloc(unsigned long long bytes) {
+}  // extern "C"
+
+namespace {
+
+// Stops the reserve thread and waits until it has (g_mu not held).
+void stop_reserve() {
+  std::unique_lock<std::mutex> lk(g_mu);
+  g_resStop = true;
+  g_cv.wait(lk, [] { return !g_resRunning; });
+  g_resStop = false;
+}
+
+size_t reserved_locked() {
+  size_t t = 0;
+  for (auto& p : g_pieces) t += p.size;
+  return t;
+}
+
+void reserve_loop() {
+  for (;;) {
+    {
+      std::lock_guard<std::mutex> lk(g_mu);
+      if (g_resStop || reserved_locked() >= g_resTarget) break;
+    }
+    Piece p;
+    std::string err;
+    bool ok;
+    {
+      std::lock_guard<std::mutex> pk(g_pieceMu);
+      ok = new_piece(g_piece, p, err);
+    }
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (!ok) { g_err = err; break; }  // the card is full (or a piece failed): what is reserved stays
+    g_pieces.push_back(p);
+    g_cv.notify_all();
+  }
   std::lock_guard<std::mutex> lk(g_mu);
+  g_resRunning = false;
+  g_cv.notify_all();
+}
+
+}  // namespace
+
+extern "C" {
+
+unsigned long long vsp_alloc(unsigned long long bytes) {
   if (!g_vk || bytes == 0) return 0;
   const size_t want = ((size_t)bytes + 255) & ~(size_t)255;
-  for (auto& p : g_pieces)  // room in a piece already made, freed buffers included
-    if (CUdeviceptr r = take(p, want)) { g_live[r] = want; return (unsigned long long)r; }
-  Piece p;
-  if (!new_piece(want > g_piece ? want : g_piece, p)) return 0;  // a larger request gets a piece of its own
-  p.used = want;
-  g_pieces.push_back(p);
-  g_live[p.ptr] = want;
-  return (unsigned long long)p.ptr;
+  for (;;) {
+    {
+      std::unique_lock<std::mutex> lk(g_mu);
+      for (auto& p : g_pieces)  // room in a piece already made, freed buffers included
+        if (CUdeviceptr r = take(p, want)) { g_live[r] = want; return (unsigned long long)r; }
+      if (g_resRunning && want <= g_piece) {  // the reserve thread is making pieces: wait for its next one
+        const size_t n = g_pieces.size();
+        g_cv.wait(lk, [&] { return g_pieces.size() != n || !g_resRunning; });
+        continue;
+      }
+    }
+    Piece p;
+    std::string err;
+    bool ok;
+    {
+      std::lock_guard<std::mutex> pk(g_pieceMu);
+      ok = new_piece(want > g_piece ? want : g_piece, p, err);  // a larger request gets a piece of its own
+    }
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (!ok) { g_err = err; return 0; }
+    p.used = want;
+    g_pieces.push_back(p);
+    g_live[p.ptr] = want;
+    g_cv.notify_all();
+    return (unsigned long long)p.ptr;
+  }
 }
+
+int vsp_reserve(unsigned long long bytes) {
+  if (!g_vk) return fail("vsp_init first");
+  std::lock_guard<std::mutex> lk(g_mu);
+  g_resTarget = (size_t)bytes;
+  if (g_resRunning) return 0;  // the running thread reads the new target
+  g_resRunning = true;
+  std::thread(reserve_loop).detach();
+  return 0;
+}
+
+int vsp_reserving(void) { return g_resRunning ? 1 : 0; }
 
 int vsp_free(unsigned long long ptr) {
   std::lock_guard<std::mutex> lk(g_mu);
@@ -526,6 +680,7 @@ int vsp_copy(unsigned long long dst, unsigned long long src, unsigned long long 
 }
 
 void vsp_reset(void) {
+  stop_reserve();
   std::lock_guard<std::mutex> lk(g_mu);
   for (auto& p : g_pieces) release(p);
   g_pieces.clear();
@@ -571,32 +726,22 @@ int vsp_fetch(int n, const unsigned long long* dst, const unsigned long long* sr
 
 unsigned long long vsp_reserved(void) {
   std::lock_guard<std::mutex> lk(g_mu);
-  size_t t = 0;
-  for (auto& p : g_pieces) t += p.size;
-  return t;
+  return reserved_locked();
 }
 
-// Bytes this process may still take of the parking card's largest device-local heap: the driver's memory budget minus
-// what the process holds there (VK_EXT_memory_budget; the pieces count as held). ~0 when the driver has no budget.
+// Room left in the parking card's video memory: amdgpu's counters for an AMD card (every process's use counted), else
+// Vulkan's memory budget (VK_EXT_memory_budget; an Intel Arc card); ~0 when neither can say.
 unsigned long long vsp_vram_free(void) {
-  if (!g_pd || !g_budget) return ~0ULL;
-  VkPhysicalDeviceMemoryBudgetPropertiesEXT b{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
-  VkPhysicalDeviceMemoryProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
-  p2.pNext = &b;
-  vkGetPhysicalDeviceMemoryProperties2(g_pd, &p2);
-  int heap = -1;
-  for (uint32_t i = 0; i < p2.memoryProperties.memoryHeapCount; i++)
-    if ((p2.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
-        (heap < 0 || p2.memoryProperties.memoryHeaps[i].size > p2.memoryProperties.memoryHeaps[heap].size))
-      heap = (int)i;
-  if (heap < 0) return ~0ULL;
-  return b.heapBudget[heap] > b.heapUsage[heap] ? b.heapBudget[heap] - b.heapUsage[heap] : 0;
+  if (!g_pd) return ~0ULL;
+  const size_t r = vram_room();
+  return r == ~(size_t)0 ? ~0ULL : (unsigned long long)r;
 }
 
 const char* vsp_card(void) { return g_name.c_str(); }
 const char* vsp_error(void) { return g_err.c_str(); }
 
 void vsp_shutdown(void) {
+  stop_reserve();
   std::lock_guard<std::mutex> lk(g_mu);
   for (auto& p : g_pieces) release(p);
   g_pieces.clear();

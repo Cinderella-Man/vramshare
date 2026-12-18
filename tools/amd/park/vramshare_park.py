@@ -11,7 +11,10 @@ to this file, see vramshare_park.cpp) and amdgpu_nv_peer loaded (docs/amd.md).
                                             # into the NVIDIA card (faster where reads cross a chipset)
 
 Parked memory is kept until free(t), reset() or the end of the process. free(t) gives one buffer back (later ones
-reuse its room; wait for the copies that use it first); reset() gives back everything at once.
+reuse its room; wait for the copies that use it first); reset() gives back everything at once. reserve(n) makes the
+memory ahead, in a thread of its own (a piece takes ~90 ms per GiB), so the first copies do not wait for it. Only the
+card's video memory is used: when it is full, empty_like() raises OutOfMemoryError (amdgpu would otherwise put the
+memory in system RAM without saying so).
 """
 import ctypes
 import os
@@ -41,6 +44,8 @@ def _lib():
         if hasattr(lib, "vsp_free"):  # a library built before per-buffer free has neither
             lib.vsp_free.argtypes = [ctypes.c_ulonglong]
             lib.vsp_live.restype = ctypes.c_ulonglong
+        if hasattr(lib, "vsp_reserve"):  # nor before pieces made ahead
+            lib.vsp_reserve.argtypes = [ctypes.c_ulonglong]
         lib.vsp_card.restype = ctypes.c_char_p
         lib.vsp_error.restype = ctypes.c_char_p
         _LIB = lib
@@ -113,6 +118,22 @@ class Park:
         z = arr(*[t.numel() * t.element_size() for t in srcs])
         if _lib().vsp_fetch(n, d, s, z, stream.cuda_stream):
             raise RuntimeError("vramshare_park: fetch: " + _lib().vsp_error().decode())
+
+    def reserve(self, nbytes):
+        """Make pieces up to `nbytes` in all, in the background (stops early when the card's video memory is full).
+        Returns False when this library cannot (an older build): then pieces are made when needed."""
+        lib = _lib()
+        if not hasattr(lib, "vsp_reserve"):
+            return False
+        if lib.vsp_reserve(int(nbytes)):
+            raise RuntimeError("vramshare_park: reserve: " + lib.vsp_error().decode())
+        return True
+
+    @property
+    def reserving(self):
+        """True while reserve()'s thread is still making pieces."""
+        lib = _lib()
+        return bool(hasattr(lib, "vsp_reserving") and lib.vsp_reserving())
 
     @property
     def can_free(self):
