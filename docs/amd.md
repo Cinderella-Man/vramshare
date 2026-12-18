@@ -620,10 +620,12 @@ the rest.
    It parks tensors of odd sizes and 2 GiB on the first NVIDIA card, copies them back into the AMD card and compares
    every byte, the way ComfyUI does it (two streams taking turns, compute between), then in PyTorch's inference mode.
    Expected: `RESULT ALL OK` and a line like `2 NVIDIA -> AMD, 2 GiB: 13.03 GB/s; the caller's thread held 0.2 ms`.
-   `VRAMSHARE_PARK_NVIDIA=1` picks the second NVIDIA card.
+   `VRAMSHARE_PARK_NVIDIA=1` picks the second NVIDIA card. With two NVIDIA cards, `NVPARK_TEST_SECOND=1` also parks on
+   the second one at the same time (step 6 of the test).
 2. **Use it in ComfyUI.** ComfyUI-GPU-Offload 0.4.0 or later picks the NVIDIA card by itself when ComfyUI runs on
-   ROCm: `GPU_OFFLOAD_AMD=~/vramshare/tools/amd/park python main.py`. Expected in ComfyUI's log: `through VRAMShare:
-   NVIDIA GeForce RTX 3090 (it writes into the working card) -> cuda:0 at 13.0 GB/s`.
+   ROCm (0.4.1 or later: every NVIDIA card, each timed on its own): `GPU_OFFLOAD_AMD=~/vramshare/tools/amd/park
+   python main.py`. Expected in ComfyUI's log: `through VRAMShare: NVIDIA GeForce RTX 3090 (it writes into the
+   working card) -> cuda:0 at 13.0 GB/s`.
 
 <a id="done-before"></a>
 ## Has this been done before?
@@ -672,7 +674,9 @@ Under ROCm, `NvPark(device)` does the same the other way round: `empty_like(t)` 
 tensor) whose memory is on the NVIDIA card, `store(placeholder, tensor, stream)` fills it, `fetch(dsts, placeholders,
 stream, wait=None)` copies back into the AMD card (queued by default, `VRAMSHARE_PARK_SYNC=1` waits), `free()` gives it
 back. In `torch.inference_mode()` a slice of a placeholder forgets where it came from: pass `ptr(placeholder) + offset`
-there instead.
+there instead. Two NVIDIA cards (or more): one `NvPark(device, nvidia_index=n)` each. The library keeps one NVIDIA card
+per loaded copy, so `vramshare_park.py` loads a copy of `libvramshare_park.so` for each further card (192 MiB of
+landing buffer each in the AMD card's video memory).
 
 <a id="how-it-works"></a>
 ## How it works, briefly

@@ -7,6 +7,14 @@
 
 ## 2026-12-18
 
+- **The park library parks on two NVIDIA cards (or more) at once** for a program on an AMD card: one `NvPark` per
+  card, `NvPark(dev, nvidia_index=n)`. The library keeps one NVIDIA card per process, so each further card gets its
+  own copy of `libvramshare_park.so`, loaded from a temporary path. Checked with `nvpark_test.py`'s new step 6
+  (`NVPARK_TEST_SECOND=<n>`) on an RX 6800 XT with two RTX 3090s: eight 256 MiB buffers on alternating cards, read
+  back three times, right; 1 GiB from the 3090 on CPU lanes at 13.0 GB/s, from the one behind the chipset at 6.6,
+  both at once 12.9 in all; ComfyUI-GPU-Offload kept weights on both. Its step 5 (by address in inference mode)
+  failed on its own race: it made the data on one stream and told `store()` to wait on another; the test now passes
+  the stream that made the data.
 - Two new reports, the reader's machine lent to me for issue 6 (a Ryzen 5 5500 on an MSI X470 GAMING PLUS):
   [Arc B580 + Tesla P100 in the CPU slots](reports/ryzen5-5500_msi-x470-gaming-plus_arc-b580_tesla-p100.md) and
   [the Arc B580 behind the chipset](reports/ryzen5-5500_msi-x470-gaming-plus_tesla-p100_arc-b580-chipset.md): every

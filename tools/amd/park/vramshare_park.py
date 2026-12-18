@@ -22,47 +22,76 @@ import os
 import torch
 
 _LIB = None
+_NV_LIBS = {}   # NVIDIA card index -> the library NvPark uses for it (one card per loaded copy, see _lib_for_nvidia)
+
+
+def _path():
+    return os.environ.get("VRAMSHARE_PARK_LIB") or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                "libvramshare_park.so")
 
 
 def _lib():
     global _LIB
     if _LIB is None:
-        path = os.environ.get("VRAMSHARE_PARK_LIB") or os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                                     "libvramshare_park.so")
-        lib = ctypes.CDLL(path)
-        lib.vsp_init.argtypes = [ctypes.c_int, ctypes.c_int]
-        lib.vsp_alloc.restype = ctypes.c_ulonglong
-        lib.vsp_alloc.argtypes = [ctypes.c_ulonglong]
-        lib.vsp_copy.argtypes = [ctypes.c_ulonglong] * 4
-        lib.vsp_reserved.restype = ctypes.c_ulonglong
-        if hasattr(lib, "vsp_vram_free"):  # a library built before it has none
-            lib.vsp_vram_free.restype = ctypes.c_ulonglong
-        if hasattr(lib, "vsp_push_init"):  # a library built before push has neither
-            lib.vsp_push_init.argtypes = [ctypes.c_int]
-            ull_p = ctypes.POINTER(ctypes.c_ulonglong)
-            lib.vsp_fetch.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
-            if hasattr(lib, "vsp_fetch_async"):
-                lib.vsp_fetch_async.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
-        if hasattr(lib, "vsp_free"):  # a library built before per-buffer free has neither
-            lib.vsp_free.argtypes = [ctypes.c_ulonglong]
-            lib.vsp_live.restype = ctypes.c_ulonglong
-        if hasattr(lib, "vsp_reserve"):  # nor before pieces made ahead
-            lib.vsp_reserve.argtypes = [ctypes.c_ulonglong]
-        if hasattr(lib, "vsp_rev_init"):  # the other way round (a program on the AMD card)
-            ull_p = ctypes.POINTER(ctypes.c_ulonglong)
-            lib.vsp_rev_init.argtypes = [ctypes.c_char_p, ctypes.c_int]
-            lib.vsp_rev_alloc.restype = ctypes.c_ulonglong
-            lib.vsp_rev_alloc.argtypes = [ctypes.c_ulonglong]
-            lib.vsp_rev_free.argtypes = [ctypes.c_ulonglong]
-            lib.vsp_rev_live.restype = ctypes.c_ulonglong
-            lib.vsp_rev_vram_free.restype = ctypes.c_ulonglong
-            lib.vsp_rev_fetch.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong, ctypes.c_int]
-            lib.vsp_rev_store.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
-            lib.vsp_rev_card.restype = ctypes.c_char_p
-        lib.vsp_card.restype = ctypes.c_char_p
-        lib.vsp_error.restype = ctypes.c_char_p
-        _LIB = lib
+        _LIB = _setup(ctypes.CDLL(_path()))
     return _LIB
+
+
+def _lib_for_nvidia(index):
+    """The library for NvPark on NVIDIA card `index`. The library holds one NVIDIA card per process (its state is
+    global), so each further card gets a copy of it loaded from another path, which has state of its own: a program
+    on the AMD card can park on two NVIDIA cards (or more) at once."""
+    if index in _NV_LIBS:
+        return _NV_LIBS[index]
+    if not _NV_LIBS:
+        lib = _lib()
+    else:
+        import shutil
+        import tempfile
+        fd, path = tempfile.mkstemp(prefix="libvramshare_park_nvidia%d_" % index, suffix=".so")
+        os.close(fd)
+        try:
+            shutil.copyfile(_path(), path)
+            lib = _setup(ctypes.CDLL(path))
+        finally:
+            os.unlink(path)              # stays loaded
+    _NV_LIBS[index] = lib
+    return lib
+
+
+def _setup(lib):
+    lib.vsp_init.argtypes = [ctypes.c_int, ctypes.c_int]
+    lib.vsp_alloc.restype = ctypes.c_ulonglong
+    lib.vsp_alloc.argtypes = [ctypes.c_ulonglong]
+    lib.vsp_copy.argtypes = [ctypes.c_ulonglong] * 4
+    lib.vsp_reserved.restype = ctypes.c_ulonglong
+    if hasattr(lib, "vsp_vram_free"):  # a library built before it has none
+        lib.vsp_vram_free.restype = ctypes.c_ulonglong
+    if hasattr(lib, "vsp_push_init"):  # a library built before push has neither
+        lib.vsp_push_init.argtypes = [ctypes.c_int]
+        ull_p = ctypes.POINTER(ctypes.c_ulonglong)
+        lib.vsp_fetch.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
+        if hasattr(lib, "vsp_fetch_async"):
+            lib.vsp_fetch_async.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
+    if hasattr(lib, "vsp_free"):  # a library built before per-buffer free has neither
+        lib.vsp_free.argtypes = [ctypes.c_ulonglong]
+        lib.vsp_live.restype = ctypes.c_ulonglong
+    if hasattr(lib, "vsp_reserve"):  # nor before pieces made ahead
+        lib.vsp_reserve.argtypes = [ctypes.c_ulonglong]
+    if hasattr(lib, "vsp_rev_init"):  # the other way round (a program on the AMD card)
+        ull_p = ctypes.POINTER(ctypes.c_ulonglong)
+        lib.vsp_rev_init.argtypes = [ctypes.c_char_p, ctypes.c_int]
+        lib.vsp_rev_alloc.restype = ctypes.c_ulonglong
+        lib.vsp_rev_alloc.argtypes = [ctypes.c_ulonglong]
+        lib.vsp_rev_free.argtypes = [ctypes.c_ulonglong]
+        lib.vsp_rev_live.restype = ctypes.c_ulonglong
+        lib.vsp_rev_vram_free.restype = ctypes.c_ulonglong
+        lib.vsp_rev_fetch.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong, ctypes.c_int]
+        lib.vsp_rev_store.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
+        lib.vsp_rev_card.restype = ctypes.c_char_p
+    lib.vsp_card.restype = ctypes.c_char_p
+    lib.vsp_error.restype = ctypes.c_char_p
+    return lib
 
 
 class _Memory:
@@ -224,6 +253,9 @@ class NvPark:
         p = park.empty_like(t)                   # room for t on the NVIDIA card
         park.store(p, t, stream)
         park.fetch([w], [p], stream)             # w <- p
+
+    Two NVIDIA cards (or more): one NvPark each, NvPark(dev, nvidia_index=n); each holds its buffers on its own card
+    (the library is loaded once per card) and they can be used at the same time.
     """
 
     reverse = True
@@ -240,7 +272,8 @@ class NvPark:
             raise RuntimeError("vramshare_park: PyTorch's libamdhip64 not found")
         os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")    # NVIDIA cards numbered as nvidia-smi does
         index = int(os.environ.get("VRAMSHARE_PARK_NVIDIA", "0")) if nvidia_index is None else nvidia_index
-        lib = _lib()
+        lib = _lib_for_nvidia(index)
+        self._l, self.index = lib, index
         if not hasattr(lib, "vsp_rev_init"):
             raise RuntimeError("vramshare_park: this libvramshare_park.so cannot park on an NVIDIA card (rebuild it)")
         if lib.vsp_init(index, int(os.environ.get("VRAMSHARE_PARK_AMD", "0"))):
@@ -266,9 +299,9 @@ class NvPark:
 
     def empty_like(self, t):
         nbytes = t.numel() * t.element_size()
-        p = _lib().vsp_rev_alloc(max(nbytes, 1))
+        p = self._l.vsp_rev_alloc(max(nbytes, 1))
         if not p:
-            raise torch.cuda.OutOfMemoryError("vramshare_park: " + _lib().vsp_error().decode())
+            raise torch.cuda.OutOfMemoryError("vramshare_park: " + self._l.vsp_error().decode())
         ph = torch.empty(t.shape, dtype=t.dtype, device="meta")
         ph._vs_ptr = p
         self._live.add(p)
@@ -293,31 +326,31 @@ class NvPark:
         """dsts[i] (the AMD card's tensors) <- srcs[i] (placeholders or their addresses, dsts[i]'s size), in order
         with `stream`: without waiting (the default; VRAMSHARE_PARK_SYNC=1 waits), or as `wait` says."""
         n, d, s, z = self._arrays(dsts, srcs, lambda t: t.data_ptr(), self.ptr, dsts)
-        if _lib().vsp_rev_fetch(n, d, s, z, stream.cuda_stream, -1 if wait is None else int(bool(wait))):
-            raise RuntimeError("vramshare_park: fetch: " + _lib().vsp_error().decode())
+        if self._l.vsp_rev_fetch(n, d, s, z, stream.cuda_stream, -1 if wait is None else int(bool(wait))):
+            raise RuntimeError("vramshare_park: fetch: " + self._l.vsp_error().decode())
 
     def store(self, dst, src, stream=None):
         """dst (a placeholder) <- src (the AMD card's tensor, after the work queued on `stream`); returns when done."""
         s = stream if stream is not None else torch.cuda.current_stream(self.device)
         src = src.contiguous()
         n, d, sp, z = self._arrays([dst], [src], self.ptr, lambda t: t.data_ptr(), [src])
-        if _lib().vsp_rev_store(n, d, sp, z, s.cuda_stream):
-            raise RuntimeError("vramshare_park: store: " + _lib().vsp_error().decode())
+        if self._l.vsp_rev_store(n, d, sp, z, s.cuda_stream):
+            raise RuntimeError("vramshare_park: store: " + self._l.vsp_error().decode())
 
     def free(self, t):
         p = self.ptr(t)
-        if _lib().vsp_rev_free(p):
-            raise RuntimeError("vramshare_park: free: " + _lib().vsp_error().decode())
+        if self._l.vsp_rev_free(p):
+            raise RuntimeError("vramshare_park: free: " + self._l.vsp_error().decode())
         self._live.discard(p)
 
     def live(self):
-        return _lib().vsp_rev_live()
+        return self._l.vsp_rev_live()
 
     def reserved(self):
-        return _lib().vsp_rev_live()
+        return self._l.vsp_rev_live()
 
     def vram_free(self):
-        v = _lib().vsp_rev_vram_free()
+        v = self._l.vsp_rev_vram_free()
         return None if v == 2**64 - 1 else v
 
     def reset(self):
@@ -325,5 +358,5 @@ class NvPark:
         point at nothing after it."""
         torch.cuda.synchronize(self.device)
         for p in list(self._live):
-            _lib().vsp_rev_free(p)
+            self._l.vsp_rev_free(p)
         self._live.clear()

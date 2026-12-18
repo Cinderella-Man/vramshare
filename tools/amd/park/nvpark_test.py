@@ -1,6 +1,7 @@
 # nvpark_test.py: the other way round, checked: PyTorch on an AMD card (ROCm) parks data on an NVIDIA card and copies
 # it back. Run with ROCm PyTorch and libvramshare_park.so next to vramshare_park.py:
-#     python nvpark_test.py            (the first NVIDIA card; VRAMSHARE_PARK_NVIDIA=<n> another)
+#     python nvpark_test.py            (the first NVIDIA card; VRAMSHARE_PARK_NVIDIA=<n> another;
+#                                       NVPARK_TEST_SECOND=<m>: also a second NVIDIA card at once)
 import os
 import sys
 import time
@@ -105,7 +106,8 @@ with torch.inference_mode():
         print("5 a slice in inference mode: refused, as expected (pass its address)")
     park.free(made_here)
     dst = torch.empty(half, dtype=weights[0].dtype, device=dev)
-    park.store(park.ptr(parked[0]) + half * weights[0].element_size(), weights[0][:half].clone(), streams[0])
+    part = weights[0][:half].clone()               # made on the current stream: store() waits for that stream
+    park.store(park.ptr(parked[0]) + half * weights[0].element_size(), part, torch.cuda.current_stream(dev))
     park.fetch([dst], [park.ptr(parked[0]) + half * weights[0].element_size()], streams[0], wait=True)
     torch.cuda.synchronize()
     ok = torch.equal(dst, weights[0][:half])
@@ -114,4 +116,49 @@ print("5 store and fetch by address in inference mode: %s" % ("right" if ok else
 for p in parked:
     park.free(p)
 print("left on the NVIDIA card: %d bytes" % park.live())
+
+# 6. a second NVIDIA card at once (NVPARK_TEST_SECOND=<n>): each park holds its own buffers on its own card, the two
+# used in turn on two streams, then side by side (both cards write into the AMD card at the same time)
+second = os.environ.get("NVPARK_TEST_SECOND")
+if second is not None:
+    park2 = NvPark(dev, nvidia_index=int(second))
+    print("6 second parking card:", park2.card, "| free on it: %.1f GiB" % (park2.vram_free() / 2**30))
+    parks = (park, park2)
+    piece = 256 << 20
+    free0 = [q.vram_free() for q in parks]
+    ts = [torch.randint(0, 255, (piece,), dtype=torch.uint8, device=dev) for _ in range(8)]
+    ps = [parks[i % 2].empty_like(t) for i, t in enumerate(ts)]
+    for i, (p, t) in enumerate(zip(ps, ts)):
+        parks[i % 2].store(p, t)
+    took = [f - q.vram_free() for f, q in zip(free0, parks)]
+    outs = [torch.zeros_like(t) for t in ts]
+    for rep in range(3):
+        for i, (p, o) in enumerate(zip(ps, outs)):
+            parks[i % 2].fetch([o], [p], streams[i % 2], wait=(rep == 1))
+    torch.cuda.synchronize()
+    ok = all(torch.equal(o, t) for o, t in zip(outs, ts)) and min(took) >= 4 * piece
+    wrong += not ok
+    print("6 eight 256 MiB buffers, every other one on each card, fetched three times: %s (each card took %s MiB)"
+          % ("right" if ok else "WRONG", "/".join(str(x >> 20) for x in took)))
+    big = torch.empty(4 * piece, dtype=torch.uint8, device=dev)
+    big2 = torch.empty(4 * piece, dtype=torch.uint8, device=dev)
+
+    def timed(which):
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        for k in which:
+            dst_, mine = (big, ps[0::2]) if k == 0 else (big2, ps[1::2])
+            for j, p in enumerate(mine):
+                parks[k].fetch([dst_[j * piece:(j + 1) * piece]], [p], streams[k])
+        torch.cuda.synchronize()
+        return len(which) * 4 * piece / (time.perf_counter() - t0) / 1e9
+    for _ in range(2):
+        g0, g1, g01 = timed([0]), timed([1]), timed([0, 1])
+    ok = torch.equal(big[:piece], ts[0]) and torch.equal(big2[:piece], ts[1])
+    wrong += not ok
+    print("6 1 GiB from each: the first card %.2f GB/s, the second %.2f, both at once %.2f in all: %s"
+          % (g0, g1, g01, "right" if ok else "WRONG"))
+    for i, p in enumerate(ps):
+        parks[i % 2].free(p)
+    print("left on the second NVIDIA card: %d bytes" % park2.live())
 print("RESULT", "ALL OK" if wrong == 0 else "%d WRONG" % wrong)
