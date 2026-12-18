@@ -41,6 +41,8 @@ def _lib():
             lib.vsp_push_init.argtypes = [ctypes.c_int]
             ull_p = ctypes.POINTER(ctypes.c_ulonglong)
             lib.vsp_fetch.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
+            if hasattr(lib, "vsp_fetch_async"):
+                lib.vsp_fetch_async.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
         if hasattr(lib, "vsp_free"):  # a library built before per-buffer free has neither
             lib.vsp_free.argtypes = [ctypes.c_ulonglong]
             lib.vsp_live.restype = ctypes.c_ulonglong
@@ -73,6 +75,8 @@ class Park:
             raise RuntimeError("vramshare_park: " + lib.vsp_error().decode())
         self.card = lib.vsp_card().decode()
         self.push = False
+        # fetch() without waiting for the AMD card's copies (VRAMSHARE_PARK_SYNC=1: the old fetch, which waits)
+        self.fetch_async = hasattr(lib, "vsp_fetch_async") and os.environ.get("VRAMSHARE_PARK_SYNC", "0") != "1"
 
     def empty_like(self, t):
         nbytes = t.numel() * t.element_size()
@@ -108,16 +112,25 @@ class Park:
         self.push = True
 
     def fetch(self, dsts, srcs, stream):
-        """dsts[i] <- srcs[i] (parked), pushed by the AMD card; returns once the last copy is queued on `stream` (the
-        NVIDIA card's), so an event recorded on `stream` afterwards marks them done. Blocks while the AMD card copies:
-        call it from a worker thread."""
+        """dsts[i] <- srcs[i] (parked), pushed by the AMD card, in order with `stream` (the NVIDIA card's): work queued
+        on `stream` afterwards sees them done. With this library's async fetch it returns at once (a thread of the
+        library does the AMD card's copies, and `stream` waits for them on the GPU); an older library, or
+        VRAMSHARE_PARK_SYNC=1, blocks while the AMD card copies."""
         n = len(srcs)
         arr = ctypes.c_ulonglong * n
         d = arr(*[t.data_ptr() for t in dsts])
         s = arr(*[t.data_ptr() for t in srcs])
         z = arr(*[t.numel() * t.element_size() for t in srcs])
-        if _lib().vsp_fetch(n, d, s, z, stream.cuda_stream):
-            raise RuntimeError("vramshare_park: fetch: " + _lib().vsp_error().decode())
+        lib = _lib()
+        if self.fetch_async:
+            if lib.vsp_fetch_async(n, d, s, z, stream.cuda_stream) == 0:
+                return
+            err = lib.vsp_error().decode()
+            if "stream memory operations" not in err:
+                raise RuntimeError("vramshare_park: fetch: " + err)
+            self.fetch_async = False            # this card or driver cannot: the waiting fetch from now on
+        if lib.vsp_fetch(n, d, s, z, stream.cuda_stream):
+            raise RuntimeError("vramshare_park: fetch: " + lib.vsp_error().decode())
 
     def reserve(self, nbytes):
         """Make pieces up to `nbytes` in all, in the background (stops early when the card's video memory is full).
