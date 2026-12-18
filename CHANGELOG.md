@@ -5,6 +5,14 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-18
+
+- [An Intel Arc card holds the part of a model that does not fit the NVIDIA card](docs/arc.md#a-model-too-big-for-the-nvidia-card-comfyui):
+  the park library (`tools/amd/park`) takes a discrete Intel card as well as an AMD one, with `xe_nv_peer` loaded. In
+  ComfyUI with ComfyUI-GPU-Offload 0.3.2, an Arc B580 held 11 GB of Chroma1-HD for a Tesla P100, every image the same
+  as ComfyUI's own; on that machine 4-14 % faster or level, because the Tesla P100's computing sets the pace.
+  `Park.vram_free()` gives the room left on the parking card, for cards without amdgpu's counters.
+
 ## 2026-12-17
 
 - [Two RTX 3060s behind the chipset of an AMD X570](reports/ryzen5-3600_gigabyte-x570-ud_2x-rtx3060-ga104-chipset.md):

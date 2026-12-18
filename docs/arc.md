@@ -4,6 +4,7 @@
   memory in both directions instead of going through system RAM. In llama.cpp, a model too big for either card reads
   long prompts 2.5 to 2.8 times faster across both cards than through system RAM. PyTorch trains across both, which
   stock PyTorch cannot do at all; with the work split by the cards' speed, 10 % faster than the faster card alone.
+  In ComfyUI, the Arc card's memory holds the part of a model that does not fit the NVIDIA card.
 - **Who it is for:** you have an NVIDIA card and an Intel Arc B-series card (Arc B580, B570, Arc Pro B50, B60) in one
   Linux machine with an AMD Ryzen or Threadripper CPU.
 - **What you need first:** Linux with the `xe` driver for the Arc card (Ubuntu 26.04, kernel 7.0 was tested),
@@ -23,13 +24,14 @@ AMD Ryzen 5 5500:
 | A 35B model (34 GB, more than both cards together) | 23 tokens per second across both cards and system RAM; one card alone would need about 24 GB of system RAM for the rest, and this machine has 18 | stock llama.cpp |
 | Training a model in PyTorch across both cards | 10 % faster than on the Arc B580 alone (a GPT 125M, the work split by the cards' speed), identical weights on both cards; stock PyTorch has no way to run this job | VRAMShare's library |
 | PyTorch's exchanges of 1 to 4 MB between the cards | 21 % faster card to card both ways than through system RAM | VRAMShare's |
+| An image model too big for the Tesla P100, in ComfyUI (Chroma1-HD, 17.8 GB) | the Arc B580 holds 11 GB of it, every image the same as ComfyUI's own; 154 against 160 s an image, 206 against 239 s right after a prompt change | VRAMShare's, small here: the Tesla P100's own computing sets the pace |
 
 **What does not get faster:** text generation stays at about 18 tokens per second, card to card or through system
 RAM. Long prompts alone are read fastest by stock llama.cpp with two thirds of the model on the Arc B580 and the rest
 on the Tesla P100 (420 tokens per second), at 13 tokens per second of generation. A model that fits the faster card
-runs fastest on that card alone.
-The settings behind the llama.cpp numbers are in the sections below; the PyTorch numbers and their settings are on
-[the library's page](../tools/amd/nccl-bridge/README.md#an-intel-card-with-an-nvidia-card).
+runs fastest on that card alone. In ComfyUI the Arc card saves reads from the disk, not time per step.
+The settings behind the llama.cpp and ComfyUI numbers are in the sections below; the PyTorch numbers and their
+settings are on [the library's page](../tools/amd/nccl-bridge/README.md#an-intel-card-with-an-nvidia-card).
 
 ## Will it work with my Intel card?
 
@@ -128,12 +130,63 @@ speeds alone (here 1 : 6, the Tesla P100 first):
 
 Every step spends about 0.3 s exchanging the gradients, so larger batches gain more.
 
+## A model too big for the NVIDIA card (ComfyUI)
+
+- **What you get:** the part of a model that does not fit the NVIDIA card sits in the Arc card's memory instead of
+  system RAM, and the Arc card writes each part into the NVIDIA card when it is needed. Every image is pixel for pixel
+  the same as ComfyUI's own.
+- **Who it is for:** you run ComfyUI on the NVIDIA card, your model is bigger than that card, and your RAM is short
+  for the rest. Any PyTorch program that swaps a model's parts in and out can use the same library.
+- **What you need first:** [Try it](#try-it) steps 3 and 4 (VRAMShare's `nvidia-drm` option and `xe_nv_peer`
+  loaded), CUDA's toolkit, the Vulkan headers (`libvulkan-dev`), and ComfyUI with a CUDA PyTorch.
+
+1. **Build VRAMShare's park library**, which lends the Arc card's memory to the NVIDIA card. In the repository:
+   ```bash
+   g++ -O2 -std=c++17 -fPIC -shared tools/amd/park/vramshare_park.cpp -o tools/amd/park/libvramshare_park.so \
+     -I/usr/local/cuda/include -lcuda -lvulkan
+   ```
+   Expected: no output, and `tools/amd/park/libvramshare_park.so` exists.
+2. **Check it on your cards.** With the Python that has PyTorch:
+   ```bash
+   python3 tools/amd/park/park_test.py 0 2
+   ```
+   It puts data of odd sizes and 2 GiB in the Arc card's memory, reads it back on CUDA card 0, compares every byte,
+   and times both directions. Expected: the first line ends with `reads Intel(R) Arc(tm) B580 Graphics (BMG G21)`
+   (your Arc card's name), and the last line is `RESULT ALL OK`. If it ends with `did not import the dma-buf
+   (/dev/dri/renderD128: Operation not supported)`, `xe_nv_peer` is not loaded ([Try it](#try-it), step 4).
+3. **Start ComfyUI with [ComfyUI-GPU-Offload](https://github.com/Cinderella-Man/ComfyUI-GPU-Offload)** (version 0.3.2
+   or later; older ones take the Arc card for full). Install it as its page says, then give it the park library's
+   folder:
+   ```bash
+   GPU_OFFLOAD_AMD=~/vramshare/tools/amd/park python main.py --fast-disk
+   ```
+   Expected in ComfyUI's log, the first time a model does not fit: `ComfyUI-GPU-Offload: amd Intel(R) Arc(tm) B580
+   Graphics (BMG G21) (it writes into the working card) -> cuda:0 at 5.4 GB/s`. The package calls the Arc card "the
+   AMD card" in its log. `--fast-disk` matters when the model file is on a hard disk: without it ComfyUI keeps the
+   whole model in RAM, and on the test machine the kernel killed ComfyUI for lack of memory while it loaded, with
+   or without the Arc card. On an NVMe disk ComfyUI does this by itself.
+
+What it did on the test machine: Chroma1-HD (17.8 GB) on the Tesla P100 16 GB, the Arc B580 12 GB beside it, 18 GB
+of RAM, the model on a laptop hard disk, ComfyUI v0.49.0 with `--fast-disk` on both sides, 768x768, 12 steps:
+
+| Seconds per image | ComfyUI alone | With the Arc B580 |
+|---|---|---|
+| The same prompt again | 160 | **154** (4 % faster) |
+| Right after a prompt change | 239 | **206** (14 % faster) |
+| The image after that | 152 | 155 (level) |
+
+The Arc B580 held 11 GB of the model. The Tesla P100 computes a step in 12.4 s either way, which hides the copies,
+and once the model is loaded this machine's RAM keeps the rest in its disk cache. The Arc card helps after a prompt
+change, when the text encoder pushes part of the model off the Tesla P100 and ComfyUI alone reads it again from the
+disk. The first image after ComfyUI starts took 430-440 s alone and 440-530 s with the Arc card, which fills first.
+
 ## Limits
 
 - One machine was tested: an Arc B580 with a Tesla P100 on an AMD Ryzen 5 5500, kernel 7.0.
 - `xe_nv_peer` was tested loaded for two soaks of 2 h 22 min together (224 chats, 263 runs of the library's test
   suite, 65 training runs, nothing wrong) and through a night of benchmarks; not yet for days.
 - vLLM and Strata do not run on a Tesla P100, so they were not tried on this pair.
+- ComfyUI was tried with one model, Chroma1-HD at 768x768, on a machine whose model disk is a laptop hard disk.
 - The module hooks one function of `xe` by name. A kernel that renames it makes the module refuse to load, with a
   message; nothing else changes.
 

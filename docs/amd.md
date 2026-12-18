@@ -553,7 +553,8 @@ the rest.
   ([the report](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060-splitter_rx6800xt-chipset.md#rtx-3060-rx-6800-xt-seedvr2)). The AMD card pays where no fast NVMe streams the model:
   a SATA SSD reads about 0.5 GB/s, and this model needs 0.8 per second of computing (reasoned, not measured).
 - **Who it is for:** you run a program that swaps a model's blocks in and out (SeedVR2's BlockSwap now; anything in
-  PyTorch can use the same library), and you have a spare AMD card.
+  PyTorch can use the same library), and you have a spare AMD card. An Intel Arc card can hold the parked memory too
+  ([the Arc page](arc.md#a-model-too-big-for-the-nvidia-card-comfyui)).
 - **What you need first:** [Try it](#try-it) steps 1 to 4 done (the module for AMD's driver loaded, the AMD card
   kept awake); VRAMShare's `nvidia-drm` option on ([guide.md](guide.md), steps 6 and 7) for the fast direction; CUDA's
   toolkit, the Vulkan headers and a CUDA PyTorch.
@@ -632,7 +633,8 @@ AMD card's memory. `tools/amd/xv_lookup.cu` does exactly this and is the example
 
 From Python, [`tools/amd/park/vramshare_park.py`](../tools/amd/park/vramshare_park.py) hands out PyTorch tensors on the
 NVIDIA card whose memory is the AMD card's (`Park(device).park(tensor)`), and copies them back with the AMD card
-writing (`park.enable_push()`, `park.fetch(...)`). SeedVR2's patch shows the use.
+writing (`park.enable_push()`, `park.fetch(...)`). `park.vram_free()` says how much room is left on the parking card
+(Vulkan's memory budget), for a program that sizes what it parks. SeedVR2's patch shows the use.
 
 <a id="how-it-works"></a>
 ## How it works, briefly
