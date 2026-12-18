@@ -18,6 +18,7 @@ AMD Ryzen 5 5500:
 | A 27B model too big for either card, in llama.cpp: a 3,700-token chat with a 200-token answer | 33 s across both cards, against 60 s on the Tesla P100 alone (with the rest in system RAM) and 60 s across both through system RAM | VRAMShare's |
 | The same model with llama.cpp's tensor parallel | prompts 207-215 tokens per second card to card, against 75-82 through system RAM (2.7 times) | VRAMShare's |
 | Text generation of that 27B | 18 tokens per second across both cards, against 14 on the Tesla P100 alone and 4 on the Arc B580 alone | both cards; through system RAM it is the same 18 |
+| A 30B model too big for either card (Muse-Glimmer-30B, 16.8 GB) | 24 tokens per second of generation across both cards, against 14 on the Tesla P100 alone; prompts 3.8 times faster card to card than through system RAM | both cards; VRAMShare's for the prompts |
 | A 35B model (34 GB, more than both cards together) | 23 tokens per second across both cards and system RAM; one card alone would need about 24 GB of system RAM for the rest, and this machine has 18 | stock llama.cpp |
 | Training a model in PyTorch across both cards | identical weights on both cards after every run; stock PyTorch has no way to run this job | VRAMShare's library |
 | PyTorch's exchanges of 1 to 4 MB between the cards | 21 % faster card to card both ways than through system RAM | VRAMShare's |
