@@ -100,6 +100,8 @@ def main():
     ap.add_argument('--steps', type=int, default=30)
     ap.add_argument('--warmup', type=int, default=5)
     ap.add_argument('--deterministic', action='store_true')
+    ap.add_argument('--opt', default='adamw', choices=['adamw', 'sgd'],
+                    help='sgd: plain SGD without gradient clipping (whose arithmetic every card does the same way)')
     a = ap.parse_args()
 
     rank, world, local = int(os.environ['RANK']), int(os.environ['WORLD_SIZE']), int(os.environ['LOCAL_RANK'])
@@ -123,7 +125,10 @@ def main():
     model = GPT(layers, d, h, a.vocab, a.seq).to(dev)
     nparams = sum(p.numel() for p in model.parameters())
     ddp = torch.nn.parallel.DistributedDataParallel(model, device_ids=[dev.index], gradient_as_bucket_view=True)
-    opt = torch.optim.AdamW(ddp.parameters(), lr=3e-4, betas=(0.9, 0.95), weight_decay=0.1, fused=False, foreach=True)
+    if a.opt == 'sgd':
+        opt = torch.optim.SGD(ddp.parameters(), lr=1e-3, foreach=False)
+    else:
+        opt = torch.optim.AdamW(ddp.parameters(), lr=3e-4, betas=(0.9, 0.95), weight_decay=0.1, fused=False, foreach=True)
     scaler = torch.amp.GradScaler(DT)
     g = torch.Generator(device=dev)
     g.manual_seed(1000 + rank)
@@ -152,7 +157,8 @@ def main():
                     loss = F.cross_entropy(logits.float().view(-1, a.vocab), x[:, 1:].reshape(-1)) / a.accum
                 scaler.scale(loss).backward()
         scaler.unscale_(opt)
-        torch.nn.utils.clip_grad_norm_(ddp.parameters(), 1.0)
+        if a.opt == 'adamw':
+            torch.nn.utils.clip_grad_norm_(ddp.parameters(), 1.0)
         scaler.step(opt)
         scaler.update()
         if step % 5 == 0 or step == a.warmup + a.steps - 1:
@@ -175,6 +181,16 @@ def main():
     lo, hi = dv.clone(), dv.clone()
     dist.all_reduce(lo, op=dist.ReduceOp.MIN)
     dist.all_reduce(hi, op=dist.ReduceOp.MAX)
+    # how far apart the ranks' weights are (not bit-identical when two kinds of card do the optimizer's arithmetic)
+    flat = torch.cat([p.detach().float().reshape(-1) for p in model.parameters()])
+    ref = flat.clone()
+    dist.broadcast(ref, 0)
+    md = (flat - ref).abs().max()
+    rel = md / ref.abs().max().clamp_min(1e-30)
+    dist.all_reduce(md, op=dist.ReduceOp.MAX)
+    dist.all_reduce(rel, op=dist.ReduceOp.MAX)
+    if rank == 0:
+        print(f'# weights: max |rank - rank 0| {md.item():.3e} ({rel.item():.2e} of the largest weight); optimizer {a.opt}', flush=True)
     if rank == 0:
         print(f'# {ms:.1f} ms per step, {tps:,.0f} training tokens/s (steps {a.warmup}-{a.warmup + a.steps - 1}); '
               f'peak GiB per rank {" ".join(f"{p.item():.1f}" for p in peaks)}; final weights sha256 {digest}; '
