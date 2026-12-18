@@ -77,8 +77,8 @@ These steps load two modules until the next reboot and copy data both ways. Noth
    The first number is the card that owns the memory, the second the card that copies into it. The program lists
    the cards first; pick their numbers from that list.
    Expected: both runs end with `ALL OK`.
-   If the run where the NVIDIA card copies into the Intel card's memory says the memory cannot be imported,
-   `xe_nv_peer` is not loaded (step 4).
+   If the run where the NVIDIA card copies into the Intel card's memory ends with `cannot import the dma-buf: no
+   common memory type` and `FAIL`, `xe_nv_peer` is not loaded (step 4).
 6. **Undo.** `sudo rmmod xe_nv_peer`. A reboot does the same, and also puts NVIDIA's own `nvidia-drm` back.
 
 ## One model across both cards (llama.cpp)
