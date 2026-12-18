@@ -189,7 +189,7 @@ card's own block over its own pair): an FSDP2 step 97.9 ms (139.6 before). `XCCL
 from which calls go this way, `XCCL_MULTI_CHUNK_KB` (4096) the chunk; rank 0's values count.
 
 <a id="an-intel-card"></a>
-## An Intel card with an NVIDIA card (written, not yet run on an Intel card)
+## An Intel card with an NVIDIA card
 
 PyTorch on an Intel Arc card (its XPU build) has no NCCL backend, and Intel's own (oneCCL) can't take a CUDA rank, so
 stock PyTorch trains across an Arc card and an NVIDIA card only through gloo on the CPU. A third build of this library
@@ -211,8 +211,11 @@ Level Zero and runs the same kernels, compiled with SYCL ([`sycl_gpu.h`](sycl_gp
   `train_check.py` and `tools/nccl-bench/train_gpt.py` (`TRAIN_BACKEND`, set by the script) run on either card type.
 - **Lanes:** with VRAMShare's `nvidia-drm` loaded, the Intel card writes into the NVIDIA card's memory (Intel's `xe`
   driver imports it with peer-to-peer allowed) and reads the other lane from system RAM; without it, both go through
-  system RAM. A host lane reaches the Intel card through `/dev/udmabuf`, so the user needs read and write access to it
-  (on Ubuntu: the group `kvm`). `vram2` is refused: the NVIDIA card can't map an Intel card's memory yet.
+  system RAM. `XCCL_N2A=vram` puts the other lane in the NVIDIA card's memory too, so nothing goes through system RAM.
+  `XCCL_TRANSPORT=vram2` puts each lane in the receiving card's memory: it needs `xe_nv_peer` loaded
+  ([the Arc page](../../../docs/arc.md), step 4), so that the NVIDIA card can map the Intel card's memory, and a check
+  at the start refuses it otherwise. A host lane reaches the Intel card through `/dev/udmabuf`, so the user needs read
+  and write access to it (on Ubuntu: the group `kvm`).
 - **Limits:** two ranks; DDP (the process group answers all-gather, broadcast and all-reduce; FSDP2 only where PyTorch
   lets a Python group answer its calls); no graph capture on the Intel side; no vLLM.
 - **Without an Intel card:** `XCCL_SYCL_DEVICE=cpu` runs the Intel rank's kernels on the processor (Intel's OpenCL CPU
@@ -221,16 +224,30 @@ Level Zero and runs the same kernels, compiled with SYCL ([`sycl_gpu.h`](sycl_gp
   and the Arc card's caches; its speed means nothing. There each block is one work-item: with 256, that runtime
   (oneAPI 2026.3) let work-item 0 raise a slot's flag before the other work-items had written the slot, in this
   kernel only (a small kernel of the same shape was fine). `XCCL_SYCL_WG` sets another size.
-- **Tested so far** (an RTX 3090 against the CPU test device, oneAPI 2026.3): `xccl_test quick` 776 checks right on
-  both sides with identical results, `split_test`, every `abort_test` case, `probe_test`. The process group on two
-  RTX 3090s (one playing the peer): DDP training with the same parameters as through PyTorch's own `nccl` group, 3-8 %
-  slower than the library preloaded there. Not yet on an Arc card.
+- **Tested** on an Arc B580 with a Tesla P100 (PCIe 3.0 x8 each, an AMD Ryzen 5 5500; PyTorch 2.16 XPU and 2.14 CUDA
+  in one job): `xccl_test` 1,106 checks right on both cards in every lane mode (host, vram, `XCCL_N2A=vram`, `vram2`),
+  `split_test`, DDP training with identical parameters on both cards. All-reduce, rank 0's timing:
+
+  | lanes | 4 B | 64 KiB | 1 MiB | 4 MiB | 256 MiB |
+  |---|---|---|---|---|---|
+  | system RAM (`host`) | 19.7 us | 40.9 us | 2.59 GB/s | 2.66 GB/s | 3.76 GB/s |
+  | the Intel card writes into the NVIDIA card (`vram`) | 18.7 us | 36.4 us | 2.59 GB/s | 2.66 GB/s | 3.80 GB/s |
+  | both in the NVIDIA card (`XCCL_N2A=vram`) | 17.4 us | 34.9 us | 2.46 GB/s | 2.54 GB/s | 2.93 GB/s |
+  | each in the receiving card (`vram2`, with `xe_nv_peer`) | 17.6 us | 32.7 us | 3.15 GB/s | 3.21 GB/s | 3.47 GB/s |
+
+  Send / receive of 1 MiB: 2.77, 3.29, 3.86 and 3.39 GB/s in the same order. Also against an RTX 3090 with the CPU
+  test device (`xccl_test quick`, `split_test`, every `abort_test` case, `probe_test`).
+- **The Arc card's caches.** Its running kernels saw neither host memory nor another card's memory change with
+  ordinary loads (atomic, volatile, fenced): this build reads what the other card writes with Intel's uncached read
+  hint (`sycl_ext_intel_cache_controls`), about 1.7 us a load. A loop doing nothing but such a load needs a fence
+  after it, or the compiler may read once. The block barrier before a slot's ready flag fences at system scope: at the
+  default work-group scope the flag could arrive at the other card before the slot's data.
 
 ## Settings (environment; rank 0's value wins where both must agree)
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `XCCL_TRANSPORT` | `auto` | `auto`: the VRAMShare lane when VRAMShare's `nvidia-drm` is loaded and the layout suits it, otherwise system RAM (below); `vram`, `host`: exactly that, failing otherwise; `vram2`: both lanes in the receiving card's video memory, so both directions go card to card. With an AMD card it needs `amdgpu_nv_peer` loaded and, on an RX 400/500, ROCm with the patch set's `gfx8-coherent-vram-aperture`; a check at the start refuses it when the AMD card's kernels don't see the NVIDIA card's writes |
+| `XCCL_TRANSPORT` | `auto` | `auto`: the VRAMShare lane when VRAMShare's `nvidia-drm` is loaded and the layout suits it, otherwise system RAM (below); `vram`, `host`: exactly that, failing otherwise; `vram2`: both lanes in the receiving card's video memory, so both directions go card to card. With an AMD card it needs `amdgpu_nv_peer` loaded and, on an RX 400/500, ROCm with the patch set's `gfx8-coherent-vram-aperture`; with an Intel card, `xe_nv_peer` loaded; a check at the start refuses it when the other card's kernels don't see the NVIDIA card's writes |
 | `XCCL_N2A` | `host` | read on the NVIDIA rank: `vram` puts the NVIDIA to AMD lane in the NVIDIA card's video memory, which the AMD card reads across PCIe (no patch needed, but reading across PCIe is the slow direction) |
 | `XCCL_CHANNELS` | from the cards | parallel channels (one GPU block each); default: the smaller card's compute units / 4 (4-32): RX 470 8, RTX 3090 20 |
 | `XCCL_SLOT_KB` | 1024 | slot size per channel (two slots a channel) |
