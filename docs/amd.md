@@ -598,6 +598,33 @@ the rest.
 - Parked memory stays until the program deletes the model: the park library can give single buffers back
   (`Park.free`), but this patch does not use it.
 
+<a id="park-the-other-way-round"></a>
+### The other way round: a program on the AMD card parks on an NVIDIA card
+
+- **What you get:** ComfyUI (or any PyTorch program) running on the AMD card under ROCm keeps what does not fit in an
+  NVIDIA card's memory; the NVIDIA card writes each part into the AMD card before it is needed. Measured with
+  [ComfyUI-GPU-Offload](https://github.com/Cinderella-Man/ComfyUI-GPU-Offload) 0.4.0 on a Radeon RX 6800 XT with an
+  RTX 3090, both in slots wired to the CPU: 13.0 GB/s, as fast as RAM (14.0). With Qwen Image 2.1, level with
+  ComfyUI alone at 16 and 8 GB of RAM, and 1.07x with a new prompt for each image, with nothing read from the disk
+  instead of 11 GB per image ([the report](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md)).
+  The Radeon's own computing (6 s a step) sets the pace there; a model that fits neither the Radeon nor RAM would gain
+  more (not measured yet).
+- **Who it is for:** your fast card is the AMD one, or your program runs on ROCm, and an NVIDIA card has free memory.
+- **What you need first:** the same as above ([Try it](#try-it) steps 1 to 4, VRAMShare's `nvidia-drm` option, the
+  library built), and PyTorch for ROCm (7.14 or later for ComfyUI's dynamic VRAM on AMD cards).
+
+1. **Check it on your cards.** With the ROCm PyTorch:
+   ```bash
+   python3 tools/amd/park/nvpark_test.py
+   ```
+   It parks tensors of odd sizes and 2 GiB on the first NVIDIA card, copies them back into the AMD card and compares
+   every byte, the way ComfyUI does it (two streams taking turns, compute between), then in PyTorch's inference mode.
+   Expected: `RESULT ALL OK` and a line like `2 NVIDIA -> AMD, 2 GiB: 13.03 GB/s; the caller's thread held 0.2 ms`.
+   `VRAMSHARE_PARK_NVIDIA=1` picks the second NVIDIA card.
+2. **Use it in ComfyUI.** ComfyUI-GPU-Offload 0.4.0 or later picks the NVIDIA card by itself when ComfyUI runs on
+   ROCm: `GPU_OFFLOAD_AMD=~/vramshare/tools/amd/park python main.py`. Expected in ComfyUI's log: `through VRAMShare:
+   NVIDIA GeForce RTX 3090 (it writes into the working card) -> cuda:0 at 13.0 GB/s`.
+
 <a id="done-before"></a>
 ## Has this been done before?
 
@@ -635,6 +662,17 @@ From Python, [`tools/amd/park/vramshare_park.py`](../tools/amd/park/vramshare_pa
 NVIDIA card whose memory is the AMD card's (`Park(device).park(tensor)`), and copies them back with the AMD card
 writing (`park.enable_push()`, `park.fetch(...)`). `park.vram_free()` says how much room is left on the parking card
 (Vulkan's memory budget), for a program that sizes what it parks. SeedVR2's patch shows the use.
+`park.fetch(dsts, srcs, stream, wait=...)` either holds the caller until the copies are done (`wait=True`, the default)
+or queues them behind a wait on `stream` and returns at once (`wait=False`, `VRAMSHARE_PARK_ASYNC=1`); waiting was
+faster while the caller had time to spare, queueing when the caller was busy (ComfyUI-GPU-Offload picks per moment).
+The push's landing slots in the NVIDIA card are `VRAMSHARE_PARK_SLOTS` (2-8, default 2) of `VRAMSHARE_PARK_SLOT_MIB`
+(default 64); more did not make ComfyUI faster.
+
+Under ROCm, `NvPark(device)` does the same the other way round: `empty_like(t)` returns a placeholder (a `meta`
+tensor) whose memory is on the NVIDIA card, `store(placeholder, tensor, stream)` fills it, `fetch(dsts, placeholders,
+stream, wait=None)` copies back into the AMD card (queued by default, `VRAMSHARE_PARK_SYNC=1` waits), `free()` gives it
+back. In `torch.inference_mode()` a slice of a placeholder forgets where it came from: pass `ptr(placeholder) + offset`
+there instead.
 
 <a id="how-it-works"></a>
 ## How it works, briefly

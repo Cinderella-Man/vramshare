@@ -16,6 +16,18 @@
   right, but card to card falls to 1.6 GB/s (the Tesla P100 reads the Arc card at 0.6): llama.cpp's tensor split reads
   prompts at a fifth of the CPU slots' speed, the layer split as before, and the Tesla P100 alone answers a chat faster
   than both cards. The Arc page's "Your slots matter" and the decision tree's Intel leaf say so.
+- [The other way round](docs/amd.md#park-the-other-way-round): a program on the AMD card (ROCm) parks what does not
+  fit on an NVIDIA card, which writes each part into the AMD card (`NvPark`, `nvpark_test.py`). ComfyUI-GPU-Offload
+  0.4.0 uses it: Radeon RX 6800 XT with an RTX 3090, 13.0 GB/s, level with ComfyUI alone, 1.07x with a new prompt for
+  each image. The park library's `fetch` can return at once (`wait=False`, `VRAMSHARE_PARK_ASYNC=1`), with no GPU
+  work from the library's own thread (that version deadlocked in ComfyUI); waiting stays the default. Landing slots
+  configurable (`VRAMSHARE_PARK_SLOTS`, `VRAMSHARE_PARK_SLOT_MIB`). The library refuses a piece amdgpu would put in
+  system RAM, and makes its pieces ahead in a thread.
+- [The X570 report](reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md): ComfyUI-GPU-Offload 0.3.1's
+  numbers at 8 GB of RAM and with a new prompt for each image were wrong (14, 24 and 17 s): the Radeon's memory filled
+  and amdgpu put further copies in system RAM, outside the test's RAM limit. Measured again with 0.4.0: 18.5 s (3.2x),
+  43 s (1.2x), 33 s (1.25x); 12 and 16 GB stand (4.0x, 1.5x). Three cards, and ComfyUI on the Radeon, added.
+
 - [Driver 620 over a held driver of another branch](docs/guide.md#5-install-the-driver) (580, 595, 615): step 5
   releases the holds with a pattern that takes held packages (`dpkg -l` marks them `hi`, not `ii`), looks first with
   `apt-get -s`, then installs 620 and removes the old branch in one command. The same fix in
