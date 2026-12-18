@@ -41,6 +41,7 @@ already works, so this table lists every pair from this repository and from the 
 | [Radeon RX 6800 XT + RTX 3080 12 GB](#radeon-rx-6800-xt--rtx-3080-12-gb) | AMD RDNA 2 + NVIDIA Ampere | not possible (two vendors) | **works**: each card reads and writes the other's memory; PyTorch across both, DDP 20 % faster with VRAMShare; the AMD card kept awake with a big model on it |
 | [Radeon RX 6800 XT + RTX 3080 + Tesla V100 + RTX 2060](#radeon-rx-6800-xt--rtx-3080--tesla-v100--rtx-2060) | AMD RDNA 2 + NVIDIA Ampere, Volta, Turing | not possible (two vendors) | **works with limits**: PyTorch training across all four with identical weights; a fine-tune too big for the V100 alone as a pipeline; llama.cpp a 42 GB model; vLLM across all four (the V100 through volta-forever) with swap beside the 8 GB of RAM |
 | [Radeon AI PRO R9700 + RTX 3090 Ti](#radeon-ai-pro-r9700--rtx-3090-ti) | AMD RDNA 4 + NVIDIA Ampere | not possible (two vendors) | **works** (a reader's report): each card reads and writes the other's memory at 13-14 GB/s; needs `amdgpu_nv_peer` from 2026-12-11 on |
+| [RTX 3090 + Radeon RX 6800 XT](#rtx-3090--radeon-rx-6800-xt) | NVIDIA Ampere + AMD RDNA 2 | not possible (two vendors) | **works**: each card writes into the other at 13 GB/s on CPU lanes (2.7-6.5 GB/s through a chipset); ComfyUI on either card with the other holding what does not fit in RAM: 4.0x per image with 12 GB of RAM (ComfyUI on the 3090), 1.9x (ComfyUI on the Radeon), level with RAM to spare |
 | [Arc B580 + Tesla P100](#arc-b580--tesla-p100) | Intel Battlemage + NVIDIA Pascal | not possible (two vendors) | **works**: each card reads and writes the other's memory (the Tesla P100 with `xe_nv_peer`); llama.cpp prompts 2.5-2.8x faster card to card than through system RAM; PyTorch training across both |
 | [Arc B580 behind an X470 chipset + Tesla P100](#arc-b580-behind-an-x470-chipset--tesla-p100) | Intel Battlemage + NVIDIA Pascal | not possible (two vendors) | works, **slow card to card** there (PCIe 2.0 x4): llama.cpp's tensor split only 5 % faster than through system RAM; put the Arc card in a CPU slot |
 | [RTX 3080 12 GB + RTX 3080 10 GB](#pairs-vramshare-has-not-run-on) | Ampere | works | not tested |
@@ -390,6 +391,28 @@ PCIe 4.0 x8; Ubuntu 26.04, NVIDIA's driver 620 open, Secure Boot on (2026-12-11)
   its kernels read at 13). As storage for the RTX 3090 Ti's random reads the R9700's memory was as fast as system RAM.
   An RDNA 4 card needs `amdgpu_nv_peer` from 2026-12-11 on, which maps the NVIDIA card's memory uncached for it
   ([results](../reports/ryzen9-9950x_am5_radeon-ai-pro-r9700_rtx3090ti.md#r9700-rtx-3090-ti)).
+- **Not tested:** PyTorch, vLLM and llama.cpp across the pair.
+- **CUDA P2P: not possible.** CUDA does not run on AMD cards.
+
+### RTX 3090 + Radeon RX 6800 XT
+
+My machines, two boards and four layouts, ComfyUI with ComfyUI-GPU-Offload on either card (2026-12-16 to 2026-12-18).
+The Radeon needs `amdgpu_nv_peer` and to be kept awake ([amd.md](amd.md)).
+
+- **VRAMShare: works, both ways.** With both cards in CPU slots (Ryzen 9 5900X, X570, PCIe 4.0 x8 each) the Radeon
+  writes into the RTX 3090 at 13.3 GB/s and the RTX 3090 into the Radeon at 13.0 GB/s, as fast as system RAM. ComfyUI
+  on the RTX 3090 with the Radeon holding what does not fit in RAM ran MiniMax H3 4.0x faster per image with 12 GB of
+  RAM and 3.2x with 8 GB, and 3 s videos 1.07-1.12x faster. ComfyUI on the Radeon with the RTX 3090 holding was
+  level with a model that nearly fits (Qwen Image), the Radeon's computing setting the pace, and 1.9x faster
+  with one that fits neither the Radeon nor RAM (MiniMax H3, 16 GB of RAM: 55 s per image against 104 s)
+  ([results](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md)).
+- **One card behind the chipset: works, the chipset's link sets the speed.** The Radeon writes into an RTX 3090 behind
+  the X570 chipset (PCIe 4.0 x4) at 6.5 GB/s: 1.9x per image with 12 GB of RAM
+  ([results](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rx6800xt_rtx3090-chipset.md)); behind the B550 chipset
+  (PCIe 3.0 x4) at 2.7 GiB/s: 6-12 % faster
+  ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt_rtx3090-chipset.md)). A Radeon behind the B550
+  chipset writes into an RTX 3090 in a CPU slot at 3.2 GB/s, where system RAM gives it 25: no gain
+  ([results](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_rx6800xt-chipset.md)).
 - **Not tested:** PyTorch, vLLM and llama.cpp across the pair.
 - **CUDA P2P: not possible.** CUDA does not run on AMD cards.
 

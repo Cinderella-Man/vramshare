@@ -4,17 +4,19 @@
 [ComfyUI-GPU-Offload](https://github.com/Cinderella-Man/ComfyUI-GPU-Offload) and VRAMShare's AMD park library. Both
 cards sit in slots wired to the CPU (x8/x8, PCIe 4.0), and the Radeon writes into the 3090 at 13.3 GB/s, as fast as
 system RAM reaches it (13.4). MiniMax H3 (a 34 GB image model and a 27 GB text encoder): with 12 GB of RAM, 16 s per
-image against 39-112 s for ComfyUI alone, and with 8 GB 17 s against 59 s (3.4x); with 16 GB, 7 % faster (1.3x with
-the Radeon first, 2.4x with a SATA-SSD-speed disk); with RAM to spare, up to 4 % slower. **With the park library's
-single frees the Radeon also holds the copies for model switches (ComfyUI-GPU-Offload 0.4.0): 11.9 s with 12 GB
-(4.0x), 11.6 s with 16 GB (as fast as ComfyUI alone with 24 GB), 18.5 s with 8 GB (3.2x), 33 s against 42 s with 32
-GB and a new prompt each image (1.25x), level with 24 GB.** 0.3.1's numbers here at 8 GB and with a new prompt each
-image (14 s, 24 s, 17 s) were wrong: the Radeon's memory filled, and amdgpu put further copies in system RAM, outside
-the test's RAM limit. **The other way round works too:** ComfyUI on the Radeon (ROCm), the 3090 holding what does not
-fit, at 13.0 GB/s: level with Qwen Image 2.1, 1.07x with a new prompt each image. Every image made on the 3090 pixel
-for pixel the same as ComfyUI's own. The same two cards on a B550 board:
-[the 3090 behind the chipset](ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt_rtx3090-chipset.md),
-[the Radeon behind the chipset](ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_rx6800xt-chipset.md).
+image against 39-112 s for ComfyUI alone, and with 8 GB 17 s against 59 s (3.4x); with 16 GB, 7 % faster (1.3x with the
+Radeon first, 2.4x with a SATA-SSD-speed disk); with RAM to spare, up to 4 % slower. **With the park library's single
+frees the Radeon also holds the copies for model switches (ComfyUI-GPU-Offload 0.4.0): 11.9 s with 12 GB (4.0x), 11.6 s
+with 16 GB (as fast as ComfyUI alone with 24 GB), 18.5 s with 8 GB (3.2x), 33 s against 42 s with 32 GB and a new prompt
+each image (1.25x), level with 24 GB.** 0.3.1's numbers here at 8 GB and with a new prompt each image (14 s, 24 s, 17 s)
+were wrong: the Radeon's memory filled, and amdgpu put further copies in system RAM, outside the test's RAM limit. **The
+other way round works too:** ComfyUI on the Radeon (ROCm), the 3090 holding what does not fit, at 13.0 GB/s: level with
+Qwen Image 2.1, 1.07x with a new prompt each image; **with MiniMax H3, too big for the Radeon and RAM, 1.9x (55 s per
+image against 104 s with 16 GB of RAM, as fast as all of the RAM; ComfyUI-GPU-Offload 0.4.1).** Video works as well:
+1.07-1.12x for 3 s clips. Every image and every video frame made on the 3090 pixel for pixel the same as ComfyUI's own.
+The same two cards on a B550 board: [the 3090 behind the
+chipset](ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt_rtx3090-chipset.md), [the Radeon behind the
+chipset](ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3090_rx6800xt-chipset.md).
 
 | | |
 |---|---|
@@ -23,8 +25,8 @@ for pixel the same as ComfyUI's own. The same two cards on a B550 board:
 | Board | Gigabyte X570 AORUS ULTRA (AMD X570 chipset); IOMMU in passthrough (`iommu=pt`) |
 | Cards | RTX 3090 24 GB (ComfyUI's card) in the first CPU slot and Radeon RX 6800 XT 16 GB in the second (x8/x8, PCIe 4.0, 32 GB and 16 GB windows); a second RTX 3090 behind the chipset, hidden from ComfyUI (`--cuda-device`); the 3090s at 250 W |
 | Switches, splitters, cables | none |
-| Software | Ubuntu 26.04, kernel 7.0.0-48; NVIDIA 620.73.04 (open) with VRAMShare's `nvidia-drm` (`peer_vidmem_dmabuf=1`); amdgpu with `amdgpu_nv_peer`, the Radeon kept awake at power level high (docs/amd.md steps 3-4); VRAMShare's park library (`tools/amd/park`); ComfyUI v0.49.0, PyTorch 2.14.1 (CUDA 13.0; ROCm 7.14 for ComfyUI on the Radeon), ComfyUI-GPU-Offload 0.3.0, 0.3.1 and 0.4.0 (`GPU_OFFLOAD_AMD`); the models on a Crucial P3 (PCIe 3.0 NVMe) under LUKS and LVM |
-| Who, when | my test machine, 2026-12-17; 0.4.0, three cards and ComfyUI on the Radeon 2026-12-18 |
+| Software | Ubuntu 26.04, kernel 7.0.0-48; NVIDIA 620.73.04 (open) with VRAMShare's `nvidia-drm` (`peer_vidmem_dmabuf=1`); amdgpu with `amdgpu_nv_peer`, the Radeon kept awake at power level high (docs/amd.md steps 3-4); VRAMShare's park library (`tools/amd/park`); ComfyUI v0.49.0, PyTorch 2.14.1 (CUDA 13.0; ROCm 7.14 for ComfyUI on the Radeon), ComfyUI-GPU-Offload 0.3.0, 0.3.1, 0.4.0 and 0.4.1's code (`GPU_OFFLOAD_AMD`); the models on a Crucial P3 (PCIe 3.0 NVMe) under LUKS and LVM |
+| Who, when | my test machine, 2026-12-17; 0.4.0, three cards and ComfyUI on the Radeon 2026-12-18; video the same evening |
 
 **Result:** ComfyUI, MiniMax H3 text to image (an int8 fine-tune of 34 GB, the int8 Qwen3-VL 32B text encoder of
 27 GB), 10 steps at 1024x1024, ComfyUI held to the RAM shown by a memory cgroup, the page cache dropped before each row,
@@ -90,15 +92,56 @@ int8 text encoder, 10 steps at 1024x1024 (the Radeon takes 6.1 s per step):
 On ROCm two runs of ComfyUI alone already differ slightly (0.04-0.06 of 255 on average, 10-15 % of the pixels); the
 images with the 3090 holding differ from them by no more.
 
+**Both 3090s holding for the Radeon** (2026-12-18 evening, 0.4.1's code and the park library's version for several
+NVIDIA cards; the chipset 3090 writes into the Radeon at 6.6 GB/s, below RAM's 14.0, the CPU-slot one at 13.0). Qwen
+Image 2.1 as above, seconds per image after the first: with 16 GB of RAM 64.19 / 64.32 (the CPU-slot 3090 holds 0.5 GB
+of copies for model switches, the chipset one nothing); with 16 GB and a new prompt each image 70.74, then 62.60,
+nothing read from disk (10.7 GB of copies for model switches on the CPU-slot 3090); with 8 GB and both cards made to
+hold (`GPU_OFFLOAD_RAM_FIRST=0`, 22.8 GB kept free on each so that each holds about 1 GB) 64.40 / 64.59, 1.04 and 1.11
+GB on them: both cards at once work. The same as with one 3090: the Radeon's computing sets the pace with this model,
+and a second 3090 adds room, not speed. The images differ from ComfyUI alone's by 0.03 of 255 on average, within
+ROCm's own noise.
+
+**A model that fits neither the Radeon nor RAM: MiniMax H3 with ComfyUI on the Radeon** (2026-12-18 evening, 16 GB of
+RAM, both 3090s shown to the package). ComfyUI on ROCm could not run H3 at first, with or without this package: ROCm
+keeps an open file per memory allocation, and past the usual limit of 1,024 (H3 used 1,240 alone, 1,330 with the 3090s) every
+allocation failed as "out of memory" with 5.4 GB of the card free; then ComfyUI's int8 matmuls failed, because they
+need hipBLASLt and ROCm 7.14's has no RX 6000 kernels. ComfyUI-GPU-Offload 0.4.1 works around both on ROCm (raises the
+limit; lets ComfyUI dequantize int8 weights on such a card). Seconds per image after the first:
+
+| | ComfyUI alone | The 3090s holding |
+|---|---|---|
+| 16 GB of RAM | 104.51 / 103.25, 162 GB read from disk per image (8.9 s a step) | 57.75, then **55.18**, 3.1 GB read (4.4 s a step): 1.9x |
+| All 121 GB of RAM | 54.20, nothing read | |
+
+The CPU-slot 3090 held 23.5 GB, as much as it had room for (18.1 GB copied in at every step, 5.4 GB of copies for
+model switches), written into the Radeon at 13.0 GB/s; the chipset 3090 (6.6 GB/s, below RAM's 13.6) held nothing.
+With it, 16 GB of RAM ran as fast as all of the machine's. The same row with only the package's fixes, started as
+anyone starts ComfyUI: 57.71, then 55.21 s. The images differ from ComfyUI alone's by 0.18 of 255 on average; two
+runs of ComfyUI alone (16 GB and all of the RAM) differ by 0.33.
+
 With 12 GB ComfyUI alone gets uneven: read once a second, the disk gave 1.6-1.8 GB/s at 55-60 % busy during the model
 load, and 0.35-0.40 GB/s at 87-89 % busy during its slowest image (the page cache, short of RAM, re-reading in small
 pieces). With the Radeon holding what RAM cannot, every image takes the same time. The disk's top speed through the
 same layers: 2.6-3.2 GB/s read direct, 0.6 GB/s through the page cache (GNU dd); on a faster, unencrypted disk ComfyUI
 alone reads faster and the gains get smaller.
 
+**Video** (2026-12-18 evening, 0.4.1's code; the chipset 3090 hidden): MiniMax H3 text to video, 832x480, 73
+frames (about 3 s), 10 steps, the same models and settings. Seconds per video after the first:
+
+| | ComfyUI alone | The Radeon holding | Read from disk per video (alone / with the Radeon) |
+|---|---|---|---|
+| 16 GB of RAM | 51.00 / 50.95 | 50.75, then **47.57**: 1.07x | 9.6-9.9 GB / 0.15 GB |
+| 32 GB, a new prompt each video | 128.78, 74.53 | **66.78 / 66.77**: 1.12x | 48.7 GB / 32.7 GB |
+| All 121 GB of RAM | 47.78 | | 0 |
+
+A video step takes 3.5 s, so the copies of each step hide behind the computing; the gain is the disk reads the Radeon
+saves. With the Radeon holding, 16 GB of RAM ran as fast as all of the machine's RAM. Every frame identical to
+ComfyUI alone's (438 compared).
+
 **On the way:** the first boot after the card moved failed in amdgpu ("Failed to process memory training", the
 card's memory training timed out); reseating its two 8-pin power cables fixed it. The bench script started ComfyUI
 with `--default-device`, which rewrites `CUDA_VISIBLE_DEVICES` to every card: ComfyUI's own `--cuda-device` hid the
 third card.
 
-**Not tested:** an unencrypted or faster disk; video models; long runs.
+**Not tested:** an unencrypted or faster disk; longer or larger videos; long runs.
