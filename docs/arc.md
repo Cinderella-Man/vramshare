@@ -21,7 +21,7 @@ AMD Ryzen 5 5500:
 | A 30B model too big for either card (Muse-Glimmer-30B, 16.8 GB) | a 3,400-token chat with a 200-token answer in 29 s across both cards, against 43 s on the Tesla P100 alone and 55 s across both through system RAM; 24 tokens per second of generation against 14 on the P100 alone | both cards; VRAMShare's for the prompts |
 | A 20B model that fits only the Tesla P100 (gpt-oss-20b, 12.1 GB) | across both cards prompts 1.4-1.6 times and generation 1.26 times as fast as on the Tesla P100 alone (970 against 711, 77 against 62 tokens per second); through system RAM the pair reads prompts slower than the P100 alone | VRAMShare's |
 | A 35B model (34 GB, more than both cards together) | 23 tokens per second across both cards and system RAM; one card alone would need about 24 GB of system RAM for the rest, and this machine has 18 | stock llama.cpp |
-| Training a model in PyTorch across both cards | identical weights on both cards after every run; stock PyTorch has no way to run this job | VRAMShare's library |
+| Training a model in PyTorch across both cards | 10 % faster than on the Arc B580 alone (a GPT 125M, the work split by the cards' speed), identical weights on both cards; stock PyTorch has no way to run this job | VRAMShare's library |
 | PyTorch's exchanges of 1 to 4 MB between the cards | 21 % faster card to card both ways than through system RAM | VRAMShare's |
 
 **What does not get faster:** text generation stays at about 18 tokens per second, card to card or through system
@@ -110,6 +110,19 @@ PyTorch has no common way to connect an Intel card and an NVIDIA card. VRAMShare
 card and one Intel card: [its page](../tools/amd/nccl-bridge/README.md#an-intel-card-with-an-nvidia-card) has the
 build, the check and a training example. With `xe_nv_peer` loaded, `XCCL_TRANSPORT=vram2` keeps each direction in
 the receiving card's memory, the fastest mode for exchanges of 64 KB to 4 MB.
+
+**Give the faster card more of the work.** Split evenly, both cards train at the slower card's pace: on this pair a
+GPT 125M ran at 16,700 tokens per second across both, against 50,600 on the Arc B580 alone. The example trainer
+[train_gpt.py](../tools/nccl-bench/train_gpt.py) takes `--accum-ranks`, one number of micro-batches per card in rank
+order, and weights the losses so each step equals one over all of them. Pick the counts in the ratio of the cards'
+speeds alone (here 1 : 6, the Tesla P100 first):
+
+| tokens per step | Arc B580 alone | both cards (P100 : B580) |
+|---|---|---|
+| 172,032 | 50,618 tokens/s | 52,701 (6 : 36), +4 % |
+| 344,064 | 51,060 tokens/s | 56,152 (12 : 72), +10 % |
+
+Every step spends about 0.3 s exchanging the gradients, so larger batches gain more.
 
 ## Limits
 

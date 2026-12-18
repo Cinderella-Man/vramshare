@@ -10,14 +10,16 @@ Prints per step loss, then: ms per optimizer step, training tokens per second (a
 final weights' sha256 and whether every rank holds the same weights.
 
   torchrun --nproc_per_node=2 train_gpt.py [--model 350m|760m|125m] [--micro 4] [--seq 1024] [--accum 1]
-          [--steps 30] [--warmup 5] [--deterministic]
+          [--accum-ranks 4,22] [--steps 30] [--warmup 5] [--deterministic]
   TRAIN_GPUS=1,2 picks the GPUs (PCI bus order with CUDA_DEVICE_ORDER=PCI_BUS_ID).
   TRAIN_BACKEND=vramshare: the NVIDIA-Intel bridge called directly (tools/amd/nccl-bridge/examples/vramshare_pg.py,
   XCCL_LIB per rank), for an Intel card with an NVIDIA card; the Intel rank runs on PyTorch's XPU build (the device
   type is cuda or xpu, whichever this PyTorch has; XCCL_DEVICE_TYPE overrides).
 
 --accum N: N micro-batches per optimizer step, gradients synced only on the last (DDP no_sync), as real training
-does to amortise communication. --deterministic: exact (math) attention and deterministic kernels, for comparing
+does to amortise communication. --accum-ranks A0,A1,...: each rank its own number of micro-batches per step (more
+for a faster card), every micro-batch's loss weighted so the step's gradient is the mean over all of them, as with
+an even split (equal counts weight the losses as --accum does). --deterministic: exact (math) attention and deterministic kernels, for comparing
 weights between NCCL builds bit for bit; slower, use for correctness, not speed.
 """
 import argparse
@@ -97,6 +99,7 @@ def main():
     ap.add_argument('--seq', type=int, default=1024)
     ap.add_argument('--micro', type=int, default=4, help='sequences per micro-batch per rank')
     ap.add_argument('--accum', type=int, default=1)
+    ap.add_argument('--accum-ranks', default='', help='micro-batches per step for each rank, e.g. 4,22 (overrides --accum)')
     ap.add_argument('--steps', type=int, default=30)
     ap.add_argument('--warmup', type=int, default=5)
     ap.add_argument('--deterministic', action='store_true')
@@ -105,6 +108,9 @@ def main():
     a = ap.parse_args()
 
     rank, world, local = int(os.environ['RANK']), int(os.environ['WORLD_SIZE']), int(os.environ['LOCAL_RANK'])
+    accs = [int(x) for x in a.accum_ranks.split(',')] if a.accum_ranks else [a.accum] * world
+    assert len(accs) == world and min(accs) >= 1, f'--accum-ranks needs {world} counts of at least 1'
+    acc, total = accs[rank], sum(accs)
     gpus = [int(x) for x in os.environ.get('TRAIN_GPUS', ','.join(map(str, range(world)))).split(',')]
     dev = torch.device(DT, gpus[local])
     ACC.set_device(dev)
@@ -137,10 +143,10 @@ def main():
         card = f'sm_{cap[0]}{cap[1]}' if cap else ACC.get_device_name(dev)
         print(f'# GPT {a.model}: {layers} layers x {d}, {h} heads, vocab {a.vocab}, {nparams / 1e6:.0f} M parameters '
               f'({nparams * 4 / 2**20:.0f} MiB of fp32 gradients per step); {world} ranks on GPUs {gpus[:world]}; '
-              f'micro {a.micro} x {a.seq} tokens, accum {a.accum}: {a.micro * a.seq * a.accum * world} tokens per step; '
+              f'micro {a.micro} x {a.seq} tokens, accum {"/".join(map(str, accs))}: {a.micro * a.seq * total} tokens per step; '
               f'float16 autocast; deterministic {a.deterministic}; rank 0 {card}; backend {backend}', flush=True)
 
-    tokens_per_step = a.micro * a.seq * a.accum * world
+    tokens_per_step = a.micro * a.seq * total
     t0 = None
     for step in range(a.warmup + a.steps):
         if step == a.warmup:
@@ -148,13 +154,14 @@ def main():
             dist.barrier()
             t0 = time.time()
         opt.zero_grad(set_to_none=True)
-        for m in range(a.accum):
+        for m in range(acc):
             x = torch.randint(0, a.vocab, (a.micro, a.seq + 1), device=dev, generator=g)
-            ctx = ddp.no_sync() if m < a.accum - 1 else nullcontext()
+            ctx = ddp.no_sync() if m < acc - 1 else nullcontext()
             with ctx:
                 with torch.autocast(DT, dtype=torch.float16):
                     logits = ddp(x[:, :-1])
-                    loss = F.cross_entropy(logits.float().view(-1, a.vocab), x[:, 1:].reshape(-1)) / a.accum
+                    # DDP averages over ranks: world / total makes it the mean over every rank's micro-batches
+                    loss = F.cross_entropy(logits.float().view(-1, a.vocab), x[:, 1:].reshape(-1)) * world / total
                 scaler.scale(loss).backward()
         scaler.unscale_(opt)
         if a.opt == 'adamw':
@@ -162,7 +169,7 @@ def main():
         scaler.step(opt)
         scaler.update()
         if step % 5 == 0 or step == a.warmup + a.steps - 1:
-            lv = loss.detach() * a.accum
+            lv = loss.detach() * total / world
             dist.all_reduce(lv)
             if rank == 0:
                 print(f'step {step:3d} loss {lv.item() / world:.6f}', flush=True)
