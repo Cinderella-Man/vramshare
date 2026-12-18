@@ -216,8 +216,9 @@ Level Zero and runs the same kernels, compiled with SYCL ([`sycl_gpu.h`](sycl_gp
   ([the Arc page](../../../docs/arc.md), step 4), so that the NVIDIA card can map the Intel card's memory, and a check
   at the start refuses it otherwise. A host lane reaches the Intel card through `/dev/udmabuf`, so the user needs read
   and write access to it (on Ubuntu: the group `kvm`).
-- **Limits:** two ranks; DDP (the process group answers all-gather, broadcast and all-reduce; FSDP2 only where PyTorch
-  lets a Python group answer its calls); no graph capture on the Intel side; no vLLM.
+- **Limits:** two ranks; DDP and FSDP2 (the process group answers all-reduce, broadcast, reduce, all-gather,
+  reduce-scatter, all-to-all, gather, scatter, send and receive, under the names PyTorch 2.14 and newer call too; not
+  `batch_isend_irecv`, which asks for a backend inside the group); no graph capture on the Intel side; no vLLM.
 - **Without an Intel card:** `XCCL_SYCL_DEVICE=cpu` runs the Intel rank's kernels on the processor (Intel's OpenCL CPU
   runtime), against a real NVIDIA rank over host lanes: `RANK=0 build-cuda/xccl_test /tmp/id quick` beside
   `RANK=1 XCCL_SYCL_DEVICE=cpu build-sycl/xccl_test /tmp/id quick`. That runs everything but the Level Zero imports
@@ -225,7 +226,11 @@ Level Zero and runs the same kernels, compiled with SYCL ([`sycl_gpu.h`](sycl_gp
   another size).
 - **Tested** on an Arc B580 with a Tesla P100 (PCIe 3.0 x8 each, an AMD Ryzen 5 5500; PyTorch 2.16 XPU and 2.14 CUDA
   in one job): `xccl_test` 1,106 checks right on both cards in every lane mode (host, vram, `XCCL_N2A=vram`, `vram2`),
-  `split_test`, DDP training with identical parameters on both cards. All-reduce, rank 0's timing:
+  `split_test`, `torch_check.py` with `TORCH_CHECK_BACKEND=vramshare` 464 of 464 operations right on both cards (host
+  and `vram2`), DDP and FSDP2 training with identical parameters on both cards. `train_check.py` at its defaults (168
+  MB of gradients exchanged after every step): DDP 52.8 ms a step through system RAM, 52.9 with `vram`, 55.8 with
+  `vram2`; FSDP2 71.1, 73.9 and 84.0 ms. On this machine (two PCIe 3.0 x8 slots) system RAM is the fastest route for
+  training: `XCCL_TRANSPORT=host`. All-reduce, rank 0's timing:
 
   | lanes | 4 B | 64 KiB | 1 MiB | 4 MiB | 256 MiB |
   |---|---|---|---|---|---|

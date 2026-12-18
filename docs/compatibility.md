@@ -402,10 +402,11 @@ VRAMShare's option, Intel's `xe` (2026-12-17 and 18).
   uses the Tesla P100's memory with VRAMShare's `nvidia-drm` option alone; the Tesla P100 uses the Arc B580's memory
   only with `xe_nv_peer` loaded. A 27B model too big for either card answered a 3,700-token chat in 33 s across both,
   against 60 s on the Tesla P100 alone; llama.cpp's tensor parallel read prompts at 207-215 tokens per second card to
-  card, against 75-82 through system RAM. PyTorch trained across both through VRAMShare's library, 10 % faster than
-  the Arc B580 alone with the work split by the cards' speed; stock PyTorch cannot run that job. In ComfyUI the Arc
+  card, against 75-82 through system RAM. PyTorch trained across both through VRAMShare's library (DDP and FSDP2),
+  10 % faster than the Arc B580 alone with the work split by the cards' speed; stock PyTorch cannot run that job. For
+  training, card to card was no faster than system RAM on this pair (DDP level, FSDP2 4-18 % slower). In ComfyUI the Arc
   B580 held 11 GB of a model too big for the Tesla P100 ([docs/arc.md](arc.md)).
-- **Not tested:** vLLM and Strata (neither runs on a Tesla P100), FSDP2, an Intel Core CPU, an Arc A-series card.
+- **Not tested:** vLLM and Strata (neither runs on a Tesla P100), an Intel Core CPU, an Arc A-series card.
 - **CUDA P2P: not possible.** CUDA does not run on Intel cards.
 
 ## Not tested yet

@@ -3,7 +3,8 @@ against values computed on the host. Any number of ranks (one process per card, 
 integers, so every dtype's expected result is exact (fp16/bf16 included; an average over a rank count that isn't a
 power of two is compared to within one rounding). Run under the same launcher as train_check.py (run-pair.sh, or
 run-group.sh for more than two cards) (RANK, WORLD_SIZE, MASTER_ADDR, MASTER_PORT). Prints one line per failed check
-and a summary; exit code 1 on any failure.
+and a summary; exit code 1 on any failure. TORCH_CHECK_BACKEND=vramshare checks the process group in vramshare_pg.py
+instead (an Intel card with an NVIDIA card: run-pair-intel.sh); NCCL's PREMUL_SUM is then skipped.
 """
 import os
 import sys
@@ -14,9 +15,12 @@ import torch.distributed as dist
 
 rank, world = int(os.environ["RANK"]), int(os.environ["WORLD_SIZE"])
 assert world >= 2
-dev = torch.device("cuda:0")
-torch.cuda.set_device(dev)
-dist.init_process_group("nccl", rank=rank, world_size=world, device_id=dev if os.environ.get("DEVICE_ID") else None)
+import accel  # noqa: E402  (the card type: cuda, or xpu for an Intel card)
+
+BACKEND = os.environ.get("TORCH_CHECK_BACKEND", "nccl")
+dev = accel.device(0)
+accel.mod.set_device(dev)
+dist.init_process_group(accel.backend(BACKEND), rank=rank, world_size=world, device_id=dev if os.environ.get("DEVICE_ID") else None)
 fails, checks = [], 0
 R = range(world)
 
@@ -125,7 +129,9 @@ for dt in DT:
 # 00 00 00 3f for 0.5) while naming the type bf16, so NCCL reads 0 and the result is 0 (stock NCCL 2.29.3 too,
 # 2026-12-10); 2.14 passes it right. That check is skipped there, with a line.
 _v = tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2])
-for dt in (torch.float32, torch.float16, torch.bfloat16):
+if BACKEND != "nccl":
+    print(f"[rank {rank}] skipped: PREMUL_SUM (NCCL's own reduce op)", flush=True)
+for dt in (torch.float32, torch.float16, torch.bfloat16) if BACKEND == "nccl" else ():
     if dt == torch.bfloat16 and _v < (2, 14):
         print(f"[rank {rank}] skipped: PREMUL_SUM in bf16 (PyTorch {torch.__version__} passes the factor as a float32; NCCL gives 0 too)", flush=True)
         continue
@@ -162,7 +168,10 @@ for dt in (torch.float32, torch.int64):
             dist.recv(out, src=0)
             dist.send(mine, dst=0)
             check(f"send/recv 0<->{p} {dt}", out, xs[0])
-    for shift in R[1:]:  # a ring in one batch: to rank + shift, from rank - shift
+    if BACKEND != "nccl" and dt == torch.float32:
+        print(f"[rank {rank}] skipped: batch_isend_irecv (PyTorch asks the group's inner backend whether it can "
+              "coalesce, and a Python group has none)", flush=True)
+    for shift in R[1:] if BACKEND == "nccl" else ():  # a ring in one batch: to rank + shift, from rank - shift
         out = torch.empty_like(mine)
         to, frm = (rank + shift) % world, (rank - shift) % world
         reqs = dist.batch_isend_irecv([dist.P2POp(dist.isend, mine, to), dist.P2POp(dist.irecv, out, frm)])
@@ -171,12 +180,12 @@ for dt in (torch.float32, torch.int64):
         check(f"batch_isend_irecv ring +{shift} {dt}", out, xs[frm])
 dist.barrier()
 # async work handles and a second stream
-s = torch.cuda.Stream()
-with torch.cuda.stream(s):
+s = accel.mod.Stream()
+with accel.mod.stream(s):
     x = inp(1 << 16, torch.float32, rank).to(dev)
     w = dist.all_reduce(x, async_op=True)
 w.wait()
-torch.cuda.synchronize()
+accel.mod.synchronize()
 check("all_reduce async on a side stream", x, sum(inp(1 << 16, torch.float32, r) for r in R))
 # new groups: all ranks, every pair with rank 0, the first half, and one-rank groups
 subsets = [list(R)] + [[0, p] for p in R[1:]] + ([list(R)[:(world + 1) // 2]] if world > 2 else [])

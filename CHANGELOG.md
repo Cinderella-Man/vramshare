@@ -7,6 +7,14 @@
 
 ## 2026-12-18
 
+- [FSDP2 across an Intel Arc card and an NVIDIA card](docs/arc.md#pytorch-across-both-cards): the library's Python
+  process group (`vramshare_pg.py`) keeps the name PyTorch gives it (FSDP2's device mesh asks for it), answers the
+  names PyTorch 2.14 and newer call (`all_gather_single`, `reduce_scatter_single`, `all_to_all_single` and the
+  coalesced pair), gather and scatter, and destroys its communicator when Python exits: before, a job whose group
+  stayed referenced to the end (FSDP2) could crash at exit on the Intel side, after its results. On an Arc B580 +
+  Tesla P100 FSDP2 trained with identical weights on both cards; `torch_check.py` runs on an Intel card
+  (`TORCH_CHECK_BACKEND=vramshare`), 464 of 464 right. For training, card to card was no faster than system RAM on
+  that machine (DDP level, FSDP2 4-18 % slower): the pages say so and name `XCCL_TRANSPORT=host`.
 - [An Intel Arc card holds the part of a model that does not fit the NVIDIA card](docs/arc.md#a-model-too-big-for-the-nvidia-card-comfyui):
   the park library (`tools/amd/park`) takes a discrete Intel card as well as an AMD one, with `xe_nv_peer` loaded. In
   ComfyUI with ComfyUI-GPU-Offload 0.3.2, an Arc B580 held 11 GB of Chroma1-HD for a Tesla P100, every image the same

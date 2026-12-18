@@ -22,7 +22,7 @@ AMD Ryzen 5 5500:
 | A 30B model too big for either card (Muse-Glimmer-30B, 16.8 GB) | a 3,400-token chat with a 200-token answer in 29 s across both cards, against 43 s on the Tesla P100 alone and 55 s across both through system RAM; 24 tokens per second of generation against 14 on the P100 alone | both cards; VRAMShare's for the prompts |
 | A 20B model that fits only the Tesla P100 (gpt-oss-20b, 12.1 GB) | across both cards prompts 1.4-1.6 times and generation 1.26 times as fast as on the Tesla P100 alone (970 against 711, 77 against 62 tokens per second); through system RAM the pair reads prompts slower than the P100 alone | VRAMShare's |
 | A 35B model (34 GB, more than both cards together) | 23 tokens per second across both cards and system RAM; one card alone would need about 24 GB of system RAM for the rest, and this machine has 18 | stock llama.cpp |
-| Training a model in PyTorch across both cards | 10 % faster than on the Arc B580 alone (a GPT 125M, the work split by the cards' speed), identical weights on both cards; stock PyTorch has no way to run this job | VRAMShare's library |
+| Training a model in PyTorch across both cards | 10 % faster than on the Arc B580 alone (a GPT 125M, the work split by the cards' speed), identical weights on both cards, with DDP or FSDP2; stock PyTorch has no way to run this job | VRAMShare's library; card to card was no faster than through system RAM for training here |
 | PyTorch's exchanges of 1 to 4 MB between the cards | 21 % faster card to card both ways than through system RAM | VRAMShare's |
 | An image model too big for the Tesla P100, in ComfyUI (Chroma1-HD, 17.8 GB) | the Arc B580 holds 11 GB of it, every image the same as ComfyUI's own; 154 against 160 s an image, 206 against 239 s right after a prompt change | VRAMShare's, small here: the Tesla P100's own computing sets the pace |
 
@@ -129,6 +129,23 @@ speeds alone (here 1 : 6, the Tesla P100 first):
 | 344,064 | 51,060 tokens/s | 56,152 (12 : 72), +10 % |
 
 Every step spends about 0.3 s exchanging the gradients, so larger batches gain more.
+
+**FSDP2 works too**, with the same library: PyTorch's `fully_shard` across both cards trained with the gathered
+weights identical on both cards and the same losses as DDP's.
+
+**For training, card to card was no faster than system RAM on this machine.** In a test that exchanges 168 MB of
+gradients after every step (the library's `train_check.py` at its defaults, a 42M-parameter model), so the route
+between the cards sets the pace:
+
+| route | DDP step | FSDP2 step |
+|---|---|---|
+| through system RAM (`XCCL_TRANSPORT=host`) | 52.8 ms | 71.1 ms |
+| the Arc card writes into the NVIDIA card's memory (the default) | 52.9 ms | 73.9 ms |
+| each card writes into the other's memory (`vram2`) | 55.8 ms | 84.0 ms |
+
+Both cards sit in PCIe 3.0 x8 slots wired to the CPU, and the processor reaches system RAM as fast as the other card.
+For training on a machine like this, set `XCCL_TRANSPORT=host`. (On an NVIDIA + AMD pair in PCIe 3.0 x4 slots the
+same test ran 20 % faster card to card: [amd.md](amd.md).)
 
 ## A model too big for the NVIDIA card (ComfyUI)
 

@@ -85,6 +85,9 @@ The slot sets the ceiling, not the method: every route between two cards is capp
   ([the report](reports/2x-xeon_x99_2x-tesla-p40.md#two-tesla-p40s-on-two-cpu-sockets-of-an-x99-server-works-slower-than-system-ram)).
 - **An AMD card with both directions card to card.** The training test above then took longer than through system
   RAM. The library sends the NVIDIA card's data to the AMD card through system RAM unless you tell it otherwise.
+- **Training across an Intel Arc card and an NVIDIA card.** On an Arc B580 + Tesla P100 in PCIe 3.0 x8 slots, DDP
+  was as fast card to card as through system RAM and FSDP2 4-18 % slower; the gain there is that the job runs at all
+  ([docs/arc.md](docs/arc.md#pytorch-across-both-cards)).
 - **A card behind an AMD AM5 chipset.** A reader's RTX 4090 + RTX 3060 on a B650 board read prompts 19 % slower
   card to card: writing into the chipset card runs at a third of the other direction's speed. With
   `NCCL_VRAMSHARE_SPLIT_BYTES=auto` the fork kept system RAM and lost nothing

@@ -14,6 +14,7 @@ DDP needs (all-gather, broadcast, all-reduce), all-gather and reduce-scatter int
 PyTorch lets a Python group answer them), reduce, all-to-all, send and receive, barrier. Two ranks (the bridge's
 Intel build), or one.
 """
+import atexit
 import ctypes
 import os
 import threading
@@ -152,9 +153,25 @@ class VramshareGroup(dist.ProcessGroup):
         self._comm = None
         self._dev = None
         self._mu = threading.Lock()
+        _groups.append(self)
 
     def getBackendName(self):
         return "vramshare"
+
+    # PyTorch reads a group's name from the backends registered inside it, and this group, returned to PyTorch as the
+    # whole group, has none: asking for it fails with "ProcessGroup name not set". DDP never asks; FSDP2's device mesh
+    # and DTensor do. So the group keeps the name PyTorch gives it.
+    def _set_group_name(self, name):
+        self._vs_name = name
+        try:
+            super()._set_group_name(name)
+        except Exception:
+            pass
+
+    @property
+    def group_name(self):
+        name = getattr(self, "_vs_name", None)
+        return name if name is not None else super().group_name
 
     def _c(self, t):
         """The communicator: made at the group's first call, on the card of that call's tensor (every rank makes its
@@ -289,6 +306,48 @@ class VramshareGroup(dist.ProcessGroup):
         back()
         return _Done([output])
 
+    # PyTorch 2.14 and newer call these names from all_gather_into_tensor, reduce_scatter_tensor, all_to_all_single
+    # and their coalesced forms (FSDP2 uses the first two); older versions call the ones above.
+    def all_gather_single(self, output, input, opts=None):
+        return self._allgather_base(output, input, opts)
+
+    def all_gather_single_coalesced(self, outputs, inputs, opts=None):
+        return self.allgather_into_tensor_coalesced(outputs, inputs, opts)
+
+    def reduce_scatter_single(self, output, input, opts=None):
+        return self._reduce_scatter_base(output, input, opts)
+
+    def reduce_scatter_single_coalesced(self, outputs, inputs, opts=None):
+        return self.reduce_scatter_tensor_coalesced(outputs, inputs, opts)
+
+    def all_to_all_single(self, output, input, output_split_sizes, input_split_sizes, opts=None):
+        return self.alltoall_base(output, input, output_split_sizes, input_split_sizes, opts)
+
+    # gather and scatter: the root receives from (sends to) every other rank in turn, through send and recv below.
+    def gather(self, output_tensors, input_tensors, opts):
+        root, x = opts.rootRank, input_tensors[0]
+        if self.rank() == root:
+            for r, o in enumerate(output_tensors[0]):
+                if r == root:
+                    o.copy_(x)
+                else:
+                    self.recv([o], r)
+        else:
+            self.send([x], root)
+        return _Done(output_tensors)
+
+    def scatter(self, output_tensors, input_tensors, opts):
+        root, out = opts.rootRank, output_tensors[0]
+        if self.rank() == root:
+            for r, i in enumerate(input_tensors[0]):
+                if r == root:
+                    out.copy_(i)
+                else:
+                    self.send([i], r)
+        else:
+            self.recv([out], root)
+        return _Done(output_tensors)
+
     def send(self, tensors, dst, tag=0):
         for t in tensors:
             x = t.contiguous()
@@ -318,12 +377,32 @@ class VramshareGroup(dist.ProcessGroup):
         _sync(dev)
         return _Done([t])
 
-    def __del__(self):
-        if self._comm is not None and _lib is not None:
+    def _destroy(self):
+        if getattr(self, "_comm", None) is not None and _lib is not None:
             try:
                 _lib.ncclCommDestroy(self._comm)
             except Exception:
                 pass
+        self._comm = None
+
+    def shutdown(self):
+        self._destroy()
+
+    def __del__(self):
+        self._destroy()
+
+
+# Every group's communicator is destroyed when Python exits, before the cards' runtimes go: a group still referenced
+# then (FSDP2's device mesh keeps it to the end) never runs __del__ in time, and the library's watcher thread, still
+# running, wrote into memory Intel's runtime had already freed when the other rank closed its connection (a segfault
+# at exit, after the results). Destroying the communicator stops the watcher first.
+_groups = []
+
+
+@atexit.register
+def _destroy_all():
+    for g in _groups:
+        g._destroy()
 
 
 def _create(store, rank, size, timeout):
