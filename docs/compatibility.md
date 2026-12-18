@@ -34,6 +34,7 @@ already works, so this table lists every pair from this repository and from the 
 | [Two Tesla V100s](#two-tesla-v100s) | Volta | works | **works** |
 | [Two Tesla P40s on two CPU sockets](#two-tesla-p40s-on-two-cpu-sockets) | Pascal | not possible (two CPUs) | works, **slower than system RAM** |
 | [RTX 4090 + RTX 3060 behind an AM5 chipset](#rtx-4090--rtx-3060-behind-an-am5-chipset) | Ada + Ampere | not possible (two generations) | works, **slower than system RAM** on that board (a reader's report); `auto` keeps system RAM |
+| [RTX 3060 + RTX 3090 behind a B550 chipset](#rtx-3060--rtx-3090-behind-a-b550-chipset) | Ampere | not tested | **works** on NVIDIA's own driver through the CUDA layer, 3.3 GB/s (system RAM 2.8); ComfyUI no faster on this board |
 | [RTX 3060 + RTX 3090 on an Intel desktop CPU](#rtx-3060--rtx-3090-on-an-intel-desktop-cpu) (any two cards in two slots of an Intel Core CPU) | Ampere | **not possible** on any driver: the CPU passes writes between its slots, not reads | **works, writes only** (a reader's machine): NCCL 1.5x, llama.cpp prompts +7 to +13 %, training +6.5 %, every result right; needs the NCCL fork's release `.6` or newer ([intel.md](intel.md)) |
 | [RTX 2060 + RTX 3060](#rtx-2060--rtx-3060) | Turing + Ampere | works with workarounds | **works** |
 | [Three RTX 3090s](#three-rtx-3090s) | Ampere | works | **works** |
@@ -201,6 +202,19 @@ Ada + Ampere, on driver 590.48.01 (closed modules), an MSI B650 board with the R
   [the report](../reports/ryzen5-7600_msi-b650-gaming-plus-wifi_rtx4090_rtx3060-chipset.md#rtx-4090--rtx-3060-behind-the-chipset-of-a-b650-board-works-slower-than-system-ram)).
 - **CUDA P2P: not possible.** CUDA refuses peer access between Ada and Ampere cards.
 - Both cards on CPU lanes, and the RTX 3060 fetching the RTX 4090's data itself: not tested.
+
+### RTX 3060 + RTX 3090 behind a B550 chipset
+
+Ampere, NVIDIA's own closed driver 580.178.04, an MSI B550 board with the RTX 3060 in the CPU slot and the RTX 3090 in
+the chipset slot (PCIe 3.0 x4).
+
+- **VRAMShare: works.** Through the CUDA layer, memory sharing and `cudaIpc` both ways and copies 3090 -> 3060 with
+  every word right; copies at 3.3 GB/s against 2.8 GB/s through system RAM. ComfyUI on the RTX 3060 with the 3090
+  holding what does not fit (ComfyUI-GPU-Offload): no gain, because while ComfyUI works the 3090's copies come at
+  about 1.5 GB/s, slower than the NVMe; ComfyUI-GPU-Offload 0.4.2 then leaves the card out and is level with ComfyUI
+  alone ([the report](../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rtx3060_rtx3090-chipset.md)).
+- **CUDA P2P: not tested** on this pair (the P2P guide's patched driver).
+- NCCL, llama.cpp and vLLM on this pair: not tested.
 
 ### RTX 3060 + RTX 3090 on an Intel desktop CPU
 
