@@ -37,10 +37,12 @@ MODELS = {
 }
 
 
-def machine(models, cpu=AMD, driver=OPEN620, peer=True, switch=(), copy_bad=(), files=None):
+def machine(models, cpu=AMD, driver=OPEN620, peer=True, switch=(), copy_bad=(), files=None, others=()):
     """A made-up machine: the cards in CPU slots of their own root ports, except the indexes in `switch`, which sit
     below one PCIe switch in one root port. `peer`: what CUDA answers for every pair. `copy_bad`: pairs (a, b) whose
-    copy check comes back with wrong bytes. `files`: more files the machine has (path: text), such as modprobe.d's."""
+    copy check comes back with wrong bytes. `files`: more files the machine has (path: text), such as modprobe.d's.
+    `others`: graphics of other makers, (kind, bdf, what lspci names it) with kind amd, intel, amd-igpu (an AMD
+    processor's integrated graphics: a processor function, vendor 1022, in the same slot) or intel-igpu."""
     cards = []
     for i, m in enumerate(models):
         name, cc, mb, chip = MODELS[m]
@@ -50,8 +52,13 @@ def machine(models, cpu=AMD, driver=OPEN620, peer=True, switch=(), copy_bad=(), 
         else:
             c.update(root=f'0000:00:{i + 2:02x}.0', place='cpu', via='', bridge=None)
         cards.append(c)
+    pci = {c['bdf']: ('0x10de', '0x030000', '0x2204', c['name']) for c in cards}
+    for kind, bdf, name in others:
+        pci[bdf] = ('0x1002' if kind.startswith('amd') else '0x8086', '0x030000', '0x73bf', name)
+        if kind == 'amd-igpu':
+            pci[bdf[:-1] + '2'] = ('0x1022', '0x108000', '0x1649', 'Advanced Micro Devices, Inc. [AMD] PSP/CCP')
     return {'cards': cards, 'cpu': cpu, 'driver': driver, 'peer': peer, 'copy_bad': set(copy_bad),
-            'files': dict(files or {})}
+            'files': dict(files or {}), 'pci': pci}
 
 
 class Guarded:
@@ -89,6 +96,8 @@ def run(m, argv=()):
     def glob(pattern):
         if pattern == '/etc/modprobe.d/*.conf':
             return sorted(f for f in m['files'] if f.startswith('/etc/modprobe.d/') and f.endswith('.conf'))
+        if pattern == '/sys/bus/pci/devices/*':
+            return sorted(f'/sys/bus/pci/devices/{b}' for b in m['pci'])
         return miss('glob', [])(pattern)
 
     ws.open = guarded_open
@@ -138,6 +147,9 @@ def run(m, argv=()):
 
     sysfs = {'/proc/driver/nvidia/version': m['driver'], '/proc/cpuinfo': m['cpu'], '/etc/os-release': 'ID=ubuntu',
              **m['files']}
+    for b, (ven, cls, dev, _) in m['pci'].items():
+        sysfs.update({f'/sys/bus/pci/devices/{b}/vendor': ven, f'/sys/bus/pci/devices/{b}/class': cls,
+                      f'/sys/bus/pci/devices/{b}/device': dev})
     ws.not_linux = lambda: ''
     ws.read_gpus = read_gpus
     ws.read_unlisted = lambda listed: []
@@ -152,7 +164,8 @@ def run(m, argv=()):
     ws.find_toolkits = lambda: []
     ws.held_branches = lambda: []
     ws.find_fork = lambda: ''
-    ws.run = lambda cmd, timeout=60: ''
+    ws.run = lambda cmd, timeout=60: (f'{cmd[2][5:]} VGA compatible controller: {m["pci"][cmd[2]][3]}'
+                                      if cmd[:2] == ['lspci', '-s'] and cmd[2] in m['pci'] else '')
 
     saved = sys.argv
     sys.argv = ['which-setup.py', *argv]
@@ -239,6 +252,37 @@ CASES = {
         machine(['3090', '3090']), ['--test'],
         [],
         ['wrong data', 'Run with --test', 'run with --test']),
+    # one NVIDIA card and an AMD card, the pair VRAMShare's README leads with: once told "One GPU: nothing to share"
+    # (code review 2026-12-14, queue 377 a)
+    'one RTX 3090 and an RX 6800 XT': (
+        machine(['3090'], others=[('amd', '0000:0d:00.0', 'Advanced Micro Devices, Inc. [AMD/ATI] Navi 21 [Radeon RX '
+                                   '6800/6800 XT / 6900 XT] (rev c1)')]), [],
+        ['AMD card  Navi 21 [Radeon RX 6800/6800 XT / 6900 XT]  0000:0d:00.0', 'One NVIDIA card and an AMD card',
+         'vramshare/blob/main/docs/amd.md'],
+        ['One GPU', 'nothing to share', '(rev c1)', 'Advanced Micro Devices']),
+    'one RTX 3090 and an Arc B580': (
+        machine(['3090'], cpu=INTEL, others=[('intel', '0000:03:00.0', 'Intel Corporation Battlemage G21 [Arc B580]'),
+                                             ('intel-igpu', '0000:00:02.0', 'Intel Corporation CometLake-S GT2 '
+                                              '[UHD Graphics 630] (rev 05)')]), [],
+        ['Intel card  Battlemage G21 [Arc B580]  0000:03:00.0', 'One NVIDIA card and an Intel card',
+         'vramshare/blob/main/docs/arc.md'],
+        ['One GPU', 'UHD Graphics 630', 'an AMD card']),
+    # integrated graphics are no card to share with: an AMD processor's (a processor function in its slot), Intel's
+    'one RTX 3090 beside an AMD processor\'s integrated graphics': (
+        machine(['3090'], others=[('amd-igpu', '0000:0e:00.0', 'Advanced Micro Devices, Inc. [AMD/ATI] Raphael '
+                                   '(rev c5)')]), [],
+        ['One GPU: nothing to share'],
+        ['AMD card', 'Raphael', 'One NVIDIA card']),
+    'one RTX 3090 beside Intel\'s integrated graphics': (
+        machine(['3090'], cpu=INTEL, others=[('intel-igpu', '0000:00:02.0', 'Intel Corporation CometLake-S GT2 '
+                                              '[UHD Graphics 630] (rev 05)')]), [],
+        ['One GPU: nothing to share'],
+        ['Intel card', 'One NVIDIA card']),
+    'two RTX 3090s and an RX 6800 XT': (
+        machine(['3090', '3090'], others=[('amd', '0000:0d:00.0', 'Advanced Micro Devices, Inc. [AMD/ATI] Navi 21 '
+                                           '[Radeon RX 6800/6800 XT / 6900 XT] (rev c1)')]), [],
+        ['AMD card  Navi 21', 'GPU 0 + GPU 1', 'vramshare/blob/main/docs/amd.md'],
+        ['One GPU', 'One NVIDIA card']),
 }
 
 

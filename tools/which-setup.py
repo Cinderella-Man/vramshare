@@ -213,6 +213,31 @@ def read_unlisted(listed):
     return out
 
 
+def read_others():
+    """Graphics cards of other makers on the PCI bus, as (bdf, 'AMD' or 'Intel', name): VRAMShare shares VRAM between
+    an NVIDIA card and an AMD or Intel card. Integrated graphics left out: Intel's sits on bus 00, an AMD processor's
+    shares its PCI slot with functions of the processor itself (vendor 1022: its security processor, USB)."""
+    devs = {os.path.basename(d): (sysread(f'{d}/vendor'), sysread(f'{d}/class'))
+            for d in sorted(glob.glob('/sys/bus/pci/devices/*'))}
+    out = []
+    for bdf, (ven, cls) in devs.items():
+        if not cls.startswith(('0x0300', '0x0302', '0x0380')):
+            continue
+        slot = bdf.rsplit('.', 1)[0]
+        if ven == '0x1002' and not any(v == '0x1022' and b.rsplit('.', 1)[0] == slot for b, (v, _) in devs.items()):
+            who = 'AMD'
+        elif ven == '0x8086' and bdf.split(':')[1] != '00':
+            who = 'Intel'
+        else:
+            continue
+        name = re.sub(r'^(Advanced Micro Devices, Inc\. \[AMD/ATI\]|Intel Corporation) | \(rev \w+\)$', '', pci_name(bdf))
+        out.append((bdf, who, name or f'{who} device {sysread(f"/sys/bus/pci/devices/{bdf}/device")}'))
+    return out
+
+
+OTHER_DOCS = {'AMD': 'docs/amd.md', 'Intel': 'docs/arc.md'}
+
+
 def read_pci(g):
     dev = f'/sys/bus/pci/devices/{g.bdf}'
     comps = BDF.findall(os.path.realpath(dev))
@@ -591,6 +616,7 @@ def main():
     listed = read_gpus()
     unlisted = read_unlisted(listed)
     gpus = listed + unlisted
+    others = read_others()
     if not gpus:
         print('No NVIDIA graphics card on the PCI bus.')
         return 2
@@ -654,6 +680,9 @@ def main():
                   f'(kernel driver: {g.bound or "none"})' + (f', BAR1 {mib(g.bar1)}' if g.bar1 else ''))
         extra = f'; USB-C functions present: {", ".join(g.usbc)}' if g.usbc else ''
         print(f'       {where(g)}{", " + g.link if g.link else ""}; IOMMU {g.iommu}{extra}')
+    for bdf, who, name in others:
+        print(f'{who} card  {name}  {bdf}\n       VRAMShare shares VRAM between it and an NVIDIA card: '
+              f'{VRAMSHARE}/blob/main/{OTHER_DOCS[who]}')
     if cuda_err:
         print(f'\nCUDA could not be asked ({cuda_err}): the "CUDA P2P now" answers below are unknown.')
 
@@ -785,6 +814,13 @@ def main():
         print(f'  [check] PyTorch: not in this Python ({sys.executable}); to check yours: '
               f'--python <venv>/bin/python')
 
+    if len(gpus) < 2 and others:
+        whos = sorted({who for _, who, _ in others})
+        print(f'\nOne NVIDIA card{"," if len(whos) > 1 else " and"} {" and ".join(f"an {w} card" for w in whos)}: '
+              f'VRAMShare shares VRAM between them. Its {"pages" if len(whos) > 1 else "page"} for this: ' +
+              ', '.join(f'{VRAMSHARE}/blob/main/{OTHER_DOCS[w]}' for w in whos))
+        print_cmds(cmds, ubuntu)
+        return 0
     if len(gpus) < 2:
         print('\nOne GPU: nothing to share between cards. With two or more, run this again.')
         print_cmds(cmds, ubuntu)

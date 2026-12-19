@@ -7,6 +7,10 @@
 
 ## 2026-12-19
 
+- **`which-setup.py` sees AMD and Intel cards.** With one NVIDIA card and an AMD card, the pair this project leads
+  with, it said "One GPU: nothing to share". It now lists the AMD card (or an Intel Arc card) and points at
+  [docs/amd.md](docs/amd.md) (or [docs/arc.md](docs/arc.md)); a processor's integrated graphics do not count.
+  [SETUP-WITH-AI.md](SETUP-WITH-AI.md) has the row for it.
 - **The NCCL bridge no longer gives wrong results on an RX 6000 or newer without `amdgpu_nv_peer`.** Its default
   (`auto`) had the AMD card write into the NVIDIA card's memory whether or not the module mapped that memory uncached,
   and without it some writes arrived after the flag that says they are there (53 and 24 of 1,106 checks wrong on an
