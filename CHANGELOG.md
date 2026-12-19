@@ -7,6 +7,19 @@
 
 ## 2026-12-19
 
+- **The NCCL bridge no longer gives wrong results on an RX 6000 or newer without `amdgpu_nv_peer`.** Its default
+  (`auto`) had the AMD card write into the NVIDIA card's memory whether or not the module mapped that memory uncached,
+  and without it some writes arrived after the flag that says they are there (53 and 24 of 1,106 checks wrong on an
+  RTX 3090 + RX 6800 XT). It now checks at the start: without the module, or with one built from an earlier version, `auto`
+  takes system RAM and says why, and a route named in `XCCL_TRANSPORT` stops with the reason
+  ([report](reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md#the-nccl-bridge-without-amdgpu_nv_peer)).
+  To keep the card-to-card route, build `amdgpu_nv_peer` again and load it again.
+- **`amdgpu_nv_peer` checks the arguments of the functions it hooks.** Its uncached mapping read kernel 7.0's arguments
+  on every kernel; older kernels take others, and there the hook would have followed wrong pointers. The build now
+  reads them from the running kernel and leaves that part out where they differ (`takes other arguments on this
+  kernel`). `/sys/module/amdgpu_nv_peer/parameters/uncached_hooks` says which generations have the mapping.
+- **`make -C tools/amd` reads the running kernel at every build.** It kept the first build's `amdgpu_offsets.h`, so
+  after a kernel update, or with `pahole` installed after the first build, the module was built with the old values.
 - [`tools/amd/xv_dmabuf`](tools/amd/xv_dmabuf.cpp)'s copy through system RAM (`xv_dmabuf s <S> <D>`) no longer reports
   wrong words that are not there. It cleared the CPU's caches once, before it had mapped its buffer and long before the
   NVIDIA card wrote. The NVIDIA card writes system RAM past those caches, and an AMD card's reads were then answered

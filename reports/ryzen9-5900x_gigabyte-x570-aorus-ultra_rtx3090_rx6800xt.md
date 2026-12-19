@@ -140,7 +140,8 @@ saves. With the Radeon holding, 16 GB of RAM ran as fast as all of the machine's
 ComfyUI alone's (438 compared).
 
 <a id="copies-through-system-ram"></a>
-**Copies through system RAM, every word checked** (2026-12-19; the stock `nvidia-drm`, `amdgpu_nv_peer` not loaded,
+**Copies through system RAM, every word checked** (2026-12-19; VRAMShare's `nvidia-drm` loaded, which this route
+does not use, `amdgpu_nv_peer` not loaded,
 the Radeon kept awake at power level high): the test program `tools/amd/xv_dmabuf` with `s 1 2 64`, the route without
 memory sharing. The 3090 copies 64 MiB of its memory into system RAM, the Radeon copies it into its own, and every
 word is checked on the Radeon: 13.15 GB/s for the first hop, 14.37 GB/s for the second (means of 50 runs). The program
@@ -150,6 +151,17 @@ past them), and the Radeon's reads were answered from those copies. The program 
 mapped its buffer and long before the 3090's turn. Fixed (it maps the buffer first and clears the caches right before
 each card's turn): 130 runs of 130 right, at the same speed. The other way round (the Radeon into system RAM, the
 3090 out of it) 5 of 5, and system RAM shared with each card directly (`u 1 64`, `u 2 64`) right both ways.
+
+<a id="the-nccl-bridge-without-amdgpu_nv_peer"></a>
+**The NCCL bridge without `amdgpu_nv_peer`** (2026-12-19; `xccl_test` from `tools/amd/nccl-bridge`, 1,106 checks per
+side, in place; the 3090 on CPU lanes with the Radeon, the Radeon at power level high). On this layout the bridge's
+`auto` has the Radeon write into the 3090's video memory. With the module not loaded, the bridge as it was until this
+date did that and got 53 and 24 of its 1,106 checks wrong: the Radeon's cache sends those writes on in its own order,
+some after the flag that says they are there. The bridge now checks at the start that the module maps the 3090's memory
+uncached for this card's generation. Without the module it takes system RAM and says why: 0 wrong. With the module of
+the version before (it does not say whether it maps that memory uncached) it asks for a rebuild and takes system RAM:
+0 wrong. With `XCCL_TRANSPORT=vram` and no module it stops at the start with the reason. With the module as built
+now (`uncached_hooks` 7: RX 6000, 7000 and 9000) it goes card to card: 0 wrong.
 
 **On the way:** the first boot after the card moved failed in amdgpu ("Failed to process memory training", the
 card's memory training timed out); reseating its two 8-pin power cables fixed it. The bench script started ComfyUI

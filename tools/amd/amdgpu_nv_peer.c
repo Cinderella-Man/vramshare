@@ -26,7 +26,10 @@
  * gmc_v10_0_get_vm_pte / gmc_v11_0_get_vm_pte / gmc_v12_0_get_vm_pte(adev, vm, bo, vm_flags, *flags) sets MTYPE UC
  * (GFX10/11: bits 48-50; GFX12, the RX 9000 and Radeon AI PRO R9700: bits 54-55) in the PTE flags of
  * buffers that nvidia_drm exported. amdgpu_bo's offset of its ttm_buffer_object is private: the build reads it
- * from the running kernel's BTF (gen-offsets.sh, pahole) into amdgpu_offsets.h.
+ * from the running kernel's BTF (gen-offsets.sh, pahole) into amdgpu_offsets.h, with whether each of the three
+ * functions takes those five arguments on this kernel (before kernel 7.0 they took (adev, mapping, flags)): a function
+ * gets its hook only if it does. /sys/module/amdgpu_nv_peer/parameters/uncached_hooks says which generations have
+ * it (1 GFX10, 2 GFX11, 4 GFX12); VRAMShare's NCCL bridge reads it before it lets the AMD card write into NVIDIA VRAM.
  *
  * Build: make (in this folder)     Load: sudo insmod amdgpu_nv_peer.ko     Unload: sudo rmmod amdgpu_nv_peer
  */
@@ -40,6 +43,11 @@
 #include <linux/string.h>
 
 #include "amdgpu_offsets.h"
+#ifndef AMDGPU_PTE_HOOK_V10 /* an amdgpu_offsets.h from before the argument check: no hook */
+#define AMDGPU_PTE_HOOK_V10 0
+#define AMDGPU_PTE_HOOK_V11 0
+#define AMDGPU_PTE_HOOK_V12 0
+#endif
 
 static atomic_t marked = ATOMIC_INIT(0);
 static atomic_t uncached = ATOMIC_INIT(0);
@@ -127,7 +135,12 @@ static struct kretprobe nv_pte_krp[] = {
 	{ .kp.symbol_name = "gmc_v12_0_get_vm_pte", .entry_handler = nv_pte_entry, .handler = nv_pte_ret12,
 	  .data_size = sizeof(struct pte_call), .maxactive = 64 },
 };
+/* gen-offsets.sh per function: 1 its arguments are the ones read above, 0 not in this kernel, -1 other arguments */
+static const int nv_pte_args[ARRAY_SIZE(nv_pte_krp)] = { AMDGPU_PTE_HOOK_V10, AMDGPU_PTE_HOOK_V11, AMDGPU_PTE_HOOK_V12 };
 static bool nv_pte_on[ARRAY_SIZE(nv_pte_krp)];
+static int uncached_hooks;
+module_param(uncached_hooks, int, 0444);
+MODULE_PARM_DESC(uncached_hooks, "read-only: the generations whose imports of NVIDIA VRAM are mapped uncached (1 GFX10, 2 GFX11, 4 GFX12)");
 #if AMDGPU_BO_TBO_OFFSET < 0
 #define NV_PTE_HOOK 0 /* built without the running kernel's BTF: amdgpu_bo's layout is unknown */
 #else
@@ -145,10 +158,16 @@ static int __init amdgpu_nv_peer_init(void)
 	pr_info("amdgpu_nv_peer: NVIDIA importers of amdgpu dma-bufs get VRAM (peer2peer) where amdgpu allows P2P\n");
 	if (!NV_PTE_HOOK)
 		pr_warn("amdgpu_nv_peer: built without BTF (pahole): on an RX 6000/7000/9000 card, its writes into NVIDIA VRAM can arrive out of order; install pahole (dwarves) and rebuild\n");
+	uncached_hooks = 0;
 	for (size_t i = 0; NV_PTE_HOOK && i < ARRAY_SIZE(nv_pte_krp); i++) {
-		nv_pte_on[i] = register_kretprobe(&nv_pte_krp[i]) == 0;
-		if (nv_pte_on[i])
+		if (nv_pte_args[i] < 0)
+			pr_warn("amdgpu_nv_peer: %s takes other arguments on this kernel (the build said which): no uncached mapping through it\n",
+				nv_pte_krp[i].kp.symbol_name);
+		nv_pte_on[i] = nv_pte_args[i] > 0 && register_kretprobe(&nv_pte_krp[i]) == 0;
+		if (nv_pte_on[i]) {
+			uncached_hooks |= 1 << i;
 			pr_info("amdgpu_nv_peer: imports of NVIDIA VRAM mapped uncached (%s)\n", nv_pte_krp[i].kp.symbol_name);
+		}
 	}
 	return 0;
 }
