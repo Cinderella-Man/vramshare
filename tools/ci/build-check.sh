@@ -82,8 +82,9 @@ amd|amd-mainline)
   fi
   K=$(headers); [ -n "$K" ] || fail "no kernel headers"
   cp -a "$R/tools/amd" "$W/amd"; cd "$W/amd"
-  # no amdgpu BTF here: the module builds without the uncached mapping, as gen-offsets.sh does without BTF
-  printf '/* build-check.sh: no BTF */\n#define AMDGPU_BO_TBO_OFFSET -1\n' > amdgpu_offsets.h
+  # no amdgpu BTF here: gen-offsets.sh writes the header without the uncached mapping, as on a machine without BTF
+  ./gen-offsets.sh > amdgpu_offsets.h || fail "gen-offsets.sh failed"
+  grep -q 'AMDGPU_PTE_HOOK_V10 0' amdgpu_offsets.h || fail "gen-offsets.sh without BTF: $(cat amdgpu_offsets.h)"
   make -C "/lib/modules/$K/build" M="$PWD" modules > "$W/build.log" 2>&1 || { tail -n 30 "$W/build.log"; fail "amdgpu_nv_peer does not build against $K"; }
   echo "OK: amdgpu_nv_peer.ko, kernel $K ($(modinfo -F license amdgpu_nv_peer.ko))"
   ;;
