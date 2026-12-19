@@ -14,8 +14,7 @@ on:
     branches: [main]
     tags: ['v2*']   # a release: paths are not looked at for tags
     paths: ['**.md', 'docs/**', 'tools/which-setup.py', 'tools/ci/*.py', '.github/workflows/check.yml']
-  pull_request:
-    paths: ['**.md', 'docs/**', 'tools/which-setup.py', 'tools/ci/*.py', '.github/workflows/check.yml']
+  pull_request:   # every pull request, whatever it touches: a required check that does not run blocks the merge
 
 permissions:
   contents: read

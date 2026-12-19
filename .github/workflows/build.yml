@@ -13,9 +13,7 @@ on:
     branches: [main]
     paths: ['scripts/boot/**', 'scripts/vramshare-boot', 'tools/amd/**', 'tools/cuda-layer/**', 'tools/ci/build-check.sh',
             '.github/workflows/build.yml']
-  pull_request:
-    paths: ['scripts/boot/**', 'scripts/vramshare-boot', 'tools/amd/**', 'tools/cuda-layer/**', 'tools/ci/build-check.sh',
-            '.github/workflows/build.yml']
+  pull_request:   # every pull request, whatever it touches: a required check that does not run blocks the merge
 
 permissions:
   contents: read
@@ -81,3 +79,15 @@ jobs:
         with:
           persist-credentials: false
       - run: tools/ci/build-check.sh cuda-layer
+
+  # the one check a pull request must pass: every job above but amd-mainline (an early warning)
+  build-ok:
+    if: always()
+    needs: [drivers, nvidia-drm, amd, cuda-layer]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "drivers, nvidia-drm, amd, cuda-layer: $RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
