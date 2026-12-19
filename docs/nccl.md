@@ -308,6 +308,10 @@ These checks show that the model gets the same numbers through the fork as witho
   leave out the split and add `NCCL_SHM_DISABLE=1 NCCL_NET_DISABLE_INTRA=1 NCCL_PROTO=Simple`.
 - **llama.cpp's perplexity** with and without the `NCCL_VRAMSHARE_` variables. With two cards the sums come out the same
   in either order, so every chunk should be identical.
+- **Against NVIDIA's NCCL in the same library**: run once with
+  [`NCCL_VRAMSHARE=0`](nccl-reference.md#nccl_vramshare0) (release `v2.32.7-vramshare.8`), the same in every process.
+  It gives every fork setting NVIDIA's value. If a wrong result or a hang goes away with it, the fork's own change is
+  the cause; the settings reference has a switch for each.
 
 Why this needs a check: the transport has to get PCIe's ordering right. A copy engine reports "done" when its writes
 have left. On a link with relaxed ordering, the "data ready" mark could be seen before the data. An early version of
@@ -820,6 +824,12 @@ settings. Numbers: [results/nccl.md](results/nccl.md#release-4-final).
   checked, but could stop working in another driver version.
 - **Copy-engine latency**: a copy across takes 28-45 µs to start and finish. Transfers below about 2 MiB are faster
   through system RAM, which is why the two lanes exist.
+- **One process that drives several cards and puts hundreds of NCCL calls into a CUDA graph per card** must launch
+  each card's graph from its own thread. Launched one after the other from one thread, the first card's
+  `cudaGraphLaunch` waits for room in its queue, while its calls wait for the second card's graph, which never starts:
+  on two RTX 3090s at 512 to 2,000 all-reduces in a graph with the fork, 2,000 with NVIDIA's NCCL 2.32.6. One process
+  per card, as PyTorch and vLLM run, never meets it
+  ([troubleshooting](troubleshooting.md#one-process-several-cards-a-cuda-graph-of-hundreds-of-nccl-calls-never-finishes)).
 - **The rest of VRAMShare's limits apply.** The board must carry peer traffic. A Tesla V100 in a chipset slot must not
   be read across in large bursts: the default `readback` reads 4 bytes per step, and `NCCL_VRAMSHARE_NOREAD` avoids
   even that. Name that card alone: naming both cards of a pair where one is behind an AMD chipset reset a B550 machine
