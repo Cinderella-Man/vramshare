@@ -17,6 +17,11 @@
   behind a chipset that the AMD card was not under. Behind an X570 chipset (PCIe 4.0 to the CPU) card to card was
   faster at every size, and DDP's steps 29-31 % shorter. `auto` now takes system RAM there only when the chipset's link
   to the CPU runs below 16 GT/s, as on a B550 board ([the bridge's page](tools/amd/nccl-bridge/README.md#measured)).
+- **The NCCL bridge: a call whose data arrived before the other process exited now completes.** When one process
+  finished its part and exited first, the other's next call failed ("the peer closed its connection") even with the
+  data already there. The library's own test failed this way at its last check, on the AMD side, about 2 times in 5.
+  Such a call now completes; one that would have to wait for the process that exited stops at once and reports it, as
+  before.
 
 ## 2026-12-19
 
