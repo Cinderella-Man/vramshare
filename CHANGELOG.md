@@ -7,6 +7,14 @@
 
 ## 2026-12-19
 
+- [`tools/amd/xv_dmabuf`](tools/amd/xv_dmabuf.cpp)'s copy through system RAM (`xv_dmabuf s <S> <D>`) no longer reports
+  wrong words that are not there. It cleared the CPU's caches once, before it had mapped its buffer and long before the
+  NVIDIA card wrote. The NVIDIA card writes system RAM past those caches, and an AMD card's reads were then answered
+  from copies the caches still held: whole 64-byte lines read as 0 while RAM held the right data (an RX 6800 XT after
+  an RTX 3090: 27 of 81 runs). It now maps the buffer first and clears the caches right before each card's turn: 130
+  runs of 130 right, at the same speed ([report](reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md#copies-through-system-ram)).
+  Every check of the program now lists where its wrong words are: each 64-byte line with its offset, how many of its
+  16 words are wrong, the value read and the value expected. VRAMShare's own copies, card to card, were never affected.
 - **First release: `v2026.12.19`** ([releases](https://github.com/Cinderella-Man/vramshare/releases)). The pages now
   clone it (`git clone --branch v2026.12.19`) and fetch `which-setup.py` from it with `curl -f`, instead of whatever
   `main` held that minute; the setup page tells an AI agent to check out the newest release.

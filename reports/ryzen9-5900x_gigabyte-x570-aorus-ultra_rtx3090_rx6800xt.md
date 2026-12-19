@@ -139,6 +139,18 @@ A video step takes 3.5 s, so the copies of each step hide behind the computing; 
 saves. With the Radeon holding, 16 GB of RAM ran as fast as all of the machine's RAM. Every frame identical to
 ComfyUI alone's (438 compared).
 
+<a id="copies-through-system-ram"></a>
+**Copies through system RAM, every word checked** (2026-12-19; the stock `nvidia-drm`, `amdgpu_nv_peer` not loaded,
+the Radeon kept awake at power level high): the test program `tools/amd/xv_dmabuf` with `s 1 2 64`, the route without
+memory sharing. The 3090 copies 64 MiB of its memory into system RAM, the Radeon copies it into its own, and every
+word is checked on the Radeon: 13.15 GB/s for the first hop, 14.37 GB/s for the second (means of 50 runs). The program
+as it was until this date gave wrong words in 27 of 81 runs, always whole 64-byte lines that read 0, while system RAM
+held the right data: the CPU's caches still held copies of those lines from before the 3090 wrote (the 3090 writes
+past them), and the Radeon's reads were answered from those copies. The program cleared the caches once, before it had
+mapped its buffer and long before the 3090's turn. Fixed (it maps the buffer first and clears the caches right before
+each card's turn): 130 runs of 130 right, at the same speed. The other way round (the Radeon into system RAM, the
+3090 out of it) 5 of 5, and system RAM shared with each card directly (`u 1 64`, `u 2 64`) right both ways.
+
 **On the way:** the first boot after the card moved failed in amdgpu ("Failed to process memory training", the
 card's memory training timed out); reseating its two 8-pin power cables fixed it. The bench script started ComfyUI
 with `--default-device`, which rewrites `CUDA_VISIBLE_DEVICES` to every card: ComfyUI's own `--cuda-device` hid the
