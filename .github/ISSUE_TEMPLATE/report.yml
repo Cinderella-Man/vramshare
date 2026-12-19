@@ -11,7 +11,7 @@ body:
         Most of it comes from one command (it changes nothing, installs nothing; it lists NVIDIA cards only):
 
         ```
-        curl -fsSO https://raw.githubusercontent.com/Cinderella-Man/vramshare/v2026.12.19/tools/which-setup.py
+        curl -fsSO https://raw.githubusercontent.com/Cinderella-Man/vramshare/v2026.12.19.2/tools/which-setup.py
         python3 which-setup.py --test --report
         ```
   - type: textarea
@@ -70,7 +70,7 @@ body:
     attributes:
       label: Drivers, kernel, IOMMU
       description: VRAMShare's release (`git -C ~/vramshare describe --tags`, or `sudo vramshare-boot version` with the boot install); the NVIDIA driver version, and whether VRAMShare's nvidia-drm option is loaded; the NCCL fork's release if you used it; for an AMD card the kernel and ROCm version; iommu=pt or not.
-      placeholder: VRAMShare v2026.12.19; NVIDIA 580.178.04 with VRAMShare's nvidia-drm; NCCL fork v2.32.7-vramshare.7; kernel 7.0.0-48; iommu=pt
+      placeholder: VRAMShare v2026.12.19.2; NVIDIA 580.178.04 with VRAMShare's nvidia-drm; NCCL fork v2.32.7-vramshare.7; kernel 7.0.0-48; iommu=pt
     validations:
       required: true
   - type: dropdown

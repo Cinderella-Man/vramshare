@@ -7,6 +7,10 @@
 
 ## 2026-12-19
 
+- **Release `v2026.12.19.2`**: the five fixes below (`which-setup.py`, the NCCL bridge, `amdgpu_nv_peer`'s argument
+  check and its build, `xv_dmabuf`). The pages clone `v2026.12.19.2`; a clone of an earlier release moves along with
+  [Update to a newer release](docs/guide.md#update-to-a-newer-release). With an AMD card, build `amdgpu_nv_peer` and
+  the bridge's AMD side again: the bridge goes card to card only with this release's module.
 - **`which-setup.py` sees AMD and Intel cards.** With one NVIDIA card and an AMD card, the pair this project leads
   with, it said "One GPU: nothing to share". It now lists the AMD card (or an Intel Arc card) and points at
   [docs/amd.md](docs/amd.md) (or [docs/arc.md](docs/arc.md)); a processor's integrated graphics do not count.
