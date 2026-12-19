@@ -92,7 +92,8 @@ file:
   `sudo lspci -vv`) can go in a script of their own, or the owner pastes you their output.
 - **(b) A temporary rule that lets their user run sudo without a password.** Faster, but say it plainly: until it is
   removed, you can run anything as root without being asked for a password; only your tool's own approval prompts
-  remain. The owner creates it, and you remove it at the end (section 5):
+  remain. The owner creates it, and you remove it whenever you end: at the finish (section 5) and whenever you stop
+  (section 6):
 
   ```bash
   echo "$USER ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/90-vramshare-setup && sudo chmod 440 /etc/sudoers.d/90-vramshare-setup
@@ -147,9 +148,11 @@ without a few plain words beside it):
 
 - **What they get:** from the README's "What you get", the numbers closest to their cards and slots, and what does
   not get faster.
-- **What it changes on the machine:** NVIDIA's own driver (step 5), a kernel option (step 3), one rebuilt driver
-  module with the sharing option (steps 6 and 7), VRAMShare's NCCL build for their programs (step 9), and the files
-  the install for every boot writes (its `--dry-run` lists them).
+- **What it changes on the machine:** NVIDIA's own driver (step 5: a driver of another branch is removed, its apt
+  holds released, and the new driver's packages held, so updates no longer move it), a kernel option (step 3), on a
+  Turing or newer card whose memory window is too small geforce-bar1-resize, which installs as root and runs at every
+  boot (step 4), one rebuilt driver module with the sharing option (steps 6 and 7), VRAMShare's NCCL build for their
+  programs (step 9), and the files the install for every boot writes (its `--dry-run` lists them).
 - **What it costs:** the reboots (steps 3, 5 and 10; fewer if `which-setup.py` marks steps done), the BIOS settings
   they must make by hand (step 2), and that step 7 stops the desktop until the next reboot.
 - **The risk:** VRAMShare is experimental, and step 7 loads a rebuilt driver module, which can crash the kernel (the
@@ -253,3 +256,7 @@ print them. Your report:
   does).
 
 Write the same into the progress file, so another session can pick it up.
+
+If the owner chose the temporary sudo rule (section 1, b), it is still in place whenever you end here: after a failed
+check, when the owner says no to the plan or to a step, or when they ask you to end. Say so in the report, and remove
+it as in section 5, item 3, unless the owner wants to go on right away.

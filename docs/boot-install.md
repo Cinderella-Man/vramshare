@@ -28,6 +28,9 @@ What to know before you install:
 - The same command serves NVIDIA's closed driver 580 (Tesla V100, Pascal, Maxwell) and Ubuntu's open 595 and 615
   (Turing and newer: RTX 20, GTX 16, RTX 30 and later). On 620.73.04 it builds the same change (checked on
   2026-12-11); its install has not yet run there.
+- It installs only for the driver branches the change works on: 580, 590, 595, 615 and 620
+  ([the branches](dmabuf-drivers.md#the-branches)). On any other branch, a new one included, the stock `nvidia-drm`
+  stays, and the tool says so in one line.
 - Tested with four reboots on the closed 580 (a Tesla V100 + RTX 3090 + RTX 2060, Ubuntu 26.04, DKMS). On Ubuntu's
   open 615 it was tested without a reboot: installed on three RTX 3090s, then the module loaded through `modprobe` as
   udev loads it at boot. Details: [Tested](#tested).
@@ -91,6 +94,16 @@ nothing: the desktop keeps running, and the new module comes with the next boot.
 sudo reboot
 ```
 
+**A driver of another branch** stops the install before anything is built or written:
+`driver <version>: VRAMShare's change was not tested on the <branch> branch (tested: 580, 590, 595, 615, 620), so the
+stock nvidia-drm stays`. To try it anyway on that driver, add `--untested` to both commands. It then installs for that
+driver version only: the next driver update goes back to the stock `nvidia-drm`, and `check` warns while it is in
+place.
+
+**When a step fails**, the install stops with `ABORT` and the reason, and `INSTALLED` does not appear. The module goes
+live last (the `depmod.d` line), after the tool, its hooks and the boot check are in place, so a failed step leaves the
+stock `nvidia-drm` in charge. `sudo scripts/vramshare-boot uninstall --yes` removes whatever was written.
+
 **An install made with `drmshare-boot`:** the same two commands replace it. `install` puts the new files in place,
 then moves the old ones (`zz-drmshare.conf`, `drmshare.conf`, `updates/drmshare`, the hooks, the guard service,
 `/usr/local/sbin/drmshare-boot`) to `/var/backups/vramshare/<date>/drmshare`. Until then `check` says the old install
@@ -131,7 +144,8 @@ Then run the copy test of V4 or D3, which moves data: the check does not.
   kernel command line (`e` in GRUB). `vramshare=off` keeps that kernel on the stock `nvidia-drm` until
   `sudo vramshare-boot install --yes` turns it on again.
 - **Option off, module kept**: `sudo scripts/vramshare-boot install --yes --option-off` writes
-  `peer_vidmem_dmabuf=0`; the module then behaves exactly like the stock one.
+  `peer_vidmem_dmabuf=0`; the module then behaves exactly like the stock one. `install --yes` without it turns the
+  option on again.
 - **Uninstall**:
 
   ```bash
@@ -153,7 +167,7 @@ driver, without memory sharing.
 | Event | What happens |
 |---|---|
 | A new kernel (apt, unattended-upgrades) | DKMS or Ubuntu's prebuilt package brings the stock driver for it; then the kernel hook (`/etc/kernel/postinst.d/vramshare`) and the apt hook build VRAMShare's `nvidia-drm` for it. If that build fails, the new kernel boots with the stock `nvidia-drm` (no memory sharing, a working driver) |
-| A new NVIDIA driver release through apt | the apt hook (`/etc/apt/apt.conf.d/99vramshare`, after every dpkg run apt starts) rebuilds against the new source; if the change does not apply or the build fails, that kernel goes back to the stock `nvidia-drm`, logged in `/etc/vramshare/fallbacks.log` |
+| A new NVIDIA driver release through apt | the apt hook (`/etc/apt/apt.conf.d/99vramshare`, after every dpkg run apt starts) rebuilds against the new source; if the driver is of a branch the change was not tested on, the change does not apply exactly, or the build fails, that kernel goes back to the stock `nvidia-drm`, with the reason in `/etc/vramshare/fallbacks.log` |
 | Anything outside apt (`dpkg -i`, a `dkms` command by hand, files copied by hand) | at the next boot, the boot check (`vramshare-guard.service`, before udev loads the driver) finds that the module no longer fits and goes back to the stock `nvidia-drm` for that boot and after; `sudo vramshare-boot sync` rebuilds |
 | A kernel removed | its line and directory go (`/etc/kernel/postrm.d/vramshare`) |
 
@@ -174,7 +188,9 @@ driver, without memory sharing.
   ([`scripts/boot/peer-vidmem-dmabuf-580.diff`](../scripts/boot/peer-vidmem-dmabuf-580.diff)) for drivers 580 and
   590, the 615 version ([`scripts/boot/peer-vidmem-dmabuf-615.diff`](../scripts/boot/peer-vidmem-dmabuf-615.diff)) from
   595 on ([which version for which driver](dmabuf-drivers.md#the-branches)). The two files are the diffs of the commits
-  pinned in `tools/open-gpu-kernel-modules-580` and `-615`. The build takes 10-30 seconds. It uses the symbol versions
+  pinned in `tools/open-gpu-kernel-modules-580` and `-615`. Only for the branches the change works on (above), and
+  applied exactly (`patch --fuzz=0`): where a driver's code changed around the lines the change touches, the build
+  stops instead of placing the change by a guess. The build takes 10-30 seconds. It uses the symbol versions
   of the `nvidia-modeset` and `nvidia` modules your kernel loads, so it fits them however they were built (DKMS,
   Ubuntu's prebuilt packages). Its code and data are byte for byte those of the module a full build of the driver tree
   gives, as in V2 and D1 (compared on the closed 580 and on 615).
@@ -186,7 +202,8 @@ driver, without memory sharing.
   `/etc/modprobe.d/vramshare.conf` sets `options nvidia-drm peer_vidmem_dmabuf=1`; the stock module ignores that line
   (the kernel logs `nvidia_drm: unknown parameter 'peer_vidmem_dmabuf' ignored`).
 - **Does the same for every other installed kernel** that has the driver.
-- **Installs what keeps it in step** ([Kernel and driver updates](#kernel-and-driver-updates)) and a boot check.
+- **Installs what keeps it in step** ([Kernel and driver updates](#kernel-and-driver-updates)) and a boot check,
+  before the module goes live, and checks each step's result.
 - **Loads nothing.** The running `nvidia-drm` stays until the next boot, so the display manager is not stopped.
 
 ## With the P2P guide's patched driver: one build, one install
@@ -377,6 +394,19 @@ ran, without a reboot.
 The hooks ran by hand with nothing to rebuild (silent, exit status 0), and the whole sequence (install, a kernel's
 module that no longer fits, `vramshare=off`, a kernel removed, a P2P-guide-style install appearing, uninstall) ran in a
 scratch copy of the module tree on Ubuntu's prebuilt 595.
+
+What the install refuses ran on 2026-12-19, in a scratch copy of the module tree on 620.73.04 (26 checks, all
+passed; in brackets, what the version before did with the same case):
+
+- A driver of a branch off the list: stopped before the build, nothing written. With `--untested` it installed, and
+  `check` warned; `sync` rebuilt it for that driver version, and went back to the stock `nvidia-drm` with the reason
+  once the recorded version no longer matched.
+- One line next to the change altered in the driver's source: refused (the version before built it anyway).
+- A hook that could not be written: `ABORT`, the stock `nvidia-drm` (the version before printed `INSTALLED`, with the
+  module live and the hook missing). An old `drmshare-boot` file that could not be moved: `ABORT`, the stock module.
+- `--option-off`, then `install --yes`: the option on again (the version before kept it off).
+- The change applies exactly to every driver package Ubuntu 26.04 ships from 580 up (580, 595 and 620, closed and
+  open where both exist), and each builds.
 
 ## Not tested
 

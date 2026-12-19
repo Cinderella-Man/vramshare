@@ -7,6 +7,19 @@
 
 ## 2026-12-19
 
+- **The boot install keeps the stock `nvidia-drm` on drivers the change was not tested on.** `vramshare-boot` built
+  the change for any driver from 580 up, and its apt hook installed it for the next boot. It now installs only for the
+  branches the change works on (580, 590, 595, 615 and 620), applies the change only where it fits exactly, and says in
+  one line why a driver keeps the stock module; `--untested` tries one driver version anyway
+  ([boot-install.md](docs/boot-install.md#install)).
+- **The boot install checks every step.** It printed `INSTALLED` even when its hooks or its boot check could not be
+  installed, and the module went live before them. The module now goes live last, and a failed step stops the install
+  with `ABORT` and the reason.
+- **`--option-off` can be undone**: `vramshare-boot install --yes` without it turns the option on again (it stayed
+  off).
+- **[SETUP-WITH-AI.md](SETUP-WITH-AI.md)**: the agent removes the temporary sudo rule whenever it ends, not only
+  after a finished setup, and the plan it shows names everything steps 4 and 5 change (geforce-bar1-resize's installer,
+  the old driver's removal, the apt holds).
 - **Release `v2026.12.19.2`**: the five fixes below (`which-setup.py`, the NCCL bridge, `amdgpu_nv_peer`'s argument
   check and its build, `xv_dmabuf`). The pages clone `v2026.12.19.2`; a clone of an earlier release moves along with
   [Update to a newer release](docs/guide.md#update-to-a-newer-release). With an AMD card, build `amdgpu_nv_peer` and
