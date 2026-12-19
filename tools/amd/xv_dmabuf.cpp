@@ -260,7 +260,51 @@ static void upload(Gpu& g, Buf& dst, VkDeviceSize bytes, uint32_t seed, uint64_t
   free_buf(g, st);
 }
 
-static uint64_t check(Gpu& g, Buf& src, VkDeviceSize bytes, uint32_t seed, uint64_t word0 = 0) {
+// Where the wrong words are tells what lost them. Words that go wrong a whole 64-byte line at a time, on line
+// boundaries, are CPU cache lines: system RAM reached by a GPU that does not snoop the CPU's caches while stale lines
+// sit there. Words fed in in increasing offset order; the first WRONG_LINES lines (default 32) are listed.
+struct Wrong {
+  struct Line {
+    uint64_t off;
+    int words;
+    uint32_t got, want;
+  };
+  uint64_t words = 0, lines = 0, whole = 0, pages = 0;
+  uint64_t cur = UINT64_MAX, page = UINT64_MAX;
+  int n = 0;
+  std::vector<Line> shown;
+  void add(uint64_t byte, uint32_t got, uint32_t want) {
+    words++;
+    if ((byte >> 12) != page) { page = byte >> 12; pages++; }
+    if ((byte & ~63ull) != cur) {
+      close();
+      cur = byte & ~63ull;
+      lines++;
+      static const size_t show = getenv("WRONG_LINES") ? atol(getenv("WRONG_LINES")) : 32;
+      if (shown.size() < show) shown.push_back({cur, 0, got, want});
+    }
+    n++;
+  }
+  void close() {
+    if (cur == UINT64_MAX) return;
+    whole += n == 16;
+    if (!shown.empty() && shown.back().off == cur) shown.back().words = n;
+    n = 0;
+  }
+  void report(const char* what) {
+    close();
+    cur = UINT64_MAX;
+    if (!words) return;
+    printf("%s: %llu wrong words in %llu 64-byte lines (%llu of them wrong in all 16 words), %llu pages of 4 KiB\n", what,
+           (unsigned long long)words, (unsigned long long)lines, (unsigned long long)whole, (unsigned long long)pages);
+    for (auto& l : shown)
+      printf("  at byte 0x%010llx: %2d of 16 words wrong, the first read 0x%08x, expected 0x%08x\n",
+             (unsigned long long)l.off, l.words, l.got, l.want);
+    if (lines > shown.size()) printf("  ... %llu more lines (WRONG_LINES=n lists more)\n", (unsigned long long)(lines - shown.size()));
+  }
+};
+
+static uint64_t check(Gpu& g, Buf& src, VkDeviceSize bytes, uint32_t seed, uint64_t word0 = 0, Wrong* w = nullptr) {
   VkDeviceSize cs = std::min(bytes, kChunk);
   Buf st = staging(g, cs, true);
   uint32_t* p;
@@ -272,7 +316,12 @@ static uint64_t check(Gpu& g, Buf& src, VkDeviceSize bytes, uint32_t seed, uint6
     VkBufferCopy c{off, 0, n};
     vkCmdCopyBuffer(cb, src.b, st.b, 1, &c);
     finish(g, cb);
-    for (uint64_t i = 0; i < n / 4; i++) bad += p[i] != pattern(word0 + off / 4 + i, seed);
+    for (uint64_t i = 0; i < n / 4; i++) {
+      uint32_t want = pattern(word0 + off / 4 + i, seed);
+      if (p[i] == want) continue;
+      bad++;
+      if (w) w->add((word0 + off / 4 + i) * 4, p[i], want);
+    }
   }
   vkUnmapMemory(g.dev, st.m);
   free_buf(g, st);
@@ -355,7 +404,8 @@ struct Exporter {
       perror("memfd");
       return false;
     }
-    host = (uint32_t*)mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, 0);
+    // Populated now: the kernel zeroes every page here, and no later flush_host faults pages in as it goes.
+    host = (uint32_t*)mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, memfd, 0);
     if (host == MAP_FAILED) { perror("mmap"); return false; }
     return true;
   }
@@ -384,7 +434,11 @@ struct Exporter {
     return fd;
   }
   // The importing GPU may reach system RAM without snooping the CPU caches (NVIDIA's memory type 0 for a foreign
-  // dma-buf does): write CPU data back before the GPU reads, drop stale lines before the CPU checks.
+  // dma-buf does, NVIDIA/open-gpu-kernel-modules#1670): write CPU data back before such a GPU reads or writes, and
+  // drop stale lines before anything that snoops (the CPU, an AMD card) reads what it wrote. Right before the GPU's
+  // turn, on pages already mapped: a flush that faults the pages in as it goes, or one followed by more work (making
+  // the udmabufs, imports, uploads), can leave clean copies of zeroed lines in the caches, and a snooping reader is
+  // then answered from them instead of from RAM, 64 bytes at a time.
   void flush_host() {
     for (uint64_t off = 0; off < bytes; off += 64) __builtin_ia32_clflush((char*)host + off);
     __builtin_ia32_mfence();
@@ -397,14 +451,19 @@ struct Exporter {
     for (uint64_t i = 0; i < bytes / 4; i++) host[i] = pattern(i, seed);
     flush_host();
   }
-  uint64_t count_wrong(std::vector<Piece>& ps, uint32_t seed) {
+  uint64_t count_wrong(std::vector<Piece>& ps, uint32_t seed, Wrong* w) {
     uint64_t bad = 0;
     if (gpu) {
-      for (auto& p : ps) bad += check(*gpu, p.a, p.size, seed, p.off / 4);
+      for (auto& p : ps) bad += check(*gpu, p.a, p.size, seed, p.off / 4, w);
       return bad;
     }
     flush_host();
-    for (uint64_t i = 0; i < bytes / 4; i++) bad += host[i] != pattern(i, seed);
+    for (uint64_t i = 0; i < bytes / 4; i++) {
+      uint32_t want = pattern(i, seed);
+      if (host[i] == want) continue;
+      bad++;
+      w->add(i * 4, host[i], want);
+    }
     return bad;
   }
   double fill_gbs(std::vector<Piece>& ps, int reps) {
@@ -513,7 +572,6 @@ static int staged(Gpu& S, Gpu& D, VkDeviceSize bytes, VkDeviceSize piece, int re
   Exporter host;
   host.bytes = bytes;
   if (!host.open_host("xv_staged")) return 2;
-  host.flush_host();
   // per piece: a = S's VRAM, bi = S's import of the system-RAM piece, bl = D's VRAM; D's import kept apart
   std::vector<Piece> ps = split(bytes, piece);
   std::vector<Buf> hd(ps.size());
@@ -528,12 +586,15 @@ static int staged(Gpu& S, Gpu& D, VkDeviceSize bytes, VkDeviceSize piece, int re
   }
   printf("system RAM: %llu MiB in %zu piece(s), imported by %s and %s\n", (unsigned long long)(bytes >> 20), ps.size(),
          S.name.c_str(), D.name.c_str());
+  host.flush_host();  // right before S's writes, which do not snoop (flush_host says why)
   double t1 = timed_copies(S, reps, copies(ps, &Piece::a, &Piece::bi));
+  host.flush_host();  // and before D's reads, which do: no copy of a line older than S's writes is left to answer them
   std::vector<Copy> hop2;
   for (size_t i = 0; i < ps.size(); i++) hop2.push_back({hd[i].b, ps[i].bl.b, ps[i].size});
   double t2 = timed_copies(D, reps, hop2);
   uint64_t bad = 0;
-  for (auto& p : ps) bad += check(D, p.bl, p.size, 0x7a11c0de, p.off / 4);
+  Wrong wrong;
+  for (auto& p : ps) bad += check(D, p.bl, p.size, 0x7a11c0de, p.off / 4, &wrong);
   VkBufferCopy four{0, 0, 4};
   double l1 = timed(S, 10000, [&](VkCommandBuffer cb) { vkCmdCopyBuffer(cb, ps[0].a.b, ps[0].bi.b, 1, &four); });
   double l2 = timed(D, 10000, [&](VkCommandBuffer cb) { vkCmdCopyBuffer(cb, hd[0].b, ps[0].bl.b, 1, &four); });
@@ -543,8 +604,9 @@ static int staged(Gpu& S, Gpu& D, VkDeviceSize bytes, VkDeviceSize piece, int re
   printf("through system RAM, one hop after the other: %6.2f GB/s; with the hops overlapped at best: %6.2f GB/s\n",
          bytes / (t1 + t2) / 1e9, std::min(g1, g2));
   printf("4-byte copy through system RAM: %6.2f + %6.2f us (plus the wait between the two GPUs)\n", l1 * 1e6, l2 * 1e6);
-  printf("checked on %s: %s (%llu wrong words)\n%s\n", D.name.c_str(), bad ? "WRONG" : "OK", (unsigned long long)bad,
-         bad ? "FAIL" : "ALL OK");
+  printf("checked on %s: %s (%llu wrong words)\n", D.name.c_str(), bad ? "WRONG" : "OK", (unsigned long long)bad);
+  wrong.report("checked on D");
+  printf("%s\n", bad ? "FAIL" : "ALL OK");
   return bad ? 1 : 0;
 }
 
@@ -648,9 +710,11 @@ int main(int argc, char** argv) {
   // overwrite them.
   if (!A.gpu) A.flush_host();
   double s = timed_copies(B, reps, copies(ps, &Piece::bl, &Piece::bi));
-  uint64_t bad = A.count_wrong(ps, 0x1234abcd);
+  Wrong into;
+  uint64_t bad = A.count_wrong(ps, 0x1234abcd, &into);
   printf("B copies into A:   %6.2f GB/s, checked on A: %s (%llu wrong words)\n", bytes / s / 1e9, bad ? "WRONG" : "OK",
          (unsigned long long)bad);
+  into.report("checked on A");
   failures += bad != 0;
   show_dmabuf(ps[0].size, "in use");
   show_amdgpu(ps[0].size, "in use");
@@ -659,9 +723,11 @@ int main(int argc, char** argv) {
   A.write_pattern(ps, 0x5ee0cafe);
   s = timed_copies(B, reps, copies(ps, &Piece::bi, &Piece::bl));
   bad = 0;
-  for (auto& p : ps) bad += check(B, p.bl, p.size, 0x5ee0cafe, p.off / 4);
+  Wrong from;
+  for (auto& p : ps) bad += check(B, p.bl, p.size, 0x5ee0cafe, p.off / 4, &from);
   printf("B reads from A:    %6.2f GB/s, checked on B: %s (%llu wrong words)\n", bytes / s / 1e9, bad ? "WRONG" : "OK",
          (unsigned long long)bad);
+  from.report("checked on B");
   failures += bad != 0;
 
   VkBufferCopy four{0, 0, 4};

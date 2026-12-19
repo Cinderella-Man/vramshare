@@ -67,7 +67,10 @@ RX 470). Why is not known.
 | through system RAM, one hop after the other / overlapped at best | 1.72 / 3.30-3.36 GB/s | 1.54 / 2.90 |
 
 The test program's own copy through system RAM into the RX 6800 XT was wrong in 2 of 18 runs (240 and 320 words of 16.7
-million); every card-to-card copy was right.
+million); every card-to-card copy was right. **2026-12-19:** those wrong words were the test program's, not the card's:
+it cleared the CPU's caches too early, and the RX 6800 XT's reads were answered from stale copies of zeroed lines while
+system RAM held the right data. With the program fixed, 130 runs of 130 were right
+([an X570 board with an RTX 3090](ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md#copies-through-system-ram)).
 
 **The NCCL bridge** (`xccl_test`, 1,106 checks per side, in place and out of place, every route: 0 failed with the
 uncached mapping). All-reduce time per call, in place:
