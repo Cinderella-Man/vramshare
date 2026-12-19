@@ -38,7 +38,9 @@ static void fill(int dev, void* p, size_t bytes, uint32_t seed) {
   writeK<<<320, 512>>>((uint32_t*)p, bytes / 4, seed);
   cudaDeviceSynchronize();
 }
+static int g_bad = 0;  // wrong or failed copies: the exit status (queue 375 g: it was 0 on wrong data)
 static void report(const char* what, cudaError_t e, unsigned long long wrong, float ms, size_t bytes) {
+  if (e != cudaSuccess || wrong) g_bad++;
   if (e != cudaSuccess) { printf("  %-62s FAILED: %s\n", what, cudaGetErrorString(e)); cudaGetLastError(); return; }
   printf("  %-62s %s (%llu wrong), %.2f GB/s\n", what, wrong ? "WRONG" : "ok", wrong, bytes / (ms * 1e6));
 }
@@ -88,10 +90,13 @@ int main(int argc, char** argv) {
   run("cudaMemcpyPeerAsync E -> W", E, pe, W, pw, 0);
   if (e1 != cudaSuccess) {
     printf("  %-62s skipped (no peer access)\n", "kernel on W reads E's memory by its address");
-    return 0;
+    printf("RESULT %d wrong or failed\n", g_bad);
+    return g_bad ? 1 : 0;
   }
   fill(E, pe, bytes, ++seed);
   unsigned long long w = check(W, pe, bytes, seed);
   printf("  %-62s %s\n", "kernel on W reads E's memory by its address", w == 0 ? "ok" : w == ~0ull ? "FAILED" : "WRONG");
-  return 0;
+  if (w) g_bad++;
+  printf("RESULT %d wrong or failed\n", g_bad);
+  return g_bad ? 1 : 0;
 }

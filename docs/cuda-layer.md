@@ -50,6 +50,7 @@ What does not get faster:
 | GeForce cards of one generation on NVIDIA's stock driver | **works** on three RTX 3090s (driver 615 open); other GeForce cards of one generation should, not tested yet |
 | Cards of different generations | **works**: a Tesla V100, an RTX 3090 and an RTX 2060, every pair and all three; an RTX 3060 with a GTX 1070 Ti (NVIDIA's closed driver 580) |
 | Cards that already have CUDA P2P (the P2P guide's patched driver, two Tesla V100s) | not needed: the layer leaves those pairs to NVIDIA |
+| Cards with CUDA P2P beside a card that needs the layer (two Tesla V100s and an RTX 3090) | **not tested yet**. Once a card pairs with any other card through the layer, the layer holds that card's memory for every pair, so the two V100s also go through the layer, across PCIe: an NVLink bridge between them sits idle. A job on the two V100s alone keeps NVLink when it sees only them (`CUDA_VISIBLE_DEVICES=<their two numbers>`) |
 | An AMD Radeon card beside an NVIDIA card | not this page: [amd.md](amd.md) |
 | Two cards behind the same chipset, or behind a mining board's switches | **does not work** where VRAMShare itself does not: behind the chipset of an AMD B550 (an Intel Z390 failed with CUDA P2P; an AMD X570 passed, with it and with VRAMShare), and behind a mining board's switches |
 | Any two cards on an Intel Core CPU, which passes writes between its slots but not reads | **works, writes only**, in a layer built on 2026-12-15 or later: an RTX 3060 + RTX 3090 on a Core i9-10900KF, copies at 6.6 GB/s every word right, PyTorch's and llama.cpp's NCCL at the NCCL fork's speed with `NCCL_P2P_LEVEL=SYS`. A layer built before read across there and **copied wrong data**: rebuild it ([intel.md](intel.md)) |
@@ -146,6 +147,9 @@ Start the program without the layer in `LD_LIBRARY_PATH`. Nothing was installed 
 - **Containers** work, two at once too. Each needs NVIDIA's container runtime with the graphics capability
   (`NVIDIA_DRIVER_CAPABILITIES=all`, for Vulkan), the layer's folder mounted, and in the image what NVIDIA's Vulkan
   driver loads: `apt install libvulkan1 libegl1 libglvnd0 libx11-6 libxext6`.
+- **A `cudaIpc` buffer opens only in a program that was handed its handle.** Another program of the same user, a
+  container included, cannot ask for it. The handle format changed on 2026-12-19: two programs that share memory need
+  the same build of the layer.
 - **A killed program** does not take the other down: when one of two programs that share memory is killed, the other
   goes on, and the memory comes back once both are done.
 
@@ -154,7 +158,7 @@ Start the program without the layer in `LD_LIBRARY_PATH`. Nothing was installed 
 | What you see | What to do |
 |---|---|
 | `VRAMShare's nvidia-drm option is off` | VRAMShare is not loaded yet: [guide.md](guide.md), steps 6 and 7 |
-| `you are not in the render group` | `sudo usermod -aG render $USER`, then log in again |
+| `you are not in the render group`, or `[vscuda] card N's render node ... cannot be opened` | `sudo usermod -aG render $USER`, then log in again. Until then the layer pairs no card: NCCL goes through system RAM where CUDA has no P2P |
 | `the layer does not carry this pair` | the two cards share one chipset slot path, or sit on two older Intel CPU sockets, where system RAM is faster. Run `VRAMSHARE_CUDA_DEBUG=1 tools/cuda-layer/tests/bin/vscuda_test 0 1 64 1` to see the reason |
 | `via SHM` with three or more cards | `NCCL_P2P_LEVEL=SYS` ([above](#three-or-more-cards)) |
 | vLLM: "Custom allreduce is disabled" | `VRAMSHARE_CUDA_IPC=1 VLLM_SKIP_P2P_CHECK=0`, and delete vLLM's cache files (step 3) |

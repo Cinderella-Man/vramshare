@@ -46,6 +46,7 @@ static void vmm_free(void* v, size_t bytes) {
   cuMemAddressFree((CUdeviceptr)v, bytes);
 }
 
+static int g_bad = 0;  // copies with wrong words or an error: the exit status (queue 375 g: it was 0 on wrong data)
 static void run(const char* kind, void* a, void* b, size_t bytes, cudaStream_t s) {
   if (!a || !b) { printf("  %-22s allocation failed\n", kind); return; }
   const size_t n = bytes / 16;
@@ -71,6 +72,7 @@ static void run(const char* kind, void* a, void* b, size_t bytes, cudaStream_t s
   cudaMemcpyAsync(&hw, w, 8, cudaMemcpyDeviceToHost, s);
   cudaError_t e = cudaStreamSynchronize(s);
   cudaFree(w);
+  if (hw || e) g_bad++;
   printf("  %-22s kernel %7.1f GB/s, cudaMemcpy %7.1f GB/s, %llu wrong%s%s\n", kind, 2.0 * bytes * 20 / (ms[0] * 1e6),
          2.0 * bytes * 20 / (ms[1] * 1e6), hw, e ? ": " : "", e ? cudaGetErrorString(e) : "");
 }
@@ -99,5 +101,6 @@ int main(int argc, char** argv) {
     vmm_free(va, bytes);
     vmm_free(vb, bytes);
   }
-  return 0;
+  printf("RESULT %d copies wrong or failed\n", g_bad);
+  return g_bad ? 1 : 0;
 }

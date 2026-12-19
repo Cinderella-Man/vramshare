@@ -29,7 +29,8 @@ API's names are exported (`cu*`, `nvml*`); build.sh prints "0 other symbols" whe
 
 ## Tests
 
-Each test checks every word it moves and prints `RESULT` with the count of wrong ones. Build one with
+Each test checks every word it moves, prints `RESULT` with the count of wrong ones, and exits non-zero when one is
+wrong. Build one with
 `nvcc -O2 -arch=native -o <name> tests/<name>.cu`, adding `-lcuda` for `vscuda_test`, `ipc_test` and `bigcopy_test`,
 and `-lnccl` for `churn`. `nvml_test.c` builds with `gcc -I<CUDA folder>/include -o nvml_test tests/nvml_test.c -ldl`.
 Run them with `LD_LIBRARY_PATH=<this folder>/lib`.
@@ -43,7 +44,10 @@ Run them with `LD_LIBRARY_PATH=<this folder>/lib`.
 | `copy2d_test A B [C]` | 2D, 3D, 3D peer and batched copies, on either card's stream and on a third card's | `VRAMSHARE_CUDA_IPC=1` |
 | `graphcopy_test src dst [MiB]` | copies between the cards captured into a CUDA graph and replayed | `VRAMSHARE_CUDA_IPC=1` |
 | `pool_test E W [MiB]` | unified memory and `cudaMallocAsync` memory between the cards | `VRAMSHARE_CUDA_IPC=1` |
-| `atomic_test E W [--p2p]` | atomics on one card's memory from both cards at once | `VRAMSHARE_CUDA_IPC=1` |
+| `atomic_test E W [--p2p]` | atomics on one card's memory from both cards at once (device-scope atomics from both cards are not exact across PCIe, over real P2P too: it then exits 1; system scope must be exact) | `VRAMSHARE_CUDA_IPC=1` |
+| `othercard_test A B [MiB]` | copies and memsets of card A's memory issued with card B current, on the default and per-thread streams, while card A is busy: the data is there when the program's wait returns | `VRAMSHARE_CUDA_IPC=1` |
+| `lifetime_test freeasync card rounds` / `ipcclose E W` / `reset A B` | `cudaFreeAsync` gives the memory back; closing a `cudaIpc` buffer with another card current waits for the card that opened it; `cudaDeviceReset` frees the card's memory and copies work afterwards | `VRAMSHARE_CUDA_IPC=1` |
+| `ipcsecret_test forge E W` / `orphan E W` | a process never handed a `cudaIpc` handle gets nothing with made-up ones; an exporter's forked child does not leave openers waiting | `VRAMSHARE_CUDA_IPC=1` |
 | `bigcopy_test card MiB...` | large copies on one card by kind of memory (Vulkan, VMM, `cudaMalloc`) | |
 | `churn iterations every cards...` | NCCL communicators made and destroyed in a loop: open descriptors and free memory stay flat | `VRAMSHARE_CUDA_IPC=1` |
 | `forkfd A B` | what a program started from a CUDA process inherits (nothing beyond 0-2) | `VRAMSHARE_CUDA_IPC=1` |
