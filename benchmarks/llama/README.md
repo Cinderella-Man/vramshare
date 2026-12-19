@@ -60,7 +60,9 @@ Layer split (`-sm layer`) runs as a reference: each card holds whole layers, and
 token.
 
 This is memory sharing, not [CUDA P2P](../../docs/glossary.md#p2p-peer-to-peer-peer-access), NVIDIA's own direct route
-between two cards: CUDA refuses this pair of two generations.
+between two cards: NVIDIA's own `libcuda` refuses this pair of two generations (the
+[P2P guide](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/mixed-generations.md)'s
+patched driver and `libcuda` pair it).
 
 <a id="run-it"></a>
 ## Run it on your own cards

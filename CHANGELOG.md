@@ -5,6 +5,16 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-19
+
+- [`tools/which-setup.py`](tools/which-setup.py) no longer calls CUDA P2P impossible for two generations of
+  Turing or newer cards. A reader's RTX 5060 Ti + RTX 4060 Ti, on aikitoria's patched driver with its `libcuda`
+  patch, had CUDA P2P working, and the script said so in one line and called it impossible in the next. Where CUDA
+  offers P2P between two generations it now answers CUDA P2P (a patched `libcuda` is in place); where it does not,
+  it names aikitoria's patched driver for RTX 30, 40 and 50 cards beside VRAMShare. The RTX 4090 + RTX 3060 entry of
+  [compatibility.md](docs/compatibility.md#rtx-4090--rtx-3060-behind-an-am5-chipset) now says "not on NVIDIA's own
+  driver" instead of "not possible".
+
 ## 2026-12-18
 
 - [Two RTX 3060s behind the chipset of an AMD X570](reports/ryzen5-3600_gigabyte-x570-ud_2x-rtx3060-ga104-chipset.md#llamacpp-and-vllm-through-the-nccl-fork): a reader's llama.cpp and vLLM runs.

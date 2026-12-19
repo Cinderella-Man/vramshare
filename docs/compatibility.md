@@ -33,7 +33,7 @@ already works, so this table lists every pair from this repository and from the 
 | [GTX 750 Ti + RTX 3090](#gtx-750-ti--rtx-3090) | Maxwell + Ampere | not possible | **works**, buffers up to about 192 MiB |
 | [Two Tesla V100s](#two-tesla-v100s) | Volta | works | **works** |
 | [Two Tesla P40s on two CPU sockets](#two-tesla-p40s-on-two-cpu-sockets) | Pascal | not possible (two CPUs) | works, **slower than system RAM** |
-| [RTX 4090 + RTX 3060 behind an AM5 chipset](#rtx-4090--rtx-3060-behind-an-am5-chipset) | Ada + Ampere | not possible (two generations) | works, **slower than system RAM** on that board (a reader's report); `auto` keeps system RAM |
+| [RTX 4090 + RTX 3060 behind an AM5 chipset](#rtx-4090--rtx-3060-behind-an-am5-chipset) | Ada + Ampere | not on NVIDIA's own driver (two generations); aikitoria's patched driver and `libcuda` pair them, not tested | works, **slower than system RAM** on that board (a reader's report); `auto` keeps system RAM |
 | [RTX 3060 + RTX 3090 behind a B550 chipset](#rtx-3060--rtx-3090-behind-a-b550-chipset) | Ampere | not tested | **works** on NVIDIA's own driver through the CUDA layer, 3.3 GB/s (system RAM 2.8); ComfyUI no faster on this board |
 | [RTX 3060 + RTX 3090 on an Intel desktop CPU](#rtx-3060--rtx-3090-on-an-intel-desktop-cpu) (any two cards in two slots of an Intel Core CPU) | Ampere | **not possible** on any driver: the CPU passes writes between its slots, not reads | **works, writes only** (a reader's machine): NCCL 1.5x, llama.cpp prompts +7 to +13 %, training +6.5 %, every result right; needs the NCCL fork's release `.6` or newer ([intel.md](intel.md)) |
 | [RTX 2060 + RTX 3060](#rtx-2060--rtx-3060) | Turing + Ampere | works with workarounds | **works** |
@@ -200,7 +200,10 @@ Ada + Ampere, on driver 590.48.01 (closed modules), an MSI B650 board with the R
   ran 19 % slower card to card. With `NCCL_VRAMSHARE_SPLIT_BYTES=auto` the fork kept every call on system RAM and
   lost nothing ([troubleshooting](troubleshooting.md#a-card-behind-an-am5-chipset-slower-than-system-ram),
   [the report](../reports/ryzen5-7600_msi-b650-gaming-plus-wifi_rtx4090_rtx3060-chipset.md#rtx-4090--rtx-3060-behind-the-chipset-of-a-b650-board-works-slower-than-system-ram)).
-- **CUDA P2P: not possible.** CUDA refuses peer access between Ada and Ampere cards.
+- **CUDA P2P: not on NVIDIA's own driver.** Its `libcuda` refuses peer access between Ada and Ampere cards.
+  [aikitoria's patched open kernel modules](https://github.com/aikitoria/open-gpu-kernel-modules) with its
+  `patch-libcuda-p2p.py` pair RTX 30, 40 and 50 cards of different generations: not tested on this pair (a reader's
+  RTX 5060 Ti + RTX 4060 Ti ran CUDA P2P with it).
 - Both cards on CPU lanes, and the RTX 3060 fetching the RTX 4090's data itself: not tested.
 
 ### RTX 3060 + RTX 3090 behind a B550 chipset

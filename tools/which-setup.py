@@ -40,6 +40,10 @@ import time
 
 P2P_GUIDE = 'https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus'
 VRAMSHARE = 'https://github.com/Cinderella-Man/vramshare'
+# A patched driver and libcuda that give CUDA P2P between RTX 30, 40 and 50 cards of different generations (its
+# patch-libcuda-p2p.py lifts libcuda's same-generation check). Not tested by these projects; a reader's RTX 5060 Ti +
+# RTX 4060 Ti ran CUDA P2P and llama.cpp's tensor split on it (2026-12-14).
+AIKITORIA = 'https://github.com/aikitoria/open-gpu-kernel-modules'
 OLD = ('Maxwell', 'Pascal', 'Volta')  # NVIDIA's closed driver only; its 580 branch is their last
 BDF = re.compile(r'[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]')
 GT_S = {'2.5': '1.0', '5.0': '2.0', '8.0': '3.0', '16.0': '4.0', '32.0': '5.0', '64.0': '6.0'}
@@ -816,12 +820,22 @@ def main():
             p.intel = bool(client) and intel_split(a, b)
             if p.intel and p.route in ('p2p', 'p2p-580'):
                 p.route = 'drm'
+            # CUDA offers peer access both ways in a set of two or more generations: that is CUDA P2P (a patched
+            # driver). Between two generations NVIDIA's own libcuda refuses it, so a patched one is in place
+            # (aikitoria's, AIKITORIA above). Not between two root ports of an Intel desktop CPU, where reads across
+            # come back wrong whatever CUDA says (above).
+            p.patched = p.route == 'drm' and not p.intel and p.cuda is True and a.arch != b.arch
+            if p.route == 'drm' and not p.intel and p.cuda is True:
+                p.route = 'p2p'
             p.test = None
             pairs.append(p)
     # Every pair that would have had CUDA P2P sits on two root ports of an Intel desktop CPU: the VRAMShare answer.
     intel_box = box != 'none' and not any(p.route == 'p2p' for p in pairs) and any(p.intel for p in pairs)
     if intel_box:
         box = 'none'
+    # Every pair that is not through system RAM has CUDA P2P now across two generations: the patched-libcuda answer.
+    if box == 'none' and any(p.patched for p in pairs) and all(p.route in ('p2p', 'ram') for p in pairs):
+        box = 'p2p-patched'
 
     if args.test:
         for p in pairs:
@@ -877,6 +891,10 @@ def main():
                 if p.link == 'same-chipset' else ': mining-board ASMedia switches carried no peer traffic'),
         }[p.route]
         print(f'    -> {route}')
+        if p.patched:
+            print('       (two generations, and CUDA offers peer access between them all the same: NVIDIA\'s own libcuda '
+                  'refuses that, so a patched one is in place, such as aikitoria\'s patch-libcuda-p2p.py' +
+                  ('' if isinstance(p.test, dict) else '; run with --test to check that the data arrives') + ')')
         if p.intel:
             print(f'       (no CUDA P2P here, on any driver: an Intel desktop CPU ({client}) passes writes from {a.root} to '
                   f'{b.root} but not reads, and CUDA\'s peer access needs both; the P2P guide\'s patched driver refuses '
@@ -916,8 +934,8 @@ def main():
     all_p2p_now = all(p.cuda for p in p2p_pairs) if p2p_pairs else False
     print('\nYour setup')
 
-    if box in ('p2p-mix', 'p2p-one'):
-        title = 'Full CUDA P2P across two generations' if box == 'p2p-mix' else 'Full CUDA P2P'
+    if box in ('p2p-mix', 'p2p-one', 'p2p-patched'):
+        title = 'Full CUDA P2P across two generations' if box in ('p2p-mix', 'p2p-patched') else 'Full CUDA P2P'
         print(f'  {title}: CUDA reaches the other card\'s memory directly; every CUDA program (NCCL, PyTorch, '
               f'vLLM, llama.cpp) uses it.')
         lost = [p for p in pairs if isinstance(p.test, dict) and any(w for w, _ in p.test.values())]
@@ -941,6 +959,12 @@ def main():
         elif box == 'p2p-one' and arch == 'Maxwell':
             print('  Two Maxwell cards: NVIDIA\'s closed driver; P2P between them was not tested by these projects. '
                   'Run with --test.')
+        elif box == 'p2p-patched':
+            print(f'  [done] a patched driver and libcuda: NVIDIA\'s own libcuda refuses peer access between two '
+                  f'generations, and CUDA offers it here (aikitoria\'s open kernel modules with its '
+                  f'patch-libcuda-p2p.py pair RTX 30, 40 and 50 cards: {AIKITORIA}). Not tested by these projects; '
+                  f'a reader\'s RTX 5060 Ti + RTX 4060 Ti ran CUDA P2P and llama.cpp\'s tensor split on it.')
+            print('  ' + iommu_line)
         else:
             print(f'  {mark(not small)} unlock BAR1 (each card\'s window at least as large as its memory): ' +
                   ('every card' if not small else ', '.join(f'{g.label} has {mib(g.bar1)}' for g in small)) +
@@ -1041,10 +1065,30 @@ def main():
                   f'root ports (above). The driver does not refuse cards below one PCIe switch, the switch in a CPU slot '
                   f'(not tried on an Intel desktop CPU yet; {P2P_GUIDE}/blob/main/docs/boards.md).')
         else:
-            why = ('a Volta, Pascal or Maxwell card next to a newer one: those need NVIDIA\'s closed driver, which the '
-                   'P2P patch cannot change' if old else
-                   'two generations other than RTX 20 + RTX 30: CUDA refuses peer access between them')
-            print(f'  CUDA P2P is impossible for these cards ({why}).')
+            pair_names = lambda ps: ', '.join(f'{p.a.label} + {p.b.label}' for p in ps)
+            p2p_now = [p for p in pairs if p.route == 'p2p']  # CUDA offers P2P now (above)
+            split = [p for p in pairs if p.intel and p.route == 'drm']  # two root ports of an Intel desktop CPU
+            gens2 = [p for p in pairs if p.route == 'drm' and not p.intel and p.a.arch != p.b.arch]
+            if p2p_now:
+                print(f'  CUDA P2P now between {pair_names(p2p_now)}' +
+                      (' (two generations: through a patched libcuda, above)' if any(p.patched for p in p2p_now)
+                       else '') + '; stock NCCL uses it by itself.')
+            if old:
+                print(f'  CUDA P2P is impossible for {"the other pairs" if p2p_now else "these cards"} (a Volta, '
+                      f'Pascal or Maxwell card next to a newer one: those need NVIDIA\'s closed driver, which the P2P '
+                      f'patch cannot change).')
+            elif gens2:
+                rest = 'these cards' if not p2p_now and not split else pair_names(gens2)
+                rtx20 = [g for g in gpus if g.arch == 'Turing' and any(g in (p.a, p.b) for p in gens2)]
+                print(f'  No CUDA P2P between {rest} now: NVIDIA\'s own libcuda refuses peer access between two '
+                      f'generations. A patched driver and libcuda lift that for RTX 30, 40 and 50 cards: aikitoria\'s '
+                      f'open kernel modules with its patch-libcuda-p2p.py ({AIKITORIA}; not tested by these projects, a '
+                      f'reader\'s RTX 5060 Ti + RTX 4060 Ti ran CUDA P2P on it).' +
+                      (f' It does not cover RTX 20 cards ({names(rtx20)}).' if rtx20 else '') +
+                      (' Or VRAMShare, below, which leaves libcuda as NVIDIA ships it.' if 'drm' in routes else ''))
+            if split:
+                print(f'  No CUDA P2P between {"these cards" if not (p2p_now or gens2 or old) else pair_names(split)}, '
+                      f'on any driver: this Intel desktop CPU does not pass reads between its root ports (above).')
         intel_drm = any(p.intel and p.route == 'drm' for p in pairs)
         if 'drm' in routes:
             print('  VRAMShare + the NCCL fork: each card copies straight into (or reads straight from) the other\'s '

@@ -7,8 +7,8 @@
   Programs that use [NCCL](glossary.md#nccl) (llama.cpp's CUDA backend, PyTorch DDP, vLLM) use it through the
   [NCCL fork](nccl.md).
 - **Who it is for:** your cards are all [Turing](glossary.md#card-generations) or newer (RTX 20, GTX 16, RTX 30 and
-  later). It suits two cards of different generations that CUDA refuses to pair, such as an RTX 2060 + RTX 3060, the
-  pair these examples come from. With a Tesla V100, a Pascal or a Maxwell card in the machine, go to
+  later). It suits two cards of different generations on NVIDIA's own driver, whose `libcuda` refuses peer access
+  between them, such as an RTX 2060 + RTX 3060, the pair these examples come from. With a Tesla V100, a Pascal or a Maxwell card in the machine, go to
   [volta-dmabuf.md](volta-dmabuf.md).
 - **What you need first:** the machine set up ([machine-setup.md](machine-setup.md)), and a console or SSH: D2 stops
   the desktop until the next reboot.
