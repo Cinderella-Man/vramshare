@@ -1,0 +1,83 @@
+name: build
+
+# Compile checks, no GPU: VRAMShare's nvidia-drm change against every NVIDIA driver Ubuntu 26.04 ships from 580 up
+# (closed and open packages; a new driver branch joins the day Ubuntu ships it), the AMD module against Ubuntu's and
+# the newest mainline kernel headers, and the CUDA layer against CUDA's headers. Daily, so a driver or kernel update
+# that breaks a build shows the day it ships. The script: tools/ci/build-check.sh.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['scripts/boot/**', 'scripts/vramshare-boot', 'tools/amd/**', 'tools/cuda-layer/**', 'tools/ci/**',
+            '.github/workflows/build.yml']
+  pull_request:
+    paths: ['scripts/boot/**', 'scripts/vramshare-boot', 'tools/amd/**', 'tools/cuda-layer/**', 'tools/ci/**',
+            '.github/workflows/build.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  drivers:
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    outputs:
+      packages: ${{ steps.list.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: list
+        run: echo "packages=$(tools/ci/build-check.sh list)" >> "$GITHUB_OUTPUT"
+
+  nvidia-drm:
+    needs: drivers
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.drivers.outputs.packages) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - env:
+          PACKAGE: ${{ matrix.package }}
+        run: tools/ci/build-check.sh nvidia-drm "$PACKAGE"
+
+  amd:
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: tools/ci/build-check.sh amd
+
+  # amdgpu changes land in mainline (rc kernels included) first: a failure here is an early warning, not a red build
+  amd-mainline:
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: tools/ci/build-check.sh amd-mainline
+
+  cuda-layer:
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:13.5.0-devel-ubuntu22.04@sha256:b44fc069ef34cf454cdeabadf6a4e8b1d093b973b7d08ac2768bbc99fba2f013
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: tools/ci/build-check.sh cuda-layer

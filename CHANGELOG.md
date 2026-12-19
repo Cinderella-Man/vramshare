@@ -7,6 +7,13 @@
 
 ## 2026-12-19
 
+- A daily [build check](https://github.com/Cinderella-Man/vramshare/actions/workflows/build.yml)
+  ([.github/workflows/build.yml](.github/workflows/build.yml), [tools/ci/build-check.sh](tools/ci/build-check.sh)), with
+  no GPU: VRAMShare's `nvidia-drm` change applied to every NVIDIA driver Ubuntu 26.04 ships from 580 up (580, 595
+  and 620 today, closed and open packages; a new branch joins the day Ubuntu ships it) and built against Ubuntu's
+  current kernel, `amdgpu_nv_peer` against Ubuntu's and the newest mainline kernel headers, and the CUDA layer
+  against CUDA 13.5. A driver or kernel update that breaks a build now shows the day it ships. Its badge is on
+  [dmabuf-drivers.md](docs/dmabuf-drivers.md).
 - [`tools/which-setup.py`](tools/which-setup.py) no longer calls CUDA P2P impossible for two generations of
   Turing or newer cards. A reader's RTX 5060 Ti + RTX 4060 Ti, on aikitoria's patched driver with its `libcuda`
   patch, had CUDA P2P working, and the script said so in one line and called it impossible in the next. Where CUDA

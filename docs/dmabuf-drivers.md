@@ -9,6 +9,12 @@
 - **What you need first:** the machine set up ([machine-setup.md](machine-setup.md)), and your driver installed with
   its source in `/usr/src`.
 
+Every day a [build check](https://github.com/Cinderella-Man/vramshare/actions/workflows/build.yml) applies
+VRAMShare's change to each driver Ubuntu ships from 580 up (580, 595 and 620 today, closed and open packages) and
+builds `nvidia-drm` against Ubuntu's current kernel; it builds the AMD module and the CUDA layer too. Green means
+today's drivers and kernel build:
+[![build](https://github.com/Cinderella-Man/vramshare/actions/workflows/build.yml/badge.svg)](https://github.com/Cinderella-Man/vramshare/actions/workflows/build.yml)
+
 The whole path, from the BIOS to your program running, is on one page: [guide.md](guide.md). This page has every
 detail of other driver versions. It replaces the guide's steps [5](guide.md#5-install-the-driver) and
 [6](guide.md#6-build-vramshares-nvidia-drm) on a version that [volta-dmabuf.md](volta-dmabuf.md) (580) and
