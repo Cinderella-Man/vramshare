@@ -66,7 +66,13 @@ def release_tag(repo):
     tags = subprocess.run(['git', '-C', root, 'tag', '-l', 'v2*'], capture_output=True, text=True).stdout.split()
     tags = sorted((t for t in tags if TAG_RE.match(t)), key=lambda t: [int(x) for x in t[1:].split('.')])
     mine = sorted(named)[0] if len(named) == 1 else None
-    if tags and mine and mine != tags[-1]:
+    # a release commit names its tag before the tag exists (the tag goes on the merged commit): allowed on pull requests
+    # and pushes (RELEASE_PENDING=1, set by check.yml) when it sorts after every tag; the daily run needs the tag
+    ahead = bool(tags and mine and TAG_RE.match(mine) and mine not in tags and
+                 [int(x) for x in mine[1:].split('.')] > [int(x) for x in tags[-1][1:].split('.')])
+    if ahead and os.environ.get('RELEASE_PENDING') == '1':
+        print(f'release: {mine} is not tagged yet: once merged, git tag -a {mine} on the merged commit and push the tag')
+    elif tags and mine and mine != tags[-1]:
         problems.append(f'the pages name {mine}, the newest release tag is {tags[-1]}' +
                         ('' if mine in tags else f' ({mine} does not exist)'))
     print(f'release: the pages name {", ".join(sorted(named)) or "none"}; newest tag here: '
