@@ -529,9 +529,13 @@ the rest.
   count of images per card (musubi-tuner's `--ddp_rank_accumulation`, [above](#a-lora-in-musubi-tuner-on-both-cards))
   lets the faster card do more, so neither waits.
 - **vLLM's Python API only.** vLLM's server (`vllm serve`) was not tested across the pair.
-- **How much VRAMShare's memory sharing gains depends on the slots.** With the RTX 3080 behind the chipset, the RX
-  470 writes into its memory at about 2 GB/s while the RTX 3080 reads system RAM at about 2.8 GB/s; the library sees
-  such a layout and takes system RAM by itself (it says so when it starts). With both cards on CPU lanes (a splitter
+- **How much VRAMShare's memory sharing gains depends on the slots.** With the RTX 3080 behind a B550 chipset (linked
+  to the CPU at PCIe 3.0), the RX 470 writes into its memory at about 2 GB/s while the RTX 3080 reads system RAM at
+  about 2.8 GB/s; the library sees such a layout and takes system RAM by itself (it says so when it starts). Behind an
+  X570 chipset (PCIe 4.0) it is the other way round: an RTX 3090 there and an RX 6800 XT trained with steps about 30 %
+  shorter card to card than through system RAM, and the library takes that route by itself
+  ([the report](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rx6800xt_rtx3090-chipset.md#the-nccl-bridge-behind-the-chipset)).
+  With both cards on CPU lanes (a splitter
   in the CPU's x16 slot), VRAMShare's routes were faster: the library's all-reduce 31-34 % faster from 64 KiB to 4 MiB
   with `XCCL_TRANSPORT=vram2` (both directions card to card), 7 % faster at 64 MiB with `auto`'s choice there. vLLM's
   generation and DDP training ran at the same speed on every route, within 4 %

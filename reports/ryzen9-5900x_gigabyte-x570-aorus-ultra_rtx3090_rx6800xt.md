@@ -163,6 +163,31 @@ the version before (it does not say whether it maps that memory uncached) it ask
 0 wrong. With `XCCL_TRANSPORT=vram` and no module it stops at the start with the reason. With the module as built
 now (`uncached_hooks` 7: RX 6000, 7000 and 9000) it goes card to card: 0 wrong.
 
+<a id="the-nccl-bridges-chunks"></a>
+**The NCCL bridge's chunks** (2026-12-19 and 20; `xccl_test` from `tools/amd/nccl-bridge`, 1,106 checks per side, 0
+wrong in every run; `amdgpu_nv_peer` loaded, the Radeon at power level high, the 3090 at its 250 W limit). The bridge
+cut a call into one chunk per channel (9 channels here), up to 1 MiB each, and the 3090 adds up a chunk only once all
+of it has arrived, so the link waited meanwhile. On this route a call of 1 MiB or more now goes in two or more chunks
+per channel, at most 128 KiB each (of 64 KiB to 2 MiB and 9 to 27 channels tried, 128 KiB on the 9 channels was the
+fastest). All-reduce fp32, GB/s, two runs each:
+
+| Size | in place, before | in place, now | into another buffer, before | into another buffer, now |
+|---|---|---|---|---|
+| 1 MiB | 6.51-6.54 | 6.74-6.75 | 6.94-6.96 | **7.95-7.99** |
+| 4 MiB | 6.99-7.00 | **9.29** | 7.60-7.61 | **9.47-9.62** |
+| 16 MiB | 7.09-7.11 | **10.55-10.60** | 9.13-9.14 | **10.47-10.58** |
+| 64 MiB | 9.43-9.56 | **11.03-11.10** | 9.16-9.43 | 10.24-10.52 |
+| 256 MiB | 10.67-10.79 | 11.08-11.12 | 9.33-11.44 | 10.10-10.28 |
+
+Below 1 MiB nothing changed (4 B 13.5 us, 256 KiB 5.25-5.27 GB/s either way). Into another buffer, 256 MiB varies from
+run to run with either. Training through the bridge (`train_check.py`, 42 M parameters; PyTorch 2.14.0 for CUDA 13.0
+on the 3090, 2.14.0 for ROCm in the image `tools/vllm-rocm-build` makes on the Radeon), median step on the 3090 / the
+Radeon, two runs each: **DDP 23.53 / 21.14 and 23.60 / 21.18 ms against 25.98 / 23.62 and 26.10 / 23.64 (9-10 %
+shorter); FSDP2 29.60 / 26.74 and 29.82 / 27.05 against 33.12 / 29.96 and 33.24 / 29.74 (10 % shorter)**; the
+parameters equal on both cards every time. Through system RAM (`XCCL_TRANSPORT=host`) the smaller chunks were slower
+(4 MiB 6.0 against 6.4 GB/s) and DDP took as long (33.0-33.2 ms either way); both ways card to card (`vram2`) they
+gained nothing (1-4 MiB 3-4 % slower). Those keep one chunk per channel.
+
 **On the way:** the first boot after the card moved failed in amdgpu ("Failed to process memory training", the
 card's memory training timed out); reseating its two 8-pin power cables fixed it. The bench script started ComfyUI
 with `--default-device`, which rewrites `CUDA_VISIBLE_DEVICES` to every card: ComfyUI's own `--cuda-device` hid the

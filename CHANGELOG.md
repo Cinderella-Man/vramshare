@@ -5,6 +5,19 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-20
+
+- **The NCCL bridge: all-reduces of 4-64 MiB up to 1.5x faster card to card.** On the `vram` route a call of 1 MiB or
+  more now goes in two or more chunks per channel, at most 128 KiB each, so the next chunk crosses while the receiving
+  card adds up the last. An RTX 3090 and an RX 6800 XT all-reduced 16 MiB at 10.6 instead of 7.1 GB/s; DDP's training
+  steps were 9-10 % shorter, FSDP2's 10 %. `XCCL_VRAM_CHUNK_KB=0` gives the old chunks. Both ranks need this build: with
+  an older one on either side, both chunk the old way
+  ([the bridge's page](tools/amd/nccl-bridge/README.md#chunks-on-the-vram-route)).
+- **The NCCL bridge goes card to card behind a PCIe 4.0 chipset.** `auto` took system RAM whenever the NVIDIA card sat
+  behind a chipset that the AMD card was not under. Behind an X570 chipset (PCIe 4.0 to the CPU) card to card was
+  faster at every size, and DDP's steps 29-31 % shorter. `auto` now takes system RAM there only when the chipset's link
+  to the CPU runs below 16 GT/s, as on a B550 board ([the bridge's page](tools/amd/nccl-bridge/README.md#measured)).
+
 ## 2026-12-19
 
 - **The boot install keeps the stock `nvidia-drm` on drivers the change was not tested on.** `vramshare-boot` built

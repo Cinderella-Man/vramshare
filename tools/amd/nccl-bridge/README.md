@@ -255,6 +255,7 @@ Level Zero and runs the same kernels, compiled with SYCL ([`sycl_gpu.h`](sycl_gp
 | `XCCL_N2A` | `host` | read on the NVIDIA rank: `vram` puts the NVIDIA to AMD lane in the NVIDIA card's video memory, which the AMD card reads across PCIe (no patch needed, but reading across PCIe is the slow direction) |
 | `XCCL_CHANNELS` | from the cards | parallel channels (one GPU block each); default: the smaller card's compute units / 4 (4-32): RX 470 8, RTX 3090 20 |
 | `XCCL_SLOT_KB` | 1024 | slot size per channel (two slots a channel) |
+| `XCCL_VRAM_CHUNK_KB` | 128 | on the `vram` route, a call of 1 MiB or more goes in two chunks per channel, at most this size, so the next chunk crosses while the card adds up the last ([below](#chunks-on-the-vram-route)); `0`: one chunk per channel, up to the slot, as on `host`, on `vram2` and with an Intel card. Both ranks need a build from 2026-12-20 or later: with an older build on either side, both chunk the old way |
 | `XCCL_MIN_CHUNK_KB` | 64 / 4 | a call goes over as many channels as give each at least this much (64 above 8 channels, else 4) |
 | `XCCL_TIMEOUT` | 300 | seconds a transfer waits for the other card's process before it fails (a process that exits is noticed at once); 0: no limit. `run-pair.sh` and `run-group.sh` pass it to every rank |
 | `XCCL_INIT_TIMEOUT` | 1800 | seconds the start waits for the other side to connect (PyTorch creates its groups lazily, so one side can be minutes later); 0: no limit |
@@ -305,10 +306,16 @@ RTX 3080 at 37-40 tokens per second across both. Details: [docs/results/amd.md](
 
 **Which lane `auto` takes.** The VRAMShare lane is the AMD card writing straight into the NVIDIA card's memory. The
 system-RAM lane is the AMD card writing RAM and the NVIDIA card reading it from there. When the NVIDIA card sits
-behind a chipset or PCIe switch that the AMD card is not under, the direct writes have to cross into that chipset,
-and on the test machine that was the slower path: the RX 470 wrote into the RTX 3080's memory at 1.95 GB/s, while the
-RTX 3080 read system RAM at 2.8 GB/s. So `auto` takes system RAM there, and says so on the screen. With the NVIDIA card
-in a CPU slot, or both cards under one PCIe switch, it takes the VRAMShare lane. (With two NVIDIA cards on CPU lanes in
+behind a chipset or PCIe switch that the AMD card is not under, the direct writes have to cross into that chipset.
+Behind the test machine's B550 chipset, linked to the CPU at PCIe 3.0, that was the slower path: the RX 470 wrote into
+the RTX 3080's memory at 1.95 GB/s, while the RTX 3080 read system RAM at 2.8 GB/s. Behind an X570 chipset, linked at
+PCIe 4.0, it was the faster one at every size: an RX 6800 XT and an RTX 3090 all-reduced at 5.7-6.0 GB/s card to card
+against 3.2-4.0 through system RAM from 16 to 256 MiB, and DDP's training steps took 36.6-36.7 against 51.5-52.2 ms
+([results](../../../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rx6800xt_rtx3090-chipset.md#the-nccl-bridge-behind-the-chipset)). So
+behind a chipset or switch, `auto` takes system RAM when that chipset's link to the CPU runs below 16 GT/s (PCIe 4.0),
+and says so on the screen. The two machines also differ in the AMD card (PCIe 3.0 against 4.0); which of the two
+decides is not tested yet. With the NVIDIA card in a CPU slot, or both cards under one PCIe switch, it takes the
+VRAMShare lane. (With two NVIDIA cards on CPU lanes in
 the test mode, both lanes in video memory matched NCCL with direct P2P.)
 
 **What limits a pair whose NVIDIA card is behind the chipset.** One direction alone reached the slot's full speed
@@ -317,6 +324,27 @@ all-reduce needs both. So from 1 MiB up the library sends and receives with sepa
 test machine, all-reduces into another buffer (vLLM's) ran 8-12 % faster at 4-16 MiB (16 MiB: 1.71 against 1.53
 GB/s). All-reduces in place (PyTorch's) must send each part before overwriting it, so they split from two chunks per
 channel: 4-6 % faster at 16-64 MiB, and DDP training steps 5 % shorter (120 against 126 ms).
+
+<a id="chunks-on-the-vram-route"></a>
+**Chunks on the `vram` route.** A call is cut into chunks, one per channel up to the slot size until 2026-12-20. The
+receiving card adds up a chunk only once all of it has arrived, so with one chunk per channel the link waits while
+the card adds up. On the `vram` route a call of 1 MiB or more now goes in two or more chunks per channel, each at most
+128 KiB (`XCCL_VRAM_CHUNK_KB`). An RTX 3090 and a Radeon RX 6800 XT on CPU lanes (PCIe 4.0 x8 each), all-reduce fp32
+in place, GB/s, two runs each ([details](../../../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md#the-nccl-bridges-chunks)):
+
+| Size | one chunk per channel (before) | two or more, at most 128 KiB (now) |
+|---|---|---|
+| 1 MiB | 6.51-6.54 | 6.74-6.75 |
+| 4 MiB | 6.99-7.00 | **9.29** |
+| 16 MiB | 7.09-7.11 | **10.55-10.60** |
+| 64 MiB | 9.43-9.56 | **11.03-11.10** |
+| 256 MiB | 10.67-10.79 | 11.08-11.12 |
+
+DDP training steps 9-10 % shorter (23.5-23.8 against 26.0-26.2 ms), FSDP2's 10 % (29.6-29.8 against 33.1-33.2 ms),
+the parameters equal on both cards. On system RAM
+the large chunks stay faster (behind a chipset 256 MiB took 3.5-3.7 GB/s in 64-128 KiB chunks against 4.0 in 1 MiB
+ones), and on `vram2` the smaller chunks gained nothing (1-4 MiB 3-4 % slower), so both keep one chunk per channel. So
+does a pair with an Intel card, where this was not measured.
 
 **Both cards on CPU lanes** (the same pair through a splitter in the CPU's x16 slot, PCIe 3.0 x4 each). The suite's
 all-reduce, fp32 in place, time per call:
