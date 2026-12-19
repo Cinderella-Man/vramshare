@@ -1688,7 +1688,8 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
       if (f[1].revents) return;  // our own destroy
       if (!(f[0].revents & (POLLRDHUP | POLLHUP | POLLERR))) return;
       // Any kernel still waiting on the peer stops (one that finds its data arrived after all goes on: a peer that
-      // finished and left first is a normal end) and reports it; the next call fails at once.
+      // finished and left first is a normal end) and reports it; so does a later call that waits for the peer, while
+      // one whose data is already in the lanes completes (launch).
       c->peerGone = true;
       __atomic_store_n(c->abortHost, 1, __ATOMIC_RELEASE);
       if (dbg()) logf("the peer closed its connection (process exited or communicator destroyed)");
@@ -1905,7 +1906,10 @@ static ncclResult_t launch_single_body(const Xfer& x, gpuStream_t st) {
 static ncclResult_t launch(ncclComm* c, const Xfer& x, gpuStream_t st) {
   if (c->asyncErr != ncclSuccess) return c->asyncErr;
   if (c->nranks == 1) return launch_single(c, x, st);
-  if (c->peerGone) return fail(ncclRemoteError, "the peer closed its connection (process exited or communicator destroyed)");
+  // A peer that has left (c->peerGone) doesn't fail the call here: what it sent before it left is in the lanes (they
+  // stay mapped), so a call that only reads it still completes, as with NCCL: rank 0's last send to rank 1 done, rank 0
+  // exits, rank 1's matching receive comes later (xccl_test's last reduce failed so 2 times in 5, 2026-12-20). A call
+  // that has to wait for the peer stops at its first wait (the abort flag the watcher raised) and reports it.
   if (c->errHost && __atomic_load_n(c->errHost, __ATOMIC_ACQUIRE)) {  // a transfer stopped: its counters are stale
     c->asyncErr = ncclRemoteError;
     return fail(ncclRemoteError, "an earlier transfer timed out or was stopped: the communicator can't be used any more");
