@@ -54,14 +54,20 @@ nvidia-drm)
     m=$(sed -n "s/^PATCH_MATCH\[$i\]=[\"']\(.*\)[\"']$/\1/p" dkms.conf)
     if [ -z "$m" ] || [[ $K =~ $m ]]; then patch -p1 -s < "patches/$p" && echo "distribution fix: $p" || fail "distribution fix $p"; fi
   done
-  patch -p2 --dry-run < "$D" > "$W/patch.txt" 2>&1 || { cat "$W/patch.txt"; fail "the VRAMShare change does not apply to $V"; }
-  patch -p2 -s < "$D"
+  # exactly, as scripts/vramshare-boot applies it (--fuzz=0)
+  patch -p2 --fuzz=0 --dry-run < "$D" > "$W/patch.txt" 2>&1 || { cat "$W/patch.txt"; fail "the VRAMShare change does not apply exactly to $V"; }
+  patch -p2 -s --fuzz=0 < "$D"
   grep -hE '^[[:space:]]*NV_CONFTEST_[A-Z]+_COMPILE_TESTS[[:space:]]*\+=' ./*/*.Kbuild ./*/*.mk 2>/dev/null | sort -u >> nvidia-drm/nvidia-drm.Kbuild
   # nvidia-modeset's symbols are not here (no driver installed): modpost warns about them instead of stopping
   KBUILD_MODPOST_WARN=1 make -j"$(nproc)" SYSSRC="/lib/modules/$K/build" NV_KERNEL_MODULES=nvidia-drm modules > "$W/build.log" 2>&1 ||
     { grep -E 'error|Error' "$W/build.log" | head -n 20; tail -n 20 "$W/build.log"; fail "nvidia-drm of $V does not build against $K"; }
   modinfo -F parm nvidia-drm.ko | grep -q '^peer_vidmem_dmabuf' || fail "the module has no peer_vidmem_dmabuf option"
   echo "OK: nvidia-drm with peer_vidmem_dmabuf, driver $V, kernel $K"
+  # shellcheck disable=SC2016  # the $ and { } are the script's own text, matched literally
+  T=$(sed -n 's/^TESTED_BRANCHES=${VRAMSHARE_TESTED:-\(.*\)}$/\1/p' "$R/scripts/vramshare-boot")
+  [ -n "$T" ] || fail "no TESTED_BRANCHES line in scripts/vramshare-boot"
+  echo " $T " | grep -q " $M " ||
+    echo "::notice::driver $V builds with the change, but its branch $M is not on vramshare-boot's tested list ($T): the boot install keeps the stock nvidia-drm for it until it is tested and added"
   ;;
 amd|amd-mainline)
   if [ "$1" = amd ]; then
