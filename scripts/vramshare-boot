@@ -27,6 +27,8 @@
 #                       this kernel if the installed one does not match the driver, or with vramshare=off on the kernel
 #                       command line. Never exits non-zero.
 #   forget --kernel K   what the kernel-removal hook runs: drop that kernel's line and directory.
+#   version             the VRAMShare release that is installed, and the one of the checkout this copy runs from
+#                       (a release tag such as v2026.12.19, or v2026.12.19-3-g1a2b3c4: three commits past it).
 #   build K DIR         build VRAMShare's nvidia-drm for kernel K into DIR and check it; changes nothing else.
 #   check-module K KO [fast|nosig]
 #                       would module KO load next to the driver modprobe resolves for kernel K? (read-only)
@@ -40,6 +42,14 @@ umask 022
 export LC_ALL=C
 ROOT=${VRAMSHARE_ROOT:-}
 HERE=$(dirname "$(readlink -f "$0")")
+# The release of the checkout this copy runs from (empty for the installed copy): `git describe`, read-only (no
+# --dirty, which can rewrite the index of a checkout root does not own), install records it in boot.conf.
+src_version() {
+  local top; top=$(dirname "$HERE")
+  [ -e "$top/.git" ] && command -v git >/dev/null || return 0
+  GIT_OPTIONAL_LOCKS=0 git -c safe.directory="$top" -C "$top" describe --tags --always 2>/dev/null | tr -cd 'A-Za-z0-9._+-'
+}
+SRC_VERSION=$(src_version)
 SBIN=$ROOT/usr/local/sbin/vramshare-boot
 LIB=$ROOT/usr/local/lib/vramshare
 if [ -r "$HERE/boot/peer-vidmem-dmabuf-615.diff" ]; then DATA=$HERE/boot; else DATA=$LIB; fi
@@ -72,7 +82,7 @@ OLD_PATHS=("$ROOT/etc/depmod.d/zz-drmshare.conf" "$ROOT/etc/modprobe.d/drmshare.
            "$ROOT/etc/drmshare")
 DATA_FILES=(peer-vidmem-dmabuf-580.diff peer-vidmem-dmabuf-615.diff kernel-postinst kernel-postrm apt-99vramshare "$GUARD")
 KO_RE='\.ko(\.(zst|xz|gz))?$'
-WITH_P2P=no OPTION=1
+WITH_P2P=no OPTION=1 INSTALLED_VERSION=
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"
 
@@ -327,8 +337,9 @@ retire_old() {
 
 install_files() {
   local h src dst mode f
-  echo "+ write $CONF (WITH_P2P=$WITH_P2P OPTION=$OPTION)"
-  [ "$DRY" = 1 ] || { mkdir -p "$ETC" && printf 'WITH_P2P=%s\nOPTION=%s\n' "$WITH_P2P" "$OPTION" >"$CONF"; }
+  local v=${SRC_VERSION:-${INSTALLED_VERSION:-unknown}}
+  echo "+ write $CONF (WITH_P2P=$WITH_P2P OPTION=$OPTION INSTALLED_VERSION=$v)"
+  [ "$DRY" = 1 ] || { mkdir -p "$ETC" && printf 'WITH_P2P=%s\nOPTION=%s\nINSTALLED_VERSION=%s\n' "$WITH_P2P" "$OPTION" "$v" >"$CONF"; }
   [ "$(readlink -f "$0")" = "$(readlink -f "$SBIN" 2>/dev/null)" ] || run install -D -m 0755 "$0" "$SBIN"
   if [ "$(readlink -f "$DATA")" != "$(readlink -f "$LIB" 2>/dev/null)" ]; then
     run mkdir -p "$LIB"
@@ -349,6 +360,7 @@ cmd_install() {
   depmod_kver "$k" >/dev/null || die "kernel version '$k' cannot be named alone in a depmod.d line"
   ms=$(stock_modeset "$k") || die "no NVIDIA driver installed for $k"
   [ "$DRY" = 1 ] || { mkdir -p "$STATE" && exec 9>"$STATE/lock" && flock 9; }
+  [ -n "$SRC_VERSION" ] && echo "== VRAMShare $SRC_VERSION, from $(dirname "$HERE")"
   echo "== preflight: kernel $k, driver $(modinfo -F version "$ms") ($(flavour "$ms")), $ms"
   preflight "$k" "$ms" || die "nothing changed"
   if [ "$DRY" = 1 ]; then b=$(mktemp -d /var/tmp/vramshare-dry.XXXXXX); else b=$STATE/build/$k; fi
@@ -468,6 +480,9 @@ cmd_check() {
     fi
     echo "$fails FAIL"; exit $fails
   fi
+  [ -e "$CONF" ] && info "VRAMShare ${INSTALLED_VERSION:-from before its first release (no version recorded)} is installed"
+  [ -e "$CONF" ] && [ -n "$SRC_VERSION" ] && [ "$SRC_VERSION" != "$INSTALLED_VERSION" ] &&
+    info "this checkout is $SRC_VERSION: sudo scripts/vramshare-boot install --yes installs it"
   for h in "${FILE_MAP[@]}"; do IFS=: read -r src dst mode <<<"$h"; [ -e "$ROOT$dst" ] || missing+=" $dst"; done
   [ -x "$SBIN" ] || missing+=" ${SBIN#"$ROOT"}"
   [ -n "$ROOT" ] || systemctl is-enabled -q "$GUARD" 2>/dev/null || missing+=" (the $GUARD is not enabled)"
@@ -547,6 +562,13 @@ cmd_uninstall() {
   echo "UNINSTALLED (copies in $bk). The running nvidia-drm is unchanged; the next boot loads the stock one."
 }
 
+cmd_version() {
+  if [ ! -e "$CONF" ]; then echo "installed: none"
+  else echo "installed: ${INSTALLED_VERSION:-from before the first release (no version recorded)}"; fi
+  [ -n "$SRC_VERSION" ] && echo "this checkout ($(dirname "$HERE")): $SRC_VERSION"
+  return 0
+}
+
 DRY=0 YES=0 KERNEL= ARGS=()
 cmd=${1:-}; shift || true
 while [ $# -gt 0 ]; do
@@ -564,6 +586,7 @@ case $cmd in
   sync) cmd_sync ;;
   guard) cmd_guard ;;
   forget) cmd_forget ;;
+  version) cmd_version ;;
   build) build "${ARGS[0]:?kernel}" "${ARGS[1]:?directory}" ;;
   check-module) check_module "${ARGS[0]:?kernel}" "${ARGS[1]:?module}" "${ARGS[2]:-}" ;;
   *) sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 2 ;;

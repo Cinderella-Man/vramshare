@@ -107,11 +107,17 @@ by its full path.
 
 ## 2. Find the path, then show the owner the plan
 
-Get this repository, if you do not have it yet, and ask the machine which setup fits. This changes nothing (it is the
-guide's step 1):
+Get this repository at its newest release, if you do not have it yet, and ask the machine which setup fits. This
+changes nothing (it is the guide's step 1):
 
 ```bash
-git clone https://github.com/Cinderella-Man/vramshare.git ~/vramshare
+git clone --branch v2026.12.19 https://github.com/Cinderella-Man/vramshare.git ~/vramshare
+```
+
+A clone that is there already goes to the newest release first (after `git status` shows no local changes):
+
+```bash
+cd ~/vramshare && git fetch --tags && git checkout "$(git tag -l 'v2*' --sort=-v:refname | head -1)"
 ```
 
 ```bash

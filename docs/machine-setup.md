@@ -19,11 +19,13 @@ detail of the machine setup, one part per guide step:
 | [Step 3](guide.md#3-put-the-iommu-in-passthrough-mode), the IOMMU | [2. IOMMU in passthrough mode](#2-iommu-in-passthrough-mode) |
 | [Step 4](guide.md#4-check-each-cards-memory-window), the memory window | [3. A window at least as large as each card's memory](#3-a-window-at-least-as-large-as-each-cards-memory): how to enlarge a 256 MB window |
 
-The commands on these pages run from this repository, cloned to `~/vramshare`:
+The commands on these pages run from this repository, cloned to `~/vramshare` at its newest release:
 
 ```bash
-git clone https://github.com/Cinderella-Man/vramshare.git ~/vramshare
+git clone --branch v2026.12.19 https://github.com/Cinderella-Man/vramshare.git ~/vramshare
 ```
+
+Git's note about a "detached HEAD" is expected: the clone holds the release.
 
 When this page is done, go on with the guide's step 5, or with your driver's detail page:
 [volta-dmabuf.md](volta-dmabuf.md) for a Tesla V100, a Pascal or a Maxwell card on driver 580, or
@@ -42,7 +44,7 @@ python3 ~/vramshare/tools/which-setup.py
 Without a clone, the same script runs on its own; Python 3 is all it needs:
 
 ```bash
-curl -sO https://raw.githubusercontent.com/Cinderella-Man/vramshare/main/tools/which-setup.py && python3 which-setup.py
+curl -fsSO https://raw.githubusercontent.com/Cinderella-Man/vramshare/v2026.12.19/tools/which-setup.py && python3 which-setup.py
 ```
 
 - **What it prints:** the setup for each pair of cards. That is

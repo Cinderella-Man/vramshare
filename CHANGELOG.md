@@ -7,6 +7,12 @@
 
 ## 2026-12-19
 
+- **First release: `v2026.12.19`** ([releases](https://github.com/Cinderella-Man/vramshare/releases)). The pages now
+  clone it (`git clone --branch v2026.12.19`) and fetch `which-setup.py` from it with `curl -f`, instead of whatever
+  `main` held that minute; the setup page tells an AI agent to check out the newest release.
+  [Update to a newer release](docs/guide.md#update-to-a-newer-release) moves a clone along. `vramshare-boot` records
+  the release it installs: `check` names it in an `INFO` line, and the new `version` command prints it. The issue
+  form asks for it. The daily check fails when a page clones `main` or names anything but the newest release.
 - A daily [check](https://github.com/Cinderella-Man/vramshare/actions/workflows/check.yml) ([.github/workflows/check.yml](.github/workflows/check.yml)) beside the build check:
   `which-setup.py` on 14 made-up machines with what each must and must not be told, every link into this
   repository and into the P2P guide, and the NCCL fork release and the geforce-bar1-resize pin across the pages

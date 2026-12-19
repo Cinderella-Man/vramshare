@@ -112,6 +112,9 @@ Expected: the last line must be
   kernels, past fallbacks.
 - The exit status is the number of `FAIL` lines.
 - Without `sudo` it cannot read the initramfs, which Ubuntu keeps root-only, and says so.
+- An `INFO` line names the VRAMShare release that is installed. When the checkout you run it from holds another
+  one, a second `INFO` line says so: `sudo scripts/vramshare-boot install --yes` installs that one.
+  `sudo vramshare-boot version` prints both alone.
 
 ```bash
 sudo cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf

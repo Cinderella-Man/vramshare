@@ -320,7 +320,7 @@ function promptText(k, path) {
   const r = RESULTS[k];
   const lines = [
     'Set up my cards with VRAMShare.',
-    `Clone ${REPO}.git, then read ${AGENT_FILE} from the clone, in full, and follow it.`,
+    `Clone ${REPO}.git and check out its newest release tag, then read ${AGENT_FILE} from the clone, in full, and follow it.`,
     `My machine: ${machineText(path)}. My cards: ${state.names ? state.names : 'check which ones I have'}. I run ${RUNS.find(([x]) => x === state.run)[1]}.`,
   ];
   if (r.amd === true) lines.push(`One of my cards is an AMD Radeon card: follow docs/amd.md as ${AGENT_FILE} says.`);

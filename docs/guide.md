@@ -18,11 +18,13 @@ memory, step 9 makes your program use it, and step 10 keeps it after a reboot. A
 
 ## 1. Check your machine
 
-Get this repository, then ask your machine:
+Get this repository at its newest release, then ask your machine:
 
 ```bash
-git clone https://github.com/Cinderella-Man/vramshare.git ~/vramshare
+git clone --branch v2026.12.19 https://github.com/Cinderella-Man/vramshare.git ~/vramshare
 ```
+
+Git's note about a "detached HEAD" is expected: the clone holds the release.
 
 ```bash
 python3 ~/vramshare/tools/which-setup.py
@@ -370,6 +372,24 @@ Check after the reboot, with the desktop running: `sudo cat /sys/module/nvidia_d
 machine, use its boot install instead: [boot-install.md](boot-install.md#with-the-p2p-guides-patched-driver-one-build-one-install).
 
 To go back to the stock module: `sudo vramshare-boot uninstall --yes`, then reboot.
+
+## Update to a newer release
+
+Each release is on the [releases page](https://github.com/Cinderella-Man/vramshare/releases), with what it changes.
+This moves your clone to the newest one:
+
+```bash
+cd ~/vramshare && git fetch --tags && git checkout "$(git tag -l 'v2*' --sort=-v:refname | head -1)"
+```
+
+With the boot install of step 10, install it again, then reboot:
+
+```bash
+sudo scripts/vramshare-boot install --yes
+```
+
+Expected after the reboot: `sudo vramshare-boot version` prints `installed:` with the release you checked out.
+Without the boot install, run steps 6 and 7 again.
 
 ## When something goes wrong
 
