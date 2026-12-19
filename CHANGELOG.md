@@ -7,6 +7,10 @@
 
 ## 2026-12-19
 
+- A daily [check](https://github.com/Cinderella-Man/vramshare/actions/workflows/check.yml) ([.github/workflows/check.yml](.github/workflows/check.yml)) beside the build check:
+  `which-setup.py` on 14 made-up machines with what each must and must not be told, every link into this
+  repository and into the P2P guide, and the NCCL fork release and the geforce-bar1-resize pin across the pages
+  (the pin against the P2P guide's too). Both badges are on [tools/README.md](tools/README.md).
 - A daily [build check](https://github.com/Cinderella-Man/vramshare/actions/workflows/build.yml)
   ([.github/workflows/build.yml](.github/workflows/build.yml), [tools/ci/build-check.sh](tools/ci/build-check.sh)), with
   no GPU: VRAMShare's `nvidia-drm` change applied to every NVIDIA driver Ubuntu 26.04 ships from 580 up (580, 595

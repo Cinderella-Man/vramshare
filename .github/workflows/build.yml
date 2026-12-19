@@ -11,10 +11,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['scripts/boot/**', 'scripts/vramshare-boot', 'tools/amd/**', 'tools/cuda-layer/**', 'tools/ci/**',
+    paths: ['scripts/boot/**', 'scripts/vramshare-boot', 'tools/amd/**', 'tools/cuda-layer/**', 'tools/ci/build-check.sh',
             '.github/workflows/build.yml']
   pull_request:
-    paths: ['scripts/boot/**', 'scripts/vramshare-boot', 'tools/amd/**', 'tools/cuda-layer/**', 'tools/ci/**',
+    paths: ['scripts/boot/**', 'scripts/vramshare-boot', 'tools/amd/**', 'tools/cuda-layer/**', 'tools/ci/build-check.sh',
             '.github/workflows/build.yml']
 
 permissions:

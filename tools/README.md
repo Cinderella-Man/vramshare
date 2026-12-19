@@ -8,6 +8,13 @@
 
 - [`which-setup.py`](which-setup.py): which setup fits the cards in this machine. It asks the questions of the
   README's picture as one command.
+- [`ci/`](ci): the checks that run on every change and every day, with no GPU:
+  [![check](https://github.com/Cinderella-Man/vramshare/actions/workflows/check.yml/badge.svg)](https://github.com/Cinderella-Man/vramshare/actions/workflows/check.yml) for the pages and `which-setup.py`, and
+  [![build](https://github.com/Cinderella-Man/vramshare/actions/workflows/build.yml/badge.svg)](https://github.com/Cinderella-Man/vramshare/actions/workflows/build.yml)
+  for the code. `test_which_setup.py` runs `which-setup.py` on made-up machines and checks what each is told;
+  `check-links.py` checks every link into this repository and into the P2P guide; `check-versions.py` checks that
+  the NCCL fork release and the geforce-bar1-resize pin agree across the pages; `build-check.sh` builds
+  `nvidia-drm` with VRAMShare's change on every driver Ubuntu ships, `amdgpu_nv_peer` and the CUDA layer.
 
 **Check that the cards share memory**
 

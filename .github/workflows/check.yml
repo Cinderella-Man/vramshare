@@ -1,0 +1,49 @@
+name: check
+
+# VRAMShare's page and script checks, no GPU: which-setup.py compiles and tells each made-up machine what the pages say
+# for it (tools/ci/test_which_setup.py), every link into this repository and into the P2P guide resolves
+# (tools/ci/check-links.py), and the versions a reader acts on agree across the pages, the geforce-bar1-resize pin with
+# the P2P guide's (tools/ci/check-versions.py). Daily too, because the guide's pages and pin can change without a commit
+# here. The compile checks of the driver change: build.yml.
+
+on:
+  schedule:
+    - cron: '43 5 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['**.md', 'docs/**', 'tools/which-setup.py', 'tools/ci/*.py', '.github/workflows/check.yml']
+  pull_request:
+    paths: ['**.md', 'docs/**', 'tools/which-setup.py', 'tools/ci/*.py', '.github/workflows/check.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus
+          path: .p2p-guide
+          persist-credentials: false
+      - name: which-setup.py compiles
+        run: python3 -m py_compile tools/which-setup.py tools/ci/*.py
+      - name: which-setup.py on made-up machines
+        run: python3 -I tools/ci/test_which_setup.py -v
+      - name: links
+        run: >-
+          python3 -I tools/ci/check-links.py . --as Cinderella-Man/vramshare
+          --other Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus=.p2p-guide
+      - name: versions across the pages
+        env:
+          P2P_GUIDE: .p2p-guide
+        run: python3 -I tools/ci/check-versions.py
