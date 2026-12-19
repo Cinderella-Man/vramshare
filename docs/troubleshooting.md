@@ -31,6 +31,8 @@
 | The NCCL fork goes through system RAM only when run as a service or in a container: not faster, and no message | [NCCL in a service](#nccl-every-pair-goes-through-system-ram-only-in-a-service) |
 | vLLM or PyTorch is fast in one start and slower in the next, with nothing changed; small NCCL calls two to three times slower than in another run | [NCCL slower in some starts](#nccl-slower-in-some-starts-than-in-others-the-cards-were-idle-when-it-started) |
 | Free memory shrinks after each start of an NCCL program; `/dev/shm` holds many `nccl-` files of about 70 MB | [NCCL: RAM shrinks after many restarts](#nccl-ram-shrinks-after-many-restarts-devshm-holds-nccl--files) |
+| A process of an NCCL job died, and `ncclCommAbort` in the others never returns | [NCCL: the others hang after a process died](#nccl-the-other-processes-hang-after-one-died) |
+| One process drives several cards: a CUDA graph of a few hundred NCCL calls never finishes; `cudaGraphLaunch` does not return | [A CUDA graph of hundreds of NCCL calls never finishes](#one-process-several-cards-a-cuda-graph-of-hundreds-of-nccl-calls-never-finishes) |
 | Three cards: llama.cpp's prompts slower with VRAMShare than with CUDA P2P (about 8 %), generation as fast | [Three cards: prompts behind CUDA P2P](#three-cards-prompts-behind-cuda-p2p-the-lanes-cut) |
 | An AMD card is missing from `lspci` in a split CPU slot, or the kernel log shows `broken device, retraining non-functional downstream link` or `ring gfx test failed (-110)` | [An AMD card does not come up in a split CPU slot](#an-amd-card-does-not-come-up-in-a-split-cpu-slot) |
 | An RX 400/500 card beside a newer AMD card in one job: `no ROCm-capable device is detected`, `No CUDA GPUs are available`, `device kernel image is invalid`, or `libamdhip64.so.7: cannot open shared object file` | [Two AMD cards of two families](#two-amd-cards-of-two-families-a-rank-finds-no-card-or-the-bridge-does-not-load) |
@@ -761,6 +763,49 @@ So nothing is left however a program ends, also when vLLM stops its worker proce
 
 **How it was found:** on three RTX 3090s, 2026-12-08: a model server restarted many times a day had left 413 files in
 three days, 29 GB of RAM, with swap full. A Strata start left 6 files with release `.4` and none with `.5`; a vLLM start on VRAMShare's route left 2 with `.4`.
+
+## NCCL: the other processes hang after one died
+
+**You see:** one process of a job died (killed, out of memory, a crash) during a small all-reduce, and in the others
+`ncclCommAbort` never returns, so they cannot end.
+
+**What it means:** the fork's own small-call kernels (the one-shots, on RTX 30 cards over CUDA P2P) waited for the dead
+process's data with no way out, and NCCL waits for its kernels before it lets go of a communicator.
+
+**What to do:** use the fork's release `v2.32.7-vramshare.8` or newer
+([nccl.md, step 1](nccl.md#1-get-the-nccl-fork-download-it-or-build-it)). Its kernels check NCCL's abort flag as
+NVIDIA's own kernels do. With an older release, `NCCL_VRAMSHARE_ONESHOT=0` turns those kernels off.
+
+**How it was found:** a code review, then on two RTX 3090s, 2026-12-19: one process killed itself before its 50th
+all-reduce; the other called `ncclCommAbort` 3 s later. With release `.7` the abort still waited after 30 s at
+16 KiB and 512 KiB (the one-shots) and with the INT8 all-reduce; at 8 MiB (NCCL's own ring) it returned in 0.5 s.
+With the fix it returned in 0.5-0.7 s in every case.
+
+## One process, several cards: a CUDA graph of hundreds of NCCL calls never finishes
+
+**You see:** a program that drives several cards from one process (`ncclCommInitAll`, or one rank per card in
+threads) records many NCCL calls into one CUDA graph per card. With a few calls it works; with several hundred the
+first `cudaGraphLaunch` never returns.
+
+**What it means:** the program launches the first card's graph and only then the second's. A graph of hundreds of
+calls fills the first card's queue while its calls wait for the second card, so the launch waits for room that never
+comes, and the second card's graph is never launched.
+
+**What to do:** launch each card's graph from its own thread, or run one process per card, as PyTorch and vLLM do:
+
+```cpp
+std::vector<std::thread> t;
+for (int i = 0; i < nCards; i++)
+  t.emplace_back([&, i] { cudaSetDevice(i); cudaGraphLaunch(graph[i], stream[i]); });
+for (auto& x : t) x.join();
+```
+
+Expected: the graphs finish; VRAMShare's `ncclmp --graph` launches them this way.
+
+**Cause:** not the fork's. On two RTX 3090s, 2026-12-19, with all-reduces of 64 KiB and the graphs launched from one
+thread, NVIDIA's NCCL 2.32.6 blocked at 2,000 calls in a graph (over CUDA P2P and through system RAM alike) and the
+fork from 512 to 2,000. When the second graph was launched from another thread, every call finished with every result
+right; launched from one thread per card, 2,000 calls never blocked.
 
 ## Three cards: prompts behind CUDA P2P (the lanes' cut)
 

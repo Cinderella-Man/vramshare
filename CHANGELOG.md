@@ -7,6 +7,26 @@
 
 ## 2026-12-20
 
+- **The NCCL fork lets go after a process dies** (release `v2.32.7-vramshare.8`). Its own small-call kernels (the
+  one-shots and the INT8 all-reduce) waited for a dead process's data with no way out, so `ncclCommAbort` in the others
+  never returned. They now check NCCL's abort flag as NVIDIA's kernels do: on two RTX 3090s the abort returned in
+  0.5-0.7 s where release `.7` still waited after 30 s
+  ([troubleshooting](docs/troubleshooting.md#nccl-the-other-processes-hang-after-one-died)).
+
+- **`NCCL_ALGO` and `NCCL_PROTO` turn the fork's one-shots off** (release `.8`), as does an algorithm chosen for one
+  call: they ran before NCCL's choice, so the usual way to rule out a path left them running.
+  `NCCL_VRAMSHARE_ONESHOT=1` keeps them.
+
+- **`NCCL_VRAMSHARE=0`: NVIDIA's NCCL from the fork's library** (release `.8`). One switch gives every fork setting
+  NVIDIA's value; a setting named beside it still wins
+  ([settings](docs/nccl-reference.md#nccl_vramshare0)). The settings page said the fork with its transport off was
+  NVIDIA's NCCL plus the small-call changes; it also kept the changes for cards over CUDA P2P, now listed there.
+
+- **A CUDA graph of hundreds of NCCL calls in one process that drives several cards** never finished when one thread
+  launched the cards' graphs one after the other: NVIDIA's NCCL does the same. `ncclmp --graph` now launches each card's
+  graph from its own thread, and [troubleshooting](docs/troubleshooting.md#one-process-several-cards-a-cuda-graph-of-hundreds-of-nccl-calls-never-finishes)
+  shows how.
+
 - **The park library lets an NVIDIA card go.** A program on an AMD card that sets up an NVIDIA card and then finds it
   too slow to use (an RTX 3090 whose link ran at PCIe 1.0, copying into an RX 6800 XT at 1.7 GB/s against system RAM's
   13.7)

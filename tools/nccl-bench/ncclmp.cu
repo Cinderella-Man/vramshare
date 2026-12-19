@@ -236,11 +236,18 @@ static std::vector<cudaGraphExec_t> captureEnd(std::vector<Rank>& rs) {
   }
   return ge;
 }
+// One thread per card when this process drives several: cudaGraphLaunch blocks once a card's queue is full, and a
+// graph of a few hundred collectives fills it while its calls wait for the other cards' graphs, which one thread would
+// launch only afterwards: a deadlock (2026-12-19, two RTX 3090s, all-reduces of 64 KiB: NVIDIA's NCCL 2.32.6 at 2,000
+// calls in a graph, the fork from 512 to 2,000). One process per card never meets it.
 static void launchGraphs(std::vector<Rank>& rs, std::vector<cudaGraphExec_t>& ge) {
-  for (size_t i = 0; i < rs.size(); i++) {
-    CK(cudaSetDevice(rs[i].gpu));
-    CK(cudaGraphLaunch(ge[i], rs[i].st));
-  }
+  std::vector<std::thread> t;
+  for (size_t i = 0; i < rs.size(); i++)
+    t.emplace_back([&rs, &ge, i]() {
+      CK(cudaSetDevice(rs[i].gpu));
+      CK(cudaGraphLaunch(ge[i], rs[i].st));
+    });
+  for (auto& x : t) x.join();
 }
 static void freeGraphs(std::vector<Rank>& rs, std::vector<cudaGraphExec_t>& ge) {
   for (size_t i = 0; i < ge.size(); i++) {
