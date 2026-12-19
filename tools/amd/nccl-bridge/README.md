@@ -251,7 +251,7 @@ Level Zero and runs the same kernels, compiled with SYCL ([`sycl_gpu.h`](sycl_gp
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `XCCL_TRANSPORT` | `auto` | `auto`: the VRAMShare lane when VRAMShare's `nvidia-drm` is loaded and the layout suits it, otherwise system RAM (below); `vram`, `host`: exactly that, failing otherwise; `vram2`: both lanes in the receiving card's video memory, so both directions go card to card. With an AMD card it needs `amdgpu_nv_peer` loaded and, on an RX 400/500, ROCm with the patch set's `gfx8-coherent-vram-aperture`; with an Intel card, `xe_nv_peer` loaded; a check at the start refuses it when the other card's kernels don't see the NVIDIA card's writes |
+| `XCCL_TRANSPORT` | `auto` | `auto`: the VRAMShare lane when VRAMShare's `nvidia-drm` is loaded, the layout suits it and (with an RX 6000 or newer) `amdgpu_nv_peer` maps the NVIDIA card's memory uncached, otherwise system RAM (below); `vram`, `host`: exactly that, failing otherwise; `vram2`: both lanes in the receiving card's video memory, so both directions go card to card. With an AMD card it needs `amdgpu_nv_peer` loaded and, on an RX 400/500, ROCm with the patch set's `gfx8-coherent-vram-aperture`; with an Intel card, `xe_nv_peer` loaded; a check at the start refuses it when the other card's kernels don't see the NVIDIA card's writes |
 | `XCCL_N2A` | `host` | read on the NVIDIA rank: `vram` puts the NVIDIA to AMD lane in the NVIDIA card's video memory, which the AMD card reads across PCIe (no patch needed, but reading across PCIe is the slow direction) |
 | `XCCL_CHANNELS` | from the cards | parallel channels (one GPU block each); default: the smaller card's compute units / 4 (4-32): RX 470 8, RTX 3090 20 |
 | `XCCL_SLOT_KB` | 1024 | slot size per channel (two slots a channel) |
@@ -357,7 +357,8 @@ system RAM. Other NVIDIA + AMD training I found also joins separate machines ove
   NVIDIA cards playing AMD ones).
 - **Two AMD cards tested, each with an RTX 3080:** a Radeon RX 470 (gfx803) and an RX 6800 XT (gfx1030). On an RX 6000
   or newer, `vram` and `vram2` need `amdgpu_nv_peer` built with `pahole` (it maps the NVIDIA card's memory uncached
-  there; without it the checks fail from 4 MiB up). With the RX 6800 XT, DDP training ran 20 % faster over `vram` than
+  there; without it the checks fail from 4 MiB up, so the library checks for it at the start, and `auto` then takes
+  system RAM). With the RX 6800 XT, DDP training ran 20 % faster over `vram` than
   through system RAM, FSDP2 14 %, and vLLM ran tensor and pipeline parallel across both cards (Yi-1.5-6B fp16 at 49
   tokens per second with TunableOp on the AMD side)
   ([results](../../../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_rx6800xt-splitter_rtx3080-12gb-splitter.md#radeon-rx-6800-xt--rtx-3080-12-gb-both-cards-on-cpu-lanes)).

@@ -1110,8 +1110,42 @@ static char* map_lane(ncclComm* c, const std::string& kind, int fd, uint64_t byt
 }
 #else
 // ---- the AMD side maps what the NVIDIA side sends
+// An RX 6000 or newer (gfx10 and up) keeps its writes into another card's memory in its L2 cache unless
+// amdgpu_nv_peer maps such imports uncached: they then reach the NVIDIA card in the cache's own order, some after the
+// flag that says they are there (wrong results), and its reads can return what the cache held before. So a lane in
+// the NVIDIA card's VRAM only with that mapping on for this card's generation (the module's uncached_hooks); else the
+// reason, and in auto the lane owner offers host-memory lanes. gfx8 (RX 400/500) has no cache type per page, and runs
+// card to card without the module; gfx9 is not covered by the module and left as it was.
+static std::string uncached_missing(int dev) {
+  hipDeviceProp_t prop{};
+  if (hipGetDeviceProperties(&prop, dev) != hipSuccess) return "hipGetDeviceProperties failed";
+  const std::string arch(prop.gcnArchName, strcspn(prop.gcnArchName, ":"));  // gfx1030 (from gfx1030:sramecc-:xnack-)
+  size_t n = 3;
+  while (arch.rfind("gfx", 0) == 0 && n < arch.size() && isxdigit((unsigned char)arch[n])) n++;
+  const int major = n > 5 ? atoi(arch.substr(3, n - 5).c_str()) : 0;  // the last two digits are minor and stepping
+  if (major < 10) return "";
+  const int bit = major == 10 ? 1 : major == 11 ? 2 : major == 12 ? 4 : 0;
+  if (access("/sys/module/amdgpu_nv_peer", F_OK) != 0)
+    return "amdgpu_nv_peer is not loaded: this " + arch + " card's writes into NVIDIA VRAM would arrive out of order";
+  int hooks = -1;
+  if (FILE* f = fopen("/sys/module/amdgpu_nv_peer/parameters/uncached_hooks", "r")) {
+    if (fscanf(f, "%d", &hooks) != 1) hooks = -1;
+    fclose(f);
+  }
+  if (hooks < 0)
+    return "the loaded amdgpu_nv_peer is older than this library and doesn't say whether it maps NVIDIA VRAM uncached: "
+           "rebuild it (make in tools/amd) and load it again";
+  if (!(hooks & bit))
+    return "amdgpu_nv_peer maps NVIDIA VRAM uncached on no " + arch + " card (built without pahole, or on a kernel "
+           "whose page-table function it doesn't know: its load message says which)";
+  return "";
+}
 static char* map_lane(ncclComm* c, const std::string& kind, int fd, uint64_t bytes, std::string& err) {
   if (kind != "host" && getenv("XCCL_TEST_MAP_FAIL")) { err = "XCCL_TEST_MAP_FAIL set"; return nullptr; }  // test
+  if (kind != "host") {
+    err = uncached_missing(c->dev);
+    if (!err.empty()) return nullptr;
+  }
   if (kind == "host") {
     void* cpu = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, 0);
     if (cpu == MAP_FAILED) { err = "mmap"; return nullptr; }
