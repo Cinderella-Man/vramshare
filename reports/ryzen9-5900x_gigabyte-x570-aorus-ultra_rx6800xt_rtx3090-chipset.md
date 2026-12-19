@@ -7,7 +7,9 @@ for ComfyUI alone (1.9x), with 16 GB 19.7 s against 25.7 s (1.3x), with 32 GB an
 49.3 s (1.17x). The other way round, ComfyUI on the Radeon with this 3090 holding, works and is level: the 3090 writes
 into the Radeon slower than RAM does, so it holds nothing unless told to, and the Radeon's own computing sets the pace.
 Every image with ComfyUI on the 3090 identical to ComfyUI alone's (15 compared); with ComfyUI on the Radeon the images
-differ from ComfyUI alone's by 0.03 of 255 on average, as two runs of ComfyUI alone on ROCm already do.
+differ from ComfyUI alone's by 0.03 of 255 on average, as two runs of ComfyUI alone on ROCm already do. Training
+across both cards through VRAMShare's NCCL bridge runs card to card here, steps about 30 % shorter than through system RAM
+([below](#the-nccl-bridge-behind-the-chipset)).
 
 | | |
 |---|---|
@@ -50,6 +52,32 @@ the only NVIDIA card holding, `VRAMSHARE_PARK_NVIDIA=0`):
 The 3090 writes into the Radeon at 6.6 GB/s, below RAM's 14 GB/s, so by default it holds nothing, as a Radeon behind a
 chipset does for an NVIDIA card. Told to hold, it carries 4.2 GB at the same speed: the Radeon computes a step in about
 6 s, which hides the copies.
+
+<a id="the-nccl-bridge-behind-the-chipset"></a>
+**The NCCL bridge behind the chipset** (2026-12-19 and 20; `xccl_test` from `tools/amd/nccl-bridge`, 1,106 checks per
+side, 0 wrong in every run; `amdgpu_nv_peer` loaded, the Radeon at power level high, the 3090 at its 250 W limit). The
+bridge's `auto` took system RAM on this layout: on the one machine measured before (a B550 board, whose chipset is
+linked to the CPU at PCIe 3.0, an RTX 3080 behind it and a Radeon RX 470) the Radeon's writes into the NVIDIA card were
+the slower path. Behind this X570 chipset, linked at PCIe 4.0 (x4), they are the faster one at every size. All-reduce
+fp32 in place, GB/s, two or three runs each:
+
+| Size | system RAM (`auto`'s choice before) | card to card, one chunk per channel | card to card, the new chunks (`auto` now) |
+|---|---|---|---|
+| 4 B | 16.4-16.5 us | 15.0 us | 14.9-15.0 us |
+| 64 KiB | 1.67 | 1.90-1.91 | 1.91 |
+| 256 KiB | 2.59-2.60 | 3.65 | 3.65 |
+| 1 MiB | 3.04 | 4.23 | 4.28-4.29 |
+| 4 MiB | 3.17-3.18 | 4.41 | **5.17-5.22** |
+| 16 MiB | 3.20-3.21 | 4.46 | **5.70-5.72** |
+| 64 MiB | 3.67-3.70 | 5.15-5.19 | **5.92-5.97** |
+| 256 MiB | 3.98-4.04 | 5.46-5.61 | **6.00** |
+
+DDP training (`train_check.py`, 42 M parameters; PyTorch 2.14.0 for CUDA 13.0 on the 3090, 2.14.0 for ROCm in the
+image `tools/vllm-rocm-build` makes on the Radeon), median step on the 3090 / the Radeon, two runs each: **through
+system RAM 52.20 / 49.76 and 51.45 / 49.20 ms; card to card with the new chunks 36.55 / 34.24 and 36.71 / 34.29 ms,
+29-31 % shorter**, the parameters equal on both cards every time. So `auto` now takes system RAM behind a chipset only
+when the chipset's link to the CPU runs below 16 GT/s (PCIe 4.0); this one runs at 16 GT/s, and `auto` goes card to
+card.
 
 **On the way:** nothing failed. ComfyUI-GPU-Offload's log said "ComfyUI keeps what does not fit, as without this package" for a
 slow NVIDIA card that still held the copies for model switches; 0.4.1 says what such a card holds.
