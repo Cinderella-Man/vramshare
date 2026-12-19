@@ -240,6 +240,9 @@ instead, which is fine; run it once with `sudo` to see the line.
 Such a CPU passes writes between its slots but not reads, so without it every word read across comes back wrong.
 VRAMShare uses only the writes there: [intel.md](intel.md).
 
+With three or more cards, `python3 ~/vramshare/tools/which-setup.py --test` runs this test on every pair that takes
+VRAMShare, both ways (writes only on an Intel Core CPU), and prints one line per direction.
+
 - **`B cannot import A's dma-buf: no common memory type`:** the stock module is loaded. Repeat step 7.
 - **Wrong words:** the board does not carry traffic between these two slots. See
   [troubleshooting](troubleshooting.md#two-cards-behind-one-amd-chipset-the-copy-finishes-nothing-arrives).

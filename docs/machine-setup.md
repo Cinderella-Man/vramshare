@@ -60,7 +60,8 @@ curl -fsSO https://raw.githubusercontent.com/Cinderella-Man/vramshare/v2026.12.1
   cannot build for those cards) and PyTorch. Give it `--python <venv>/bin/python` to check that PyTorch has kernels
   for every card.
 - **It can check the data too.** `python3 which-setup.py --test` also copies 64 MiB each way between every pair CUDA
-  offers P2P for and checks every byte. CUDA saying "OK" does not prove the data arrives.
+  offers P2P for and checks every byte. CUDA saying "OK" does not prove the data arrives. Run from a clone of
+  VRAMShare once its option is loaded, it also checks every pair that takes VRAMShare, through VRAMShare.
 
 ## 1. BIOS
 

@@ -150,7 +150,10 @@ curl -fsSO https://raw.githubusercontent.com/Cinderella-Man/vramshare/v2026.12.1
 
 With `--test` it also copies 64 MiB each way between every pair the driver offers CUDA P2P for and compares every
 byte. Some boards lose that data without an error, and NCCL uses P2P wherever the driver offers it: a pair that loses
-data gets a `WRONG` line and what to do.
+data gets a `WRONG` line and what to do. For a pair that takes VRAMShare, once its option is loaded, run it from your
+clone (`python3 ~/vramshare/tools/which-setup.py --test`): it builds VRAMShare's own copy test
+([step 8](docs/guide.md#8-copy-between-the-two-cards); `g++` and `libvulkan-dev`) and writes 64 MiB each way through
+VRAMShare, every word checked.
 
 <a id="which-setup-for-your-cards"></a>
 ### Which setup for your cards, as a picture

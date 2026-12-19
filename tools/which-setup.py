@@ -12,7 +12,11 @@ already done, and the commands (Ubuntu's) for what is left. It prints the comman
   python3 which-setup.py --python ~/venv/bin/python  also checks the PyTorch (and vLLM) in that Python; repeatable
   python3 which-setup.py --test                     also copies 64 MiB each way between every pair CUDA offers P2P
                                                     for (one direction at a time, as CUDA's own bandwidth test does)
-                                                    and checks every byte: CUDA saying "OK" is not proof
+                                                    and checks every byte: CUDA saying "OK" is not proof; for a
+                                                    pair that takes VRAMShare, VRAMShare's own copy test
+                                                    (p2p_dmabuf, built from tools/p2p_dmabuf.cpp beside this script
+                                                    in a clone of VRAMShare) writes 64 MiB each way through a
+                                                    dma-buf and checks every word
   python3 which-setup.py --test --report            at the end also prints a report of this machine in the shape of
                                                     the reports/ folder (reports/TEMPLATE.md: CPU, board, cards and
                                                     their slots, switches, software, each pair) and its file name:
@@ -27,6 +31,7 @@ From https://github.com/Cinderella-Man/vramshare and https://github.com/Cinderel
 (the same file in both).
 """
 import argparse
+import atexit
 import ctypes
 import glob
 import importlib.util
@@ -36,6 +41,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 P2P_GUIDE = 'https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus'
@@ -476,6 +482,79 @@ class Cuda:
                 L.cuDevicePrimaryCtxRelease_v2(d)
 
 
+class DmabufCheck:
+    """VRAMShare's copy check for a pair without CUDA P2P: VRAMShare's own copy test, p2p_dmabuf (tools/p2p_dmabuf.cpp in
+    VRAMShare's repository), in which one card's copy engine writes 64 MiB into the other card's memory through a
+    dma-buf, the owner checks every word, and (where the fork may read across) the writer reads it back. The program is
+    the one beside this script or on PATH, or built from p2p_dmabuf.cpp beside this script into a temporary folder."""
+
+    def __init__(self):
+        self.exe, self.why = None, None
+
+    def find(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        for exe in (os.path.join(here, 'p2p_dmabuf'), shutil.which('p2p_dmabuf')):
+            if exe and os.path.isfile(exe) and os.access(exe, os.X_OK):
+                return exe, None
+        src = os.path.join(here, 'p2p_dmabuf.cpp')
+        if not os.path.isfile(src):
+            return None, (f'VRAMShare\'s copy test (tools/p2p_dmabuf.cpp) is not beside this script; in a clone of '
+                          f'VRAMShare ({VRAMSHARE}) run python3 tools/which-setup.py --test')
+        need = 'it needs g++ and the Vulkan headers: sudo apt install g++ libvulkan-dev'
+        if not shutil.which('g++'):
+            return None, f'VRAMShare\'s copy test is not built, and {need}'
+        folder = tempfile.mkdtemp(prefix='which-setup-')
+        atexit.register(shutil.rmtree, folder, True)
+        exe = os.path.join(folder, 'p2p_dmabuf')
+        try:
+            r = subprocess.run(['g++', '-O2', '-std=c++17', src, '-o', exe, '-lvulkan'], capture_output=True, text=True,
+                               timeout=300)
+        except (OSError, subprocess.SubprocessError) as e:
+            return None, f'building VRAMShare\'s copy test failed ({e}); {need}'
+        if r.returncode != 0:
+            last = (r.stderr.strip().splitlines() or ['no message'])[-1][:160]
+            return None, f'building VRAMShare\'s copy test failed ({last}); {need}'
+        return exe, None
+
+    def one_way(self, owner, writer, number, reads):
+        """`writer` writes 64 MiB into `owner`'s memory (and with `reads` reads it back across). number: a card's place
+        in p2p_dmabuf's numbering (the NVIDIA cards Vulkan sees, in PCI bus order). {'write': (wrong words, GB/s),
+        'read': ...} or why it did not run."""
+        if self.exe is None and self.why is None:
+            self.exe, self.why = self.find()
+        if self.why:
+            return self.why
+        env = dict(os.environ, REPS='3')
+        if not reads:
+            env['NO_READ'] = '1'
+        try:
+            r = subprocess.run([self.exe, str(number[owner.bdf]), str(number[writer.bdf]), '64'], capture_output=True,
+                               text=True, timeout=180, env=env)
+        except (OSError, subprocess.SubprocessError) as e:
+            return f'it did not run ({e})'
+        out = r.stdout
+        m = re.search(r'^A = .*\((\w\w):(\w\w)\), B = .*\((\w\w):(\w\w)\)$', out, re.M)
+        want = (owner.bdf[5:7], owner.bdf[8:10], writer.bdf[5:7], writer.bdf[8:10])
+        if m and m.groups() != want:
+            return (f'the copy test opened other cards ({m.group(1)}:{m.group(2)} and {m.group(3)}:{m.group(4)}) than '
+                    f'{owner.bdf} and {writer.bdf}: Vulkan does not see every NVIDIA card (docs/troubleshooting.md)')
+        if 'cannot import' in out:
+            return ('the card could not import the other card\'s memory: VRAMShare\'s option is not on in the loaded '
+                    'nvidia-drm (peer_vidmem_dmabuf=1)')
+        res = {}
+        for kind, what in (('write', 'B copies into A'), ('read', 'B reads from A')):
+            hit = re.search(what + r':\s+([\d.]+) GB/s.*\((\d+) wrong words\)', out)
+            if hit:
+                res[kind] = (int(hit.group(2)), float(hit.group(1)))
+        if 'write' not in res:
+            last = ((r.stderr.strip() or out.strip()).splitlines() or ['no output'])[-1][:200]
+            return f'it stopped: {last}' + (
+                '; Vulkan does not see both cards: on a machine without a desktop, sudo apt install libegl1 libdrm2 '
+                f'({VRAMSHARE}/blob/main/docs/troubleshooting.md#vulkan-finds-no-nvidia-card-on-a-machine-with-no-desktop)'
+                if 'need two different NVIDIA GPUs' in last else '')
+        return res
+
+
 # ---------------------------------------------------------------------------------------------------------- helpers
 def pair_link(a, b):
     """'cpu' (both on CPU root ports), 'same-chipset', 'same-switch', 'same-asmedia', or 'mixed'."""
@@ -606,7 +685,8 @@ def main():
     ap = argparse.ArgumentParser(description='Which multi-GPU setup fits the NVIDIA cards in this machine, and what '
                                              'is left to install.')
     ap.add_argument('--test', action='store_true', help='copy 64 MiB each way between pairs CUDA offers P2P for and '
-                    'check every byte (one direction at a time)')
+                    'check every byte (one direction at a time); between pairs that take VRAMShare, through a dma-buf '
+                    'with VRAMShare\'s copy test')
     ap.add_argument('--report', action='store_true', help='at the end, a report of this machine for an issue (the '
                     'shape of reports/TEMPLATE.md, with a file name); with --test it carries the copy checks')
     ap.add_argument('--python', action='append', default=[], metavar='PYTHON',
@@ -863,7 +943,7 @@ def main():
             p.patched = p.route == 'drm' and not p.intel and p.cuda is True and a.arch != b.arch
             if p.route == 'drm' and not p.intel and p.cuda is True:
                 p.route = 'p2p'
-            p.test = None
+            p.test = p.vtest = None
             pairs.append(p)
     # Every pair that would have had CUDA P2P sits on two root ports of an Intel desktop CPU: the VRAMShare answer.
     intel_box = box != 'none' and not any(p.route == 'p2p' for p in pairs) and any(p.intel for p in pairs)
@@ -874,12 +954,28 @@ def main():
         box = 'p2p-patched'
 
     if args.test:
+        dmabuf = DmabufCheck()
+        number = {g.bdf: i for i, g in enumerate(sorted(listed, key=lambda g: g.bdf))}  # p2p_dmabuf's numbering
         for p in pairs:
             if p.cuda:
                 try:
                     p.test = cuda.copy_check(p.a.cudev, p.b.cudev)
                 except RuntimeError as e:
                     p.test = str(e)
+            if p.route != 'drm' or not (p.a.listed and p.b.listed):
+                continue
+            if vramshare is False:
+                p.vtest = 'VRAMShare\'s option is not loaded yet (below); run --test again once it is'
+                continue
+            # reads only where the fork may read across: two cards on CPU lanes, not an Intel desktop CPU
+            reads = p.link == 'cpu' and not p.intel
+            p.vtest = {}
+            for owner, writer in ((p.a, p.b), (p.b, p.a)):
+                r = dmabuf.one_way(owner, writer, number, reads)
+                if isinstance(r, str):
+                    p.vtest = r
+                    break
+                p.vtest[(writer, owner)] = r
 
     by_cudev = {g.cudev: g for g in listed}
     for p in pairs:
@@ -896,6 +992,38 @@ def main():
             for (s, d), (wrong, gbs) in p.test.items():
                 verdict = 'every byte right' if wrong == 0 else f'**{wrong} of {(64 << 20) // 4096} 4 KiB blocks WRONG**'
                 print(f'    copy check {by_cudev[s].label} -> {by_cudev[d].label}: 64 MiB, {verdict}, {gbs:.2f} GB/s')
+        words = (64 << 20) // 4
+        if isinstance(p.vtest, str):
+            print(f'    VRAMShare copy check not run: {p.vtest}')
+        elif p.vtest:
+            for (w, o), r in p.vtest.items():
+                wrong, gbs = r['write']
+                line = (f'    VRAMShare copy check {w.label} writes into {o.label}: 64 MiB, ' +
+                        ('every word right' if not wrong else f'**{wrong} of {words} words WRONG**') + f', {gbs:.2f} GB/s')
+                if 'read' in r:
+                    wrong, gbs = r['read']
+                    line += (f'; {w.label} reads it back: ' +
+                             ('every word right' if not wrong else f'**{wrong} of {words} words WRONG**') +
+                             f', {gbs:.2f} GB/s')
+                print(line)
+        vbad = isinstance(p.vtest, dict) and any(r['write'][0] for r in p.vtest.values())
+        vread = isinstance(p.vtest, dict) and not vbad and any(r.get('read', (0, 0))[0] for r in p.vtest.values())
+        if vbad:
+            p.route = 'ram'
+            print('    !! VRAMShare\'s copies between these two cards lose data. The NCCL fork checks every pair with '
+                  'writes when it starts and sends a pair that fails through system RAM, so NCCL programs stay right, '
+                  'at system RAM\'s speed.')
+            fixes = []
+            if any(g.iommu not in ('passthrough', 'off') for g in (a, b)):
+                fixes.append('the IOMMU in passthrough mode (iommu=pt, below)')
+            if p.link != 'cpu':
+                fixes.append('both cards in slots wired to the CPU')
+            print('    What to do: ' + ('; '.join(fixes) + '; run --test again after each change; still wrong: '
+                                         if fixes else '') + 'open an issue with this output.')
+        if vread:
+            print('    !! Writes arrive, but reads across come back wrong. The fork may read across between two cards '
+                  'on CPU lanes: start NCCL programs with NCCL_VRAMSHARE_AUTO_PULL=0 (every card writes), and open an '
+                  'issue with this output.')
         bad = isinstance(p.test, dict) and any(w for w, _ in p.test.values())
         if bad:
             p.route = 'ram'
@@ -921,7 +1049,7 @@ def main():
                 ' in a job with a card behind a chipset every pair writes)'
                 if p.link == 'cpu' else ' (write mode: a card is behind a chipset or switch)'),
             'ram': 'plain NCCL through system RAM' + (
-                ': the data did not arrive, so neither P2P nor VRAMShare between these two' if bad else
+                ': the data did not arrive, so neither P2P nor VRAMShare between these two' if bad or vbad else
                 ': two cards behind one chipset got nothing through on an Intel Z390 and an AMD B550, with P2P or with '
                 'VRAMShare (an AMD X570 passed, with P2P and with VRAMShare)'
                 if p.link == 'same-chipset' else ': mining-board ASMedia switches carried no peer traffic'),
@@ -1129,6 +1257,14 @@ def main():
         if 'drm' in routes:
             print('  VRAMShare + the NCCL fork: each card copies straight into (or reads straight from) the other\'s '
                   'memory through a dma-buf; NCCL programs use it through the fork, a drop-in libnccl.so.2.')
+            drm = [p for p in pairs if p.route == 'drm']
+            if args.test and drm and all(isinstance(p.vtest, dict) for p in drm):
+                print('  VRAMShare\'s copy check passed on ' + ('the pair' if len(drm) == 1 else f'all {len(drm)} pairs') +
+                      ' (above).')
+            elif args.test and any(isinstance(p.vtest, str) for p in drm):
+                print('  VRAMShare\'s copy check did not run on every pair (above).')
+            elif not args.test and vramshare is not False:
+                print('  Run with --test to check that the data arrives through VRAMShare.')
             # Ada, Hopper and Blackwell cards: VRAMShare ran on one Ada card only (docs/compatibility.md)
             new = [arch for arch in ('Ada', 'Hopper', 'Blackwell')
                    if any(arch in (p.a.arch, p.b.arch) for p in pairs if p.route == 'drm')]
@@ -1370,6 +1506,13 @@ def print_report(gpus, pairs, driver, open_modules, drv_cuda, vramshare, boot, t
             line += f'; copy check failed to run: {p.test}'
         elif not tested and p.cuda:
             line += '; copy check not run (--test)'
+        if isinstance(p.vtest, dict):
+            line += '; VRAMShare copy check ' + ', '.join(
+                f'{w.label} into {o.label} ' + ' and back '.join(
+                    f'{"every word right" if r[k][0] == 0 else str(r[k][0]) + " words WRONG"} at {r[k][1]:.2f} GB/s'
+                    for k in ('write', 'read') if k in r) for (w, o), r in p.vtest.items())
+        elif isinstance(p.vtest, str):
+            line += f'; VRAMShare copy check not run: {p.vtest}'
         print(line)
     print('- [your program, its settings, and its numbers: tokens per second, ms per step, with and without]\n')
     print('**On the way:** [what went wrong before it worked, with the error line]\n')
