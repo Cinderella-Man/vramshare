@@ -283,6 +283,23 @@ CASES = {
                                            '[Radeon RX 6800/6800 XT / 6900 XT] (rev c1)')]), [],
         ['AMD card  Navi 21', 'GPU 0 + GPU 1', 'vramshare/blob/main/docs/amd.md'],
         ['One GPU', 'One NVIDIA card']),
+    # the report lists other makers' cards by their chip, their model left to fill in (it said nothing of them before)
+    'report with an RX 6800 XT beside two RTX 3090s': (
+        machine(['3090', '3090'], others=[('amd', '0000:0d:00.0', 'Advanced Micro Devices, Inc. [AMD/ATI] Navi 21 '
+                                           '[Radeon RX 6800/6800 XT / 6900 XT] (rev c1)')]), ['--report'],
+        ['AMD Navi 21 [Radeon RX 6800/6800 XT / 6900 XT] at 0000:0d:00.0 [its model, memory and slot]',
+         '_[amd-card].md', 'write each [...-card] as its model', '[the AMD card]'],
+        []),
+    # VRAMShare has run on one Ada card (a reader's RTX 4090 + RTX 3060), on no Hopper or Blackwell card
+    'RTX 40 + RTX 50 on VRAMShare: not tested': (
+        machine(['5060ti', '4060ti'], peer=False), [],
+        ['Not tested by these projects: VRAMShare has not run on Ada or Blackwell cards',
+         "except one reader's RTX 4090 + RTX 3060"],
+        []),
+    'Pascal + Ampere on VRAMShare: tested': (
+        machine(['1070ti', '3060'], driver=CLOSED580, peer=False), [],
+        ['VRAMShare + the NCCL fork'],
+        ['has not run on']),
 }
 
 

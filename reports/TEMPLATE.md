@@ -11,7 +11,7 @@
 
   Its last part is a report in the shape below, with a file name. Fill in the lines in `[brackets]`, check the rest
   against the list, and paste it into [a new issue](https://github.com/Cinderella-Man/vramshare/issues/new?template=report.yml).
-  It lists NVIDIA cards only: add an AMD card by hand.
+  An AMD or Intel card is listed by its chip (Navi 21, Battlemage G21): write its model, memory and slot.
 - **Not on one machine yet?** The list below is also what to write down while you set up, so nothing has to be looked
   up later.
 

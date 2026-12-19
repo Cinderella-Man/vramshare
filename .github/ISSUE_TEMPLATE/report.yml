@@ -8,7 +8,7 @@ body:
       value: |
         Thank you. A failure is as useful as a success: it saves the next owner of the same board an evening.
         What to gather, and the command for each thing: [reports/TEMPLATE.md](https://github.com/Cinderella-Man/vramshare/blob/main/reports/TEMPLATE.md).
-        Most of it comes from one command (it changes nothing, installs nothing; it lists NVIDIA cards only):
+        Most of it comes from one command (it changes nothing, installs nothing):
 
         ```
         curl -fsSO https://raw.githubusercontent.com/Cinderella-Man/vramshare/v2026.12.19.2/tools/which-setup.py
