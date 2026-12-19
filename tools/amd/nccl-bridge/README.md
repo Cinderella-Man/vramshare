@@ -294,7 +294,10 @@ what it read ("block 0, channel 0, receiving: the peer's data: waited for 4, rea
 
 Run each as two processes with the same id file: `RANK=0 build-cuda/xccl_test /tmp/id quick` on the NVIDIA side and
 `RANK=1 build-hip/xccl_test /tmp/id quick` on the AMD side (in its container, with `/tmp` shared). Expected:
-`correctness: ... 0 failed` and `ALL OK` on both. The Intel build has `xccl_test`, `split_test` and `abort_test`
+`correctness: ... 0 failed` and `ALL OK` on both. If one side never starts (a wrong path, a container that fails),
+the other waits for it up to `XCCL_INIT_TIMEOUT`, 30 minutes: give both `XCCL_INIT_TIMEOUT=60` when you run the tests
+by hand, or stop the waiting one with Ctrl-C. `examples/run-pair.sh` and `run-group.sh` stop it by themselves 30 s
+after the other failed (`FAIL_GRACE`). The Intel build has `xccl_test`, `split_test` and `abort_test`
 (`build-sycl/`); the other two capture graphs, which it doesn't do.
 
 ## Measured
