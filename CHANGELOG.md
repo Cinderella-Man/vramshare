@@ -31,6 +31,11 @@
   after every micro-batch; FSDP2's steps of four micro-batches took 17-24 % less on the same pair. `--compress bf16`
   now works under FSDP2 too.
 
+- **`which-setup.py --test` checks the pairs that take VRAMShare too.** Run from a clone of VRAMShare with the option
+  loaded, it builds VRAMShare's copy test (`tools/p2p_dmabuf.cpp`) and has each card write 64 MiB into the other
+  through VRAMShare, reading it back where the fork may read across, every word checked. A pair that loses data gets a
+  `WRONG` line and what to do, and `--report` carries the lines. Before, `--test` checked only pairs with CUDA P2P.
+
 - **`which-setup.py` says when VRAMShare has not run on your cards, and its report lists AMD and Intel cards.** A
   VRAMShare plan for an RTX 40, H100 or RTX 50 card now says it is not tested (one reader's RTX 4090 + RTX 3060 is
   the only such pair so far). `--report` puts an AMD or Intel card in the cards row, the title and the file name by its

@@ -37,12 +37,17 @@ MODELS = {
 }
 
 
-def machine(models, cpu=AMD, driver=OPEN620, peer=True, switch=(), copy_bad=(), files=None, others=()):
+OPT = {'/sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf': 'Y'}  # VRAMShare's option loaded
+
+
+def machine(models, cpu=AMD, driver=OPEN620, peer=True, switch=(), copy_bad=(), files=None, others=(), vcheck=None):
     """A made-up machine: the cards in CPU slots of their own root ports, except the indexes in `switch`, which sit
     below one PCIe switch in one root port. `peer`: what CUDA answers for every pair. `copy_bad`: pairs (a, b) whose
     copy check comes back with wrong bytes. `files`: more files the machine has (path: text), such as modprobe.d's.
     `others`: graphics of other makers, (kind, bdf, what lspci names it) with kind amd, intel, amd-igpu (an AMD
-    processor's integrated graphics: a processor function, vendor 1022, in the same slot) or intel-igpu."""
+    processor's integrated graphics: a processor function, vendor 1022, in the same slot) or intel-igpu. `vcheck`:
+    what VRAMShare's copy check (p2p_dmabuf) gives, {'write': pairs (writer, owner) with wrong words, 'read': ...},
+    or a string: why it did not run."""
     cards = []
     for i, m in enumerate(models):
         name, cc, mb, chip = MODELS[m]
@@ -58,7 +63,7 @@ def machine(models, cpu=AMD, driver=OPEN620, peer=True, switch=(), copy_bad=(), 
         if kind == 'amd-igpu':
             pci[bdf[:-1] + '2'] = ('0x1022', '0x108000', '0x1649', 'Advanced Micro Devices, Inc. [AMD] PSP/CCP')
     return {'cards': cards, 'cpu': cpu, 'driver': driver, 'peer': peer, 'copy_bad': set(copy_bad),
-            'files': dict(files or {}), 'pci': pci}
+            'files': dict(files or {}), 'pci': pci, 'vcheck': {} if vcheck is None else vcheck}
 
 
 class Guarded:
@@ -145,6 +150,17 @@ def run(m, argv=()):
             bad = (a, b) in m['copy_bad'] or (b, a) in m['copy_bad']
             return {(a, b): (4096 if bad else 0, 13.2), (b, a): (0, 14.3)}
 
+    class FakeDmabuf:
+        def one_way(self, owner, writer, number, reads):
+            v = m['vcheck']
+            if isinstance(v, str):
+                return v
+            key = (number[writer.bdf], number[owner.bdf])
+            r = {'write': (16777216 if key in v.get('write', ()) else 0, 9.81)}
+            if reads:
+                r['read'] = (16777216 if key in v.get('read', ()) else 0, 12.04)
+            return r
+
     sysfs = {'/proc/driver/nvidia/version': m['driver'], '/proc/cpuinfo': m['cpu'], '/etc/os-release': 'ID=ubuntu',
              **m['files']}
     for b, (ven, cls, dev, _) in m['pci'].items():
@@ -160,6 +176,7 @@ def run(m, argv=()):
     ws.topo_p2p = lambda: {(i, j): {'r': 'OK' if peer(i, j) else 'NS', 'w': 'OK' if peer(i, j) else 'NS'}
                            for i in range(len(cards)) for j in range(len(cards)) if i != j}
     ws.Cuda = FakeCuda
+    ws.DmabufCheck = FakeDmabuf
     ws.chip_of = lambda bdf: next(c['chip'] for c in cards if c['bdf'] == bdf)
     ws.find_toolkits = lambda: []
     ws.held_branches = lambda: []
@@ -300,6 +317,42 @@ CASES = {
         machine(['1070ti', '3060'], driver=CLOSED580, peer=False), [],
         ['VRAMShare + the NCCL fork'],
         ['has not run on']),
+    # --test on a VRAMShare pair: VRAMShare's own copy test through a dma-buf, each way, every word checked; it ran on
+    # CUDA P2P pairs only before (code review 2026-12-14, queue 377 e)
+    'VRAMShare pair, --test passing': (
+        machine(['1070ti', '3060'], driver=CLOSED580, peer=False, files=OPT), ['--test'],
+        ['VRAMShare copy check GPU 1 writes into GPU 0: 64 MiB, every word right, 9.81 GB/s; GPU 1 reads it back: '
+         'every word right, 12.04 GB/s', 'VRAMShare copy check GPU 0 writes into GPU 1',
+         "VRAMShare's copy check passed on the pair"],
+        ['WRONG', 'not run', 'Run with --test']),
+    'VRAMShare pair losing writes in --test': (
+        machine(['1070ti', '3060'], driver=CLOSED580, peer=False, files=OPT, vcheck={'write': {(1, 0)}}), ['--test'],
+        ['GPU 1 writes into GPU 0: 64 MiB, **16777216 of 16777216 words WRONG**', "!! VRAMShare's copies",
+         'plain NCCL through system RAM: the data did not arrive'],
+        ['copy check passed', '-> VRAMShare']),
+    'VRAMShare pair whose reads come back wrong': (
+        machine(['1070ti', '3060'], driver=CLOSED580, peer=False, files=OPT, vcheck={'read': {(0, 1)}}), ['--test'],
+        ['GPU 0 reads it back: **16777216 of 16777216 words WRONG**', 'NCCL_VRAMSHARE_AUTO_PULL=0'],
+        ['through system RAM: the data did not arrive']),
+    # an Intel desktop CPU does not pass reads between its root ports: the check writes only
+    'VRAMShare pair on an Intel desktop CPU, --test': (
+        machine(['3090', '3090'], cpu=INTEL, peer=False, files=OPT), ['--test'],
+        ['VRAMShare copy check GPU 1 writes into GPU 0: 64 MiB, every word right'],
+        ['reads it back', 'WRONG']),
+    'VRAMShare pair, --test without the option loaded': (
+        machine(['1070ti', '3060'], driver=CLOSED580, peer=False), ['--test'],
+        ["VRAMShare copy check not run: VRAMShare's option is not loaded yet",
+         "VRAMShare's copy check did not run on every pair"],
+        ['copy check passed', 'writes into']),
+    'VRAMShare pair, --test without the copy test beside the script': (
+        machine(['1070ti', '3060'], driver=CLOSED580, peer=False, files=OPT,
+                vcheck="VRAMShare's copy test (tools/p2p_dmabuf.cpp) is not beside this script"), ['--test'],
+        ["VRAMShare copy check not run: VRAMShare's copy test (tools/p2p_dmabuf.cpp) is not beside this script"],
+        ['copy check passed']),
+    'VRAMShare pair, --test --report': (
+        machine(['1070ti', '3060'], driver=CLOSED580, peer=False, files=OPT), ['--test', '--report'],
+        ['VRAMShare copy check GPU 1 into GPU 0 every word right at 9.81 GB/s and back every word right at 12.04 GB/s'],
+        []),
 }
 
 
