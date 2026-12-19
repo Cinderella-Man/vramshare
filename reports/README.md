@@ -91,7 +91,7 @@ here whether it worked or not: a failure tells the next owner of the same board 
 - **What to gather**, why each thing matters and the command that shows it: [TEMPLATE.md](TEMPLATE.md). It has the
   report's shape to copy, too.
 - **The quick way:** `python3 tools/which-setup.py --test --report`, run in this repository's folder, prints most of
-  it as a report, with a file name (NVIDIA cards only: add an AMD card by hand). Fill in the lines in `[brackets]`.
+  it as a report, with a file name (an AMD or Intel card by its chip: write its model). Fill in the lines in `[brackets]`.
 - **Send it** as [a new issue](https://github.com/Cinderella-Man/vramshare/issues/new?template=report.yml): the form
   asks for the CPU, the board, each card and its slot, any PCIe switch, splitter, riser or cable, the drivers, the
   result, the copy test both ways and your program's numbers with and without VRAMShare.

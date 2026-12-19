@@ -40,6 +40,11 @@
   after every micro-batch; FSDP2's steps of four micro-batches took 17-24 % less on the same pair. `--compress bf16`
   now works under FSDP2 too.
 
+- **`which-setup.py` says when VRAMShare has not run on your cards, and its report lists AMD and Intel cards.** A
+  VRAMShare plan for an RTX 40, H100 or RTX 50 card now says it is not tested (one reader's RTX 4090 + RTX 3060 is
+  the only such pair so far). `--report` puts an AMD or Intel card in the cards row, the title and the file name by its
+  chip, with its model left to fill in; the report pages and the issue form said it listed NVIDIA cards only.
+
 ## 2026-12-19
 
 - **The CUDA layer: a copy issued with another card current arrives before the program's wait returns.** A copy or

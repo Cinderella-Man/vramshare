@@ -1129,6 +1129,14 @@ def main():
         if 'drm' in routes:
             print('  VRAMShare + the NCCL fork: each card copies straight into (or reads straight from) the other\'s '
                   'memory through a dma-buf; NCCL programs use it through the fork, a drop-in libnccl.so.2.')
+            # Ada, Hopper and Blackwell cards: VRAMShare ran on one Ada card only (docs/compatibility.md)
+            new = [arch for arch in ('Ada', 'Hopper', 'Blackwell')
+                   if any(arch in (p.a.arch, p.b.arch) for p in pairs if p.route == 'drm')]
+            if new:
+                print(f'  Not tested by these projects: VRAMShare has not run on {" or ".join(new)} cards' +
+                      (', except one reader\'s RTX 4090 + RTX 3060 (it worked; behind an AM5 chipset, slower than '
+                       'system RAM)' if 'Ada' in new else '') +
+                      f'. How it goes on yours helps the next owner: {VRAMSHARE}/issues')
             if intel_drm:
                 print('  On this Intel desktop CPU the cards only write into each other (reads across come back wrong); '
                       'the NCCL fork does that by itself from release .6 on. Measured on a Core i9-10900KF with an '
@@ -1252,7 +1260,7 @@ def main():
             print(f'  - {n}')
     print_cmds(cmds, ubuntu)
     if args.report:
-        print_report(gpus, pairs, driver, open_modules, drv_cuda, vramshare, boot, args.test)
+        print_report(gpus, pairs, driver, open_modules, drv_cuda, vramshare, boot, args.test, others)
     print(f'\nThe same questions as a picture: {VRAMSHARE}#which-setup-for-your-cards. Something wrong with VRAMShare? '
           f'{VRAMSHARE}/issues, and plain NCCL through system RAM meanwhile: slower, never wrong.')
     return 1 if any(isinstance(p.test, dict) and any(w for w, _ in p.test.values()) for p in pairs) else 0
@@ -1299,10 +1307,10 @@ def card_slug(g):
     return s
 
 
-def print_report(gpus, pairs, driver, open_modules, drv_cuda, vramshare, boot, tested):
+def print_report(gpus, pairs, driver, open_modules, drv_cuda, vramshare, boot, tested, others=()):
     """The machine as a report in the reports/ folder's shape (reports/TEMPLATE.md), for an issue. Only what the
     machine says about itself: card models, slots, board model, CPU model, versions. No serial numbers, host names or
-    user names."""
+    user names. Other makers' cards (read_others) by their chip, with their model left to fill in."""
     dmi = lambda f: sysread(f'/sys/class/dmi/id/{f}')
     info = sysread('/proc/cpuinfo')
     cpu = next((l.split(':', 1)[1].strip() for l in info.splitlines() if l.startswith('model name')), 'CPU ?')
@@ -1313,7 +1321,8 @@ def print_report(gpus, pairs, driver, open_modules, drv_cuda, vramshare, boot, t
     board = ' '.join(x for x in (dmi('board_vendor'), dmi('board_name')) if x) or 'board ?'
     bios = ' '.join(x for x in (dmi('bios_version'), dmi('bios_date')) if x)
     cards = '; '.join(f'{g.label} {g.name} {mib(g.vram) if g.vram else ""}, {where(g)}'
-                      f'{", " + g.link if g.link else ""}' for g in gpus)
+                      f'{", " + g.link if g.link else ""}' for g in gpus) + \
+        ''.join(f'; {who} {name} at {bdf} [its model, memory and slot]' for bdf, who, name in others)
     behind = [f'{g.label} {where(g)}' for g in gpus if g.place in ('switch', 'asmedia')]
     order = sorted(gpus, key=lambda g: g.place != 'cpu')          # CPU-lane cards first
     fields, seen = [], []
@@ -1324,11 +1333,13 @@ def print_report(gpus, pairs, driver, open_modules, drv_cuda, vramshare, boot, t
         seen.append(c)
         n = sum(1 for h in gpus if card_slug(h) == c)
         fields.append(f'{n}x-{c}' if n > 1 else c)
+    fields += [f'[{who.lower()}-card]' for _, who, _ in others]
     fname = '_'.join([cpu_slug(cpu, sockets), board_slug(dmi('board_vendor'), dmi('board_name'))] + fields) + '.md'
     print('\nReport for an issue (paste everything below; fill in the lines in [brackets]):\n')
     print(f'Suggested file name: reports/{fname} (check the board\'s name, and add -splitter, -riser, -oculink or -m2 '
-          f'to a card that sits on one)\n')
-    print(f'# {", ".join(sorted({g.name.replace("NVIDIA ", "") for g in gpus}))}, {board} '
+          f'to a card that sits on one' + (', and write each [...-card] as its model, e.g. rx6800xt or arc-b580'
+                                          if others else '') + ')\n')
+    print(f'# {", ".join(sorted({g.name.replace("NVIDIA ", "") for g in gpus}) + [f"[the {who} card]" for _, who, _ in others])}, {board} '
           f'([works | works with limits | does not work])\n')
     print('**In short:** [what you ran, and what you saw: faster, slower, the same, an error]\n')
     print('| | |\n|---|---|')
