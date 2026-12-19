@@ -31,7 +31,11 @@ static unsigned long long verify(int dev, const void* p, size_t bytes, uint32_t 
   cudaFree(w);
   return h;
 }
-static const char* res(unsigned long long w) { return w == 0 ? "right" : w == ~0ull ? "FAILED" : "WRONG"; }
+static int g_bad = 0;  // wrong or failed results: the exit status (queue 375 g: it was 0 on wrong data)
+static const char* res(unsigned long long w) {
+  if (w) g_bad++;
+  return w == 0 ? "right" : w == ~0ull ? "FAILED" : "WRONG";
+}
 
 int main(int argc, char** argv) {
   if (argc < 3) { fprintf(stderr, "usage: %s <E> <W> [MiB]\n", argv[0]); return 2; }
@@ -83,7 +87,7 @@ int main(int argc, char** argv) {
                              : cudaMemcpyPeerAsync(dst, dstDev, pe, E, bytes, sw);
     if (e == cudaSuccess) e = cudaStreamSynchronize(sw);
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
-    if (e != cudaSuccess) { printf("  %-60s FAILED: %s\n", what, cudaGetErrorString(e)); cudaGetLastError(); return; }
+    if (e != cudaSuccess) { printf("  %-60s FAILED: %s\n", what, cudaGetErrorString(e)); cudaGetLastError(); g_bad++; return; }
     unsigned long long w = verify(W, dst, bytes, 0x33 + how, nullptr);
     printf("  %-60s %s, %.2f GB/s\n", what, res(w), bytes / (ms * 1e6));
   };
@@ -103,5 +107,6 @@ int main(int argc, char** argv) {
     unsigned long long w = verify(W, pe2, bytes, 0x77, nullptr);
     printf("pools: a kernel on W reads E's pool memory by its address: %s\n", res(w));
   } else cudaGetLastError();
-  return 0;
+  printf("RESULT %d wrong or failed\n", g_bad);
+  return g_bad ? 1 : 0;
 }

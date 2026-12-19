@@ -7,6 +7,25 @@
 
 ## 2026-12-19
 
+- **The CUDA layer: a copy issued with another card current arrives before the program's wait returns.** A copy or
+  memset of one card's `cudaMalloc` memory on the default or per-thread stream, issued while another card was
+  current, ran on the owning card's stream, and the program's own stream did not wait for it: the data could arrive
+  after the program read it (every word of a 64 MiB buffer in my tests, with the owning card busy). The program's
+  stream now waits for it. Native CUDA refuses such a copy without peer access.
+- **The CUDA layer lets go of memory as CUDA does.** `cudaFreeAsync` of `cudaMalloc` memory frees it (it stayed
+  taken). `cudaDeviceReset` frees the card's memory, and copies work afterwards (the next copy between the cards
+  crashed). Closing a `cudaIpc` buffer waits for the card that opened it (it waited for the current card, and a
+  kernel still writing into the buffer faulted). A copy between cards that failed halfway is waited for instead of
+  being run a second time beside the first.
+- **The CUDA layer's `cudaIpc` buffers open only in a program that was handed the handle.** Any process of the same
+  user could ask for every shared buffer by its number, a container on the host's network too. Each handle now
+  carries a random secret. A child process forked from a program that shares memory no longer leaves other programs
+  waiting once that program has exited: they waited until the child exited too. Two programs that share memory need
+  the same build of the layer: after updating, build it again (`tools/cuda-layer/build.sh`).
+- **The CUDA layer pairs no card it cannot reach.** For a user outside the `render` group, it still told NCCL that a
+  pair without CUDA P2P works, though it could not set that pair up. NCCL would then fail where it can use system
+  RAM. Now NCCL uses system RAM, and the layer says why in one line.
+
 - **The boot install keeps the stock `nvidia-drm` on drivers the change was not tested on.** `vramshare-boot` built
   the change for any driver from 580 up, and its apt hook installed it for the next boot. It now installs only for the
   branches the change works on (580, 590, 595, 615 and 620), applies the change only where it fits exactly, and says in
