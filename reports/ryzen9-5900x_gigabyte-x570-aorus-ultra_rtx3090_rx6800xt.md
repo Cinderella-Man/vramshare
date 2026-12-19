@@ -188,6 +188,13 @@ parameters equal on both cards every time. Through system RAM (`XCCL_TRANSPORT=h
 (4 MiB 6.0 against 6.4 GB/s) and DDP took as long (33.0-33.2 ms either way); both ways card to card (`vram2`) they
 gained nothing (1-4 MiB 3-4 % slower). Those keep one chunk per channel.
 
+With the new chunks, DDP sending its gradients in bf16 (`train_check.py --compress bf16`, PyTorch's own
+`bf16_compress_hook`: half the bytes on the link) took **19.41 / 16.99 and 19.78 / 17.30 ms against 23.83 / 21.26 and
+23.85 / 21.39 ms in fp32, 17-20 % shorter**, the same loss at the last step (0.0795) and the parameters equal on both
+cards. Syncing every fourth micro-batch (`--accum 4`, DDP's `no_sync` on the other three: four times the rows per
+optimizer step) took 38.02 / 31.35 and 37.62 / 31.40 ms a step: 13,468-13,611 rows a second on the 3090 against
+5,366-5,371 in fp32, every batch synced (2.5x; a change to the training, so a choice, not a free gain).
+
 **On the way:** the first boot after the card moved failed in amdgpu ("Failed to process memory training", the
 card's memory training timed out); reseating its two 8-pin power cables fixed it. The bench script started ComfyUI
 with `--default-device`, which rewrites `CUDA_VISIBLE_DEVICES` to every card: ComfyUI's own `--cuda-device` hid the

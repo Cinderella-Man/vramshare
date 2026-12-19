@@ -79,6 +79,13 @@ system RAM 52.20 / 49.76 and 51.45 / 49.20 ms; card to card with the new chunks 
 when the chipset's link to the CPU runs below 16 GT/s (PCIe 4.0); this one runs at 16 GT/s, and `auto` goes card to
 card.
 
+Card to card, DDP sending its gradients in bf16 (`train_check.py --compress bf16`, PyTorch's own
+`bf16_compress_hook`: half the bytes on the link) took **26.64 / 24.29 and 26.19 / 24.21 ms against 36.71 / 34.28 and
+36.66 / 34.22 ms in fp32, 28-29 % shorter**, the parameters equal on both cards. The x4 link gains more than the 3090
+on CPU lanes beside it (17-20 % there). Syncing every fourth micro-batch (`--accum 4`: four times the rows per optimizer
+step) took 50.96 / 44.42 and 50.04 / 44.00 ms a step: 10,047-10,232 rows a second on the 3090 against 3,487-3,491 in
+fp32, every batch synced (2.9x; a change to the training, so a choice, not a free gain).
+
 **On the way:** nothing failed. ComfyUI-GPU-Offload's log said "ComfyUI keeps what does not fit, as without this package" for a
 slow NVIDIA card that still held the copies for model switches; 0.4.1 says what such a card holds.
 

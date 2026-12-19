@@ -410,7 +410,11 @@ CUDA_PY=~/venv-cuda/bin/python examples/run-pair.sh examples/train_check.py --mo
 
 Expected: a `median step` line from each card and `exit: nvidia rank 0, amd rank 0`. Your own training script runs the
 same way: `run-pair.sh your_script.py`, with `torch.distributed.init_process_group("nccl")` as on NVIDIA cards.
-`--mode fsdp` runs FSDP2.
+`--mode fsdp` runs FSDP2. `--compress bf16` sends the gradients in bf16, half the bytes on the link: on an RTX 3090 and
+an RX 6800 XT this job's steps took 17-20 % less, 28-29 % with the 3090 behind the chipset
+([numbers](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rx6800xt_rtx3090-chipset.md#the-nccl-bridge-behind-the-chipset)).
+In your own DDP script that is one line after wrapping the model:
+`model.register_comm_hook(None, torch.distributed.algorithms.ddp_comm_hooks.default_hooks.bf16_compress_hook)`.
 
 <a id="training-a-model-too-big-for-the-nvidia-card"></a>
 **A model too big for the NVIDIA card.** [`examples/train_big.py`](../tools/amd/nccl-bridge/examples/train_big.py)

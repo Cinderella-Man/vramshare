@@ -22,6 +22,10 @@
   data already there. The library's own test failed this way at its last check, on the AMD side, about 2 times in 5.
   Such a call now completes; one that would have to wait for the process that exited stops at once and reports it, as
   before.
+- **Training across an NVIDIA and an AMD card: gradients in bf16, steps up to 29 % shorter.** The AMD page's training
+  step now shows `--compress bf16` and the one line that does the same in your own DDP script; on an RTX 3090 and an
+  RX 6800 XT the steps took 17-20 % less, 28-29 % with the 3090 behind the chipset
+  ([the AMD page](docs/amd.md#pytorch-and-vllm-step-3)).
 
 ## 2026-12-19
 
