@@ -20,9 +20,10 @@ RCCL, and their calls meet in it.
 
 The data moves in two one-way lanes between the cards. AMD to NVIDIA: the NVIDIA card's video memory, shared with
 VRAMShare's `nvidia-drm` change, which the AMD card writes into; or system RAM when VRAMShare is not loaded. NVIDIA to
-AMD: system RAM by default; with `XCCL_TRANSPORT=vram2` the AMD card's own video memory, which the NVIDIA card writes
-into, so neither direction touches system RAM; with `XCCL_N2A=vram` the NVIDIA card's video memory, which the AMD card
-reads. Every flag that says "your data is here" or "this slot is free again" lives in the memory of the card that
+AMD: system RAM by default; with `XCCL_N2A=auto` also a second lane in the NVIDIA card's video memory, which the AMD
+card reads, for calls of 1 MiB and more ([when it pays](#two-nvidia-to-amd-lanes)); with `XCCL_TRANSPORT=vram2` the AMD
+card's own video memory, which the NVIDIA card writes into, so neither direction touches system RAM; with
+`XCCL_N2A=vram` the NVIDIA card's video memory for every call. Every flag that says "your data is here" or "this slot is free again" lives in the memory of the card that
 waits for it, and the other card writes it across PCIe. Both cards' kernels read and write the lanes directly; nothing
 is copied through the CPU. The AMD side maps the lanes with the kernel driver's own calls (`kfd_direct.h`), because
 ROCm's import functions refuse memory that another driver shared.
@@ -253,7 +254,8 @@ Level Zero and runs the same kernels, compiled with SYCL ([`sycl_gpu.h`](sycl_gp
 | Variable | Default | Meaning |
 |---|---|---|
 | `XCCL_TRANSPORT` | `auto` | `auto`: the VRAMShare lane when VRAMShare's `nvidia-drm` is loaded, the layout suits it and (with an RX 6000 or newer) `amdgpu_nv_peer` maps the NVIDIA card's memory uncached, otherwise system RAM (below); `vram`, `host`: exactly that, failing otherwise; `vram2`: both lanes in the receiving card's video memory, so both directions go card to card. With an AMD card it needs `amdgpu_nv_peer` loaded and, on an RX 400/500, ROCm with the patch set's `gfx8-coherent-vram-aperture`; with an Intel card, `xe_nv_peer` loaded; a check at the start refuses it when the other card's kernels don't see the NVIDIA card's writes |
-| `XCCL_N2A` | `host` | read on the NVIDIA rank: `vram` puts the NVIDIA to AMD lane in the NVIDIA card's video memory, which the AMD card reads across PCIe (no patch needed, but reading across PCIe is the slow direction) |
+| `XCCL_N2A` | `host` | read on the NVIDIA rank: `host` puts the NVIDIA to AMD lane in system RAM; `auto` (on the `vram` route) keeps it and, with an AMD card, the NVIDIA card in a CPU slot and both slots at 16 GT/s (PCIe 4.0) or more, adds a second one in the NVIDIA card's video memory, which the AMD card reads across PCIe, for calls of `XCCL_N2A_VRAM_KB` and more: on an RTX 3090 + RX 6800 XT, DDP training 6 % faster and FSDP2 up to 5 % slower ([when it pays](#two-nvidia-to-amd-lanes)); `vram`: the NVIDIA card's video memory for every call (no patch needed) |
+| `XCCL_N2A_VRAM_KB` | 1024 | with `XCCL_N2A=auto`: from how many KiB a call's NVIDIA to AMD part takes the lane in the NVIDIA card's memory; `0`: one lane, in system RAM |
 | `XCCL_CHANNELS` | from the cards | parallel channels (one GPU block each); default: the smaller card's compute units / 4 (4-32): RX 470 8, RTX 3090 20 |
 | `XCCL_SLOT_KB` | 1024 | slot size per channel (two slots a channel) |
 | `XCCL_VRAM_CHUNK_KB` | 128 | on the `vram` route, a call of 1 MiB or more goes in two chunks per channel, at most this size, so the next chunk crosses while the card adds up the last ([below](#chunks-on-the-vram-route)); `0`: one chunk per channel, up to the slot, as on `host`, on `vram2` and with an Intel card. Both ranks need a build from 2026-12-20 or later: with an older build on either side, both chunk the old way |
@@ -349,6 +351,33 @@ the parameters equal on both cards. On system RAM
 the large chunks stay faster (behind a chipset 256 MiB took 3.5-3.7 GB/s in 64-128 KiB chunks against 4.0 in 1 MiB
 ones), and on `vram2` the smaller chunks gained nothing (1-4 MiB 3-4 % slower), so both keep one chunk per channel. So
 does a pair with an Intel card, where this was not measured.
+
+<a id="two-nvidia-to-amd-lanes"></a>
+**Two NVIDIA to AMD lanes (`XCCL_N2A=auto`).** By default the NVIDIA card writes its data for the AMD card into system
+RAM, and the AMD card reads it from there. With `XCCL_N2A=auto` the library also makes a second lane in the NVIDIA
+card's video memory: the NVIDIA card writes it locally, the AMD card reads it across PCIe, and every call whose NVIDIA
+to AMD part is 1 MiB or more (`XCCL_N2A_VRAM_KB`) takes it; smaller calls stay on system RAM, where each is about 1 us
+faster. The same RTX 3090 and RX 6800 XT on CPU lanes, all-reduce fp32 in place, GB/s (4 B and 64 KiB: time per call),
+two runs each ([details](../../../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md#two-nvidia-to-amd-lanes)):
+
+| Size | system RAM (default) | the NVIDIA card's memory (`XCCL_N2A=vram`) | both, by size (`XCCL_N2A=auto`) |
+|---|---|---|---|
+| 4 B | 13.5 us | 14.4 us | 13.5-13.6 us |
+| 64 KiB | 29.0 us | 31.2 us | 29.0-29.1 us |
+| 1 MiB | 6.72-6.74 | 6.61-6.62 | 6.62 |
+| 4 MiB | 9.16-9.18 | **9.98-10.00** | **9.97-10.01** |
+| 16 MiB | 10.54-10.64 | **11.67-11.70** | **11.66** |
+| 64 MiB | 11.14-11.24 | **12.32-12.36** | **12.34-12.39** |
+| 256 MiB | 11.00-11.06 | **12.49-12.52** | **12.47-12.48** |
+
+It is not the default because a call running beside the cards' own kernels was slower on it, though faster alone:
+FSDP2's all-gather and reduce-scatter (33.5 MB each) and DDP's all-reduce, each launched with four matmuls of
+2048 x 2048 on both cards, took 1 %, 5 % and 3.5 % longer than through system RAM. DDP training steps
+(`train_check.py`) were 6 % shorter with `auto` (22.4-22.6 against 23.7-24.2 ms), FSDP2's 0.4-4.6 % longer (30.1-31.5
+against 29.7-30.1 ms); the parameters equal on both cards every time. `auto` keeps one lane with the NVIDIA card
+behind a chipset (the 3090 behind the X570 chipset: DDP 11-12 % slower with `XCCL_N2A=vram`) and with a slot below
+PCIe 4.0 (an RX 470 reading an RTX 3080's memory, both at PCIe 3.0, all-reduced at 1.6 GB/s at 64 MiB, below system
+RAM's 1.9).
 
 **Both cards on CPU lanes** (the same pair through a splitter in the CPU's x16 slot, PCIe 3.0 x4 each). The suite's
 all-reduce, fp32 in place, time per call:
