@@ -147,7 +147,8 @@ project's for an RX 400/500, AMD's PyTorch image for newer cards) unless `AMD_IM
 machine; its peak and any out-of-memory kills are printed); five ranks of DDP fitted in 4.5 GB.
 
 A rank that exits without ending the job (a crash, an out-of-memory kill) is noticed by the others within a second:
-their waiting calls stop and every later call fails ("a rank of this communicator exited"), instead of waiting for
+their waiting calls stop and every later call fails ("a rank of this communicator exited"; only a call whose data had
+already arrived still completes), instead of waiting for
 PyTorch's watchdog. The same during the start (every rank out within about two seconds). A rank that dies before the
 library even starts (a container that doesn't start, an import error) can't be noticed that way: `run-group.sh` and
 `run-pair.sh` stop the other ranks 30 seconds after one failed (`FAIL_GRACE`).
@@ -289,7 +290,7 @@ what it read ("block 0, channel 0, receiving: the peer's data: waited for 4, rea
 | `xccl_test` | every collective x data type x operation x size against values on the CPU, then a hash of every output compared across the two sides; timings without `quick` (the all-reduce in place; `XTEST_OUT_OF_PLACE=1`: into another buffer) |
 | `graph_test` | calls captured in CUDA / HIP graphs and replayed with new inputs, the way vLLM decodes |
 | `split_test` | `ncclCommSplit`, one-rank communicators, groups on two streams, destroyed streams |
-| `abort_test` | `timeout`, `abort`, `exit`, `destroy`, `queued`, `abort2`, `splitabort`, `reinit`: what happens when the other side stops taking part |
+| `abort_test` | `timeout`, `abort`, `exit`, `destroy`, `queued`, `abort2`, `splitabort`, `reinit`, `late`: what happens when the other side stops taking part |
 | `group_test` | any number of ranks (`RANK`, `WORLD_SIZE`): every collective, seven data types, every root, send and receive rings, all-to-all, split, all-reduces captured in a CUDA / HIP graph and replayed (skipped where a vendor's cards talk through system RAM), against values on the CPU; then the time of an all-reduce |
 
 Run each as two processes with the same id file: `RANK=0 build-cuda/xccl_test /tmp/id quick` on the NVIDIA side and

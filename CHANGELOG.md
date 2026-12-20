@@ -20,8 +20,8 @@
 - **The NCCL bridge: a call whose data arrived before the other process exited now completes.** When one process
   finished its part and exited first, the other's next call failed ("the peer closed its connection") even with the
   data already there. The library's own test failed this way at its last check, on the AMD side, about 2 times in 5.
-  Such a call now completes; one that would have to wait for the process that exited stops at once and reports it, as
-  before.
+  Such a call now completes. A call that sends to the process that exited, or whose data never came, fails at once
+  with `ncclRemoteError`, and so does every call after it on that communicator.
 - **Training across an NVIDIA and an AMD card: gradients in bf16, steps up to 29 % shorter.** The AMD page's training
   step now shows `--compress bf16` and the one line that does the same in your own DDP script; on an RTX 3090 and an
   RX 6800 XT the steps took 17-20 % less, 28-29 % with the 3090 behind the chipset; FSDP2 with a bf16 reduce 8-16 %
