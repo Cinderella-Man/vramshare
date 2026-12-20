@@ -24,8 +24,11 @@
   before.
 - **Training across an NVIDIA and an AMD card: gradients in bf16, steps up to 29 % shorter.** The AMD page's training
   step now shows `--compress bf16` and the one line that does the same in your own DDP script; on an RTX 3090 and an
-  RX 6800 XT the steps took 17-20 % less, 28-29 % with the 3090 behind the chipset
+  RX 6800 XT the steps took 17-20 % less, 28-29 % with the 3090 behind the chipset; FSDP2 with a bf16 reduce 8-16 %
   ([the AMD page](docs/amd.md#pytorch-and-vllm-step-3)).
+- **`train_check.py --mode fsdp --accum N` syncs the gradients once per step, as DDP does.** It reduce-scattered
+  after every micro-batch; FSDP2's steps of four micro-batches took 17-24 % less on the same pair. `--compress bf16`
+  now works under FSDP2 too.
 
 ## 2026-12-19
 

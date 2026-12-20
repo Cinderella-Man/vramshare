@@ -10,8 +10,8 @@ ranks' numbers line by line.
   RANK=.. WORLD_SIZE=.. MASTER_ADDR=.. MASTER_PORT=.. python train_check.py --mode ddp --backend gloo|nccl
   ... --backend vramshare  the bridge called directly (vramshare_pg.py): an Intel card with an NVIDIA card
   ... --mode fsdp --backend nccl                                    # FSDP2 (fully_shard)
-  ... --compress bf16      DDP sends the gradients in bf16 (PyTorch's own hook): half the bytes on the link
-  ... --accum 4            4 micro-batches a step, one all-reduce (DDP's no_sync on the others)
+  ... --compress bf16      the gradients go in bf16 (DDP: PyTorch's own hook; FSDP2: reduce_dtype): half their bytes
+  ... --accum 4            4 micro-batches a step, one gradient sync (DDP's no_sync, FSDP2's set_requires_gradient_sync)
 
 Prints one line per step (loss of each part, step time) and at the end the median step time and rows per second and,
 for DDP, the largest parameter difference between the ranks (compared on the CPU over a gloo group).
@@ -45,13 +45,15 @@ p.add_argument("--bucket-mb", type=float, default=25.0)
 p.add_argument("--device-id", action="store_true",
                help="init_process_group(device_id=...): eager NCCL init, so new groups are made by ncclCommSplit")
 p.add_argument("--compress", choices=["none", "bf16", "fp16"], default="none",
-               help="ddp: send the gradients in bf16 / fp16 (PyTorch's own DDP comm hook): half the bytes on the link")
+               help="send the gradients in bf16 / fp16, half their bytes on the link (ddp: PyTorch's own DDP comm hook; "
+                    "fsdp: MixedPrecisionPolicy(reduce_dtype=...), the parameters still gathered in their own dtype)")
 p.add_argument("--rows", default="",
                help="rows per rank, comma-separated (e.g. 64,32,16 for a fast, a middle and a slow card); each rank's "
                     "loss is weighted by its share, so the gradient is still the mean over all rows (default: --batch each)")
 p.add_argument("--ranks", type=int, default=2, help="single: how many ranks' data the one-card run stands for")
 p.add_argument("--accum", type=int, default=1,
-               help="micro-batches per optimizer step; ddp all-reduces only on the last one (no_sync on the others)")
+               help="micro-batches per optimizer step; the gradients are synced only on the last one (ddp: no_sync on "
+                    "the others; fsdp: set_requires_gradient_sync(False) on the others)")
 p.add_argument("--hsdp", action="store_true",
                help="fsdp on a 2-D mesh (1 x world: replicate x shard), so PyTorch makes a one-rank group too")
 args = p.parse_args()
@@ -101,14 +103,16 @@ if args.mode != "single":
             model.register_comm_hook(None, dh.bf16_compress_hook if args.compress == "bf16" else dh.fp16_compress_hook)
     else:
         from torch.distributed.device_mesh import init_device_mesh
-        from torch.distributed.fsdp import fully_shard
+        from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
 
         mesh = init_device_mesh(accel.TYPE, (1, world), mesh_dim_names=("replicate", "shard")) if args.hsdp \
             else init_device_mesh(accel.TYPE, (world,))
+        rdt = {"none": None, "bf16": torch.bfloat16, "fp16": torch.float16}[args.compress]
+        mp = {"mp_policy": MixedPrecisionPolicy(reduce_dtype=rdt)} if rdt is not None else {}
         for m in student:
             if isinstance(m, nn.Linear):
-                fully_shard(m, mesh=mesh)
-        fully_shard(student, mesh=mesh)
+                fully_shard(m, mesh=mesh, **mp)
+        fully_shard(student, mesh=mesh, **mp)
         model = student
 else:
     model = student
@@ -146,6 +150,8 @@ for step in range(args.steps):
     for k, (xs, ys) in enumerate(batches):
         last = k == A - 1
         ctx = model.no_sync() if (args.mode == "ddp" and not last) else contextlib.nullcontext()
+        if args.mode == "fsdp" and A > 1:
+            model.set_requires_gradient_sync(last)  # reduce-scatter only after the last micro-batch
         with ctx:
             out = model(xs)
             loss = nn.functional.mse_loss(out, ys)  # this rank's rows (one card: all of them)

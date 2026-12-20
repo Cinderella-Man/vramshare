@@ -195,6 +195,13 @@ cards. Syncing every fourth micro-batch (`--accum 4`, DDP's `no_sync` on the oth
 optimizer step) took 38.02 / 31.35 and 37.62 / 31.40 ms a step: 13,468-13,611 rows a second on the 3090 against
 5,366-5,371 in fp32, every batch synced (2.5x; a change to the training, so a choice, not a free gain).
 
+FSDP2 (`--mode fsdp`) sends the gradients in bf16 with `--compress bf16` (`MixedPrecisionPolicy(reduce_dtype=bf16)`;
+the parameters are still gathered in fp32, so a smaller share of the traffic halves): **26.62 / 23.77 and 26.48 /
+23.64 ms against 30.26 / 27.20 and 29.62 / 26.87 ms, 11-13 % shorter**. With four micro-batches a step, FSDP2 now
+reduce-scatters once, after the last (`set_requires_gradient_sync`; before, after each): **90.25 / 83.41 and 90.28 /
+83.56 ms against 115.81 / 109.71 and 116.62 / 110.09 ms, 22-24 % shorter**. The gathered parameters equal on both
+cards every time.
+
 **On the way:** the first boot after the card moved failed in amdgpu ("Failed to process memory training", the
 card's memory training timed out); reseating its two 8-pin power cables fixed it. The bench script started ComfyUI
 with `--default-device`, which rewrites `CUDA_VISIBLE_DEVICES` to every card: ComfyUI's own `--cuda-device` hid the
