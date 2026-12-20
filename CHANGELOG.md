@@ -9,8 +9,8 @@
 
 - **The pages compare training across an NVIDIA and an AMD card with stock PyTorch.** Without this repository's
   library PyTorch joins the two cards only through its `gloo` backend, through the CPU. On an RTX 3090 and an RX 6800
-  XT a small DDP job took 24 ms per step with the library against 84 with gloo (3.5x), and with bf16 gradients and
-  the copy engines 19 against gloo's 49 with bf16
+  XT a small DDP job took 24 ms per step with the library against 75 with gloo at its best (four connections; 86 with
+  its default), 3.2x, and with bf16 gradients and the copy engines 19 against gloo's 47 with bf16
   ([numbers](reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md#stock-pytorch-against-the-nccl-bridge)):
   the README, docs/amd.md (its first screen and step 3), the bridge's README. docs/amd.md said gloo ran 2 % slower;
   that was the lookup-table training on an RX 470, where the AMD card's memory counts and not the link, and it now says

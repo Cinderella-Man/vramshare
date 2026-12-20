@@ -307,7 +307,7 @@ turn; the parameters equal on both cards in every run:
 
 | | 64 rows per card | 256 rows per card |
 |---|---|---|
-| stock PyTorch (`--backend gloo`) | 86.43 / 82.29 | 86.89 / 88.68 |
+| stock PyTorch (`--backend gloo`, one connection) | 86.43 / 82.29 | 86.89 / 88.68 |
 | stock PyTorch, gradients in bf16 (`--backend gloo --compress bf16`) | 49.81 / 47.95 | 51.01 / 50.48 |
 | the bridge through system RAM (`XCCL_TRANSPORT=host`) | 33.59 / 33.45 | 34.53 / 34.13 |
 | the bridge with `v2026.12.19.2`'s chunks (`XCCL_VRAM_CHUNK_KB=0`) | 26.22 / 26.07 | 27.85 / 27.70 |
@@ -317,10 +317,25 @@ turn; the parameters equal on both cards in every run:
 | the bridge, gradients in bf16 | 20.12 / 19.41 | 21.69 / 21.69 |
 | **the bridge, copy engines and bf16** | **19.01 / 18.37** | **19.52 / 19.11** |
 
-With nothing set the bridge's steps were 3.5 times shorter than stock PyTorch's (3.4 with 256 rows); with bf16
-gradients on both sides 2.5 times (2.3 with 256 rows), and with the copy engines as well 2.6 (the same with
-256 rows). This job spends most of each step moving
-its 168 MB of gradients; a model that computes more per byte gains less.
+gloo does better than its default with more than one connection: with `GLOO_SOCKET_IFNAME=lo,lo,lo,lo` (four TCP
+connections, which gloo deals DDP's gradient buckets out to; `run-pair.sh` sets `lo`, one) the same job, 64 rows per
+card, in another set of runs in turn:
+
+| | ms per step |
+|---|---|
+| stock PyTorch, one connection | 86.44 / 86.04 |
+| **stock PyTorch, four connections** | **76.93 / 73.46** |
+| stock PyTorch, bf16, one connection | 50.30 / 49.88 |
+| **stock PyTorch, bf16, four connections** | **47.64 / 45.82** |
+| the bridge, nothing set | 23.67 / 23.73 |
+
+Against gloo at its best the bridge's steps were 3.2 times shorter with nothing set, about 2.4 times with bf16
+gradients on both sides, and 2.5 times with the copy engines as well (gloo's default: 3.5, 2.5 and 2.6 times). Where
+gloo's time goes, for one step's 168 MB of gradients on each card: the copy into host memory took 12-13 ms, the copy
+back 12 ms, and gloo's all-reduce of the host copies over the loopback connection, with the sum on the CPU, 54-56 ms:
+about 80 ms, nearly the whole step (four connections did not shorten one all-reduce on its own; in training they let
+the buckets overlap). The bridge moves the same data card to card and sums it on the cards. This job spends most of
+each step moving its gradients; a model that computes more per byte gains less.
 
 **On the way:** the first boot after the card moved failed in amdgpu ("Failed to process memory training", the
 card's memory training timed out); reseating its two 8-pin power cables fixed it. The bench script started ComfyUI
