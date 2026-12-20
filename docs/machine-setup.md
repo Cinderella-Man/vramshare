@@ -22,7 +22,7 @@ detail of the machine setup, one part per guide step:
 The commands on these pages run from this repository, cloned to `~/vramshare` at its newest release:
 
 ```bash
-git clone --branch v2026.12.19.2 https://github.com/Cinderella-Man/vramshare.git ~/vramshare
+git clone --branch v2026.12.20 https://github.com/Cinderella-Man/vramshare.git ~/vramshare
 ```
 
 Git's note about a "detached HEAD" is expected: the clone holds the release.
@@ -44,7 +44,7 @@ python3 ~/vramshare/tools/which-setup.py
 Without a clone, the same script runs on its own; Python 3 is all it needs:
 
 ```bash
-curl -fsSO https://raw.githubusercontent.com/Cinderella-Man/vramshare/v2026.12.19.2/tools/which-setup.py && python3 which-setup.py
+curl -fsSO https://raw.githubusercontent.com/Cinderella-Man/vramshare/v2026.12.20/tools/which-setup.py && python3 which-setup.py
 ```
 
 - **What it prints:** the setup for each pair of cards. That is
