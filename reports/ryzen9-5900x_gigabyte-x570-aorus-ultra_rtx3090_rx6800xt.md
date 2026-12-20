@@ -209,6 +209,42 @@ sequences a micro-batch: **312.9 and 313.6 ms a step against 323.6 and 324.9 ms 
 AdamW, 442.2 and 444.0 against 466.8 and 467.4 ms with SGD, 5 % shorter**. Most of such a step is compute, so halving
 the gradients saves less of it than of the small model's. The weights were equal on both cards in every run but one AdamW run with bf16, which differed by 1.2e-7 at most; with plain SGD (no gradient clipping) all eight runs were equal, which points to the two cards' AdamW and clipping arithmetic, not the link.
 
+<a id="two-nvidia-to-amd-lanes"></a>
+**Two NVIDIA to AMD lanes** (2026-12-20; `xccl_test` from `tools/amd/nccl-bridge`, 1,106 checks per side, 0 wrong in
+every run; `amdgpu_nv_peer` loaded, the Radeon at power level high, the 3090 at its 250 W limit). By default the 3090
+writes its data for the Radeon into system RAM. Each piece of the other routes runs at the link's speed: the 3090
+writes into system RAM or into the Radeon's memory at 13.1 GB/s, the Radeon reads system RAM or the 3090's memory at
+14.3-14.4 and its own uncached memory at 198. Only both cards writing into each other at once (`vram2`) falls, to 7.6
+GB/s each way. One way at 16 MiB, the 3090's data for the Radeon went at 12.6 GB/s through system RAM and at 14.1 out
+of the 3090's own memory (`XCCL_N2A=vram`), read by the Radeon. `XCCL_N2A=auto` keeps system RAM for calls under 1 MiB
+and sends larger ones out of the 3090's memory. All-reduce fp32 in place, GB/s, two runs each:
+
+| Size | system RAM (default) | the 3090's memory (`XCCL_N2A=vram`) | both, by size (`XCCL_N2A=auto`) |
+|---|---|---|---|
+| 4 B | 13.5 us | 14.4 us | 13.5-13.6 us |
+| 64 KiB | 29.0 us | 31.2 us | 29.0-29.1 us |
+| 1 MiB | 6.72-6.74 | 6.61-6.62 | 6.62 |
+| 4 MiB | 9.16-9.18 | **9.98-10.00** | **9.97-10.01** |
+| 16 MiB | 10.54-10.64 | **11.67-11.70** | **11.66** |
+| 64 MiB | 11.14-11.24 | **12.32-12.36** | **12.34-12.39** |
+| 256 MiB | 11.00-11.06 | **12.49-12.52** | **12.47-12.48** |
+
+Into another buffer `auto` reached 9.2 GB/s at 1 MiB and 11.9 at 16 MiB; out of the 3090's memory, reduce-scatter
+16 MiB ran at 22.3 against 19.7-20.1 and all-gather 16 MiB at 10.5-10.6 against 9.8. Training (`train_check.py`, 42 M parameters), median step on the 3090 / the
+Radeon, three runs each in turn: **DDP 22.61 / 19.97, 22.56 / 19.95 and 22.36 / 20.00 ms with `auto` against 24.18 /
+21.37, 23.90 / 21.20 and 23.89 / 21.28 through system RAM, 6 % shorter**; FSDP2 31.09 / 28.36, 31.19 / 28.13 and
+30.86 / 28.09 against 29.86 / 26.95, 30.02 / 26.66 and 29.69 / 26.91, 4 % longer (in three later runs 30.10-31.46
+against 29.89-30.09, 0.4-4.6 %); the parameters equal on both cards every time.
+
+FSDP2's calls are large (all-gathers and reduce-scatters of 33.5 and 8.4 MB), and each is faster out of the 3090's
+memory when it runs alone. Beside compute it is not: each call launched with four matmuls of 2048 x 2048 on both
+cards, as FSDP2 overlaps them, took 5.91-5.92 against 5.85-5.87 ms (all-gather, 33.5 MB), 6.18-6.21 against
+5.88-5.94 (reduce-scatter) and 5.93-5.97 against 5.72-5.76 (all-reduce), while alone they took 3.12-3.13 against
+3.36-3.39, 2.82-2.84 against 3.21-3.46 and 2.78-2.79 against 3.11-3.16. With the matmuls on the Radeon only or on the 3090 only it was the same.
+Making the Radeon poll the flags less often changed nothing. So `auto` is not the default; it is worth setting for
+DDP. With the 3090 behind the chipset ([that report](ryzen9-5900x_gigabyte-x570-aorus-ultra_rx6800xt_rtx3090-chipset.md))
+`XCCL_N2A=vram` made DDP's steps 11-12 % longer (41.0-41.3 against 36.8-36.9 ms), and `auto` keeps one lane there.
+
 **On the way:** the first boot after the card moved failed in amdgpu ("Failed to process memory training", the
 card's memory training timed out); reseating its two 8-pin power cables fixed it. The bench script started ComfyUI
 with `--default-device`, which rewrites `CUDA_VISIBLE_DEVICES` to every card: ComfyUI's own `--cuda-device` hid the

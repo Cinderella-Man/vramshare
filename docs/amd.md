@@ -416,7 +416,10 @@ an RX 6800 XT this job's steps took 17-20 % less, 28-29 % with the 3090 behind t
 In your own DDP script that is one line after wrapping the model:
 `model.register_comm_hook(None, torch.distributed.algorithms.ddp_comm_hooks.default_hooks.bf16_compress_hook)`.
 With FSDP2 the same is `fully_shard(..., mp_policy=MixedPrecisionPolicy(reduce_dtype=torch.bfloat16))`: 8-16 % here,
-less than DDP because the parameters still cross in fp32.
+less than DDP because the parameters still cross in fp32. With DDP and both cards in CPU slots at PCIe 4.0, `XCCL_N2A=auto`
+before the command sends the large transfers to the AMD card out of the NVIDIA card's memory: DDP's steps took 6 %
+less on an RTX 3090 and an RX 6800 XT, FSDP2's up to 5 % more
+([numbers](../tools/amd/nccl-bridge/README.md#two-nvidia-to-amd-lanes)).
 
 <a id="training-a-model-too-big-for-the-nvidia-card"></a>
 **A model too big for the NVIDIA card.** [`examples/train_big.py`](../tools/amd/nccl-bridge/examples/train_big.py)

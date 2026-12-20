@@ -7,6 +7,15 @@
 
 ## 2026-12-20
 
+- **The NCCL bridge: `XCCL_N2A=auto` sends large calls out of the NVIDIA card's memory, DDP 6 % faster.** The NVIDIA
+  card's data for the AMD card goes through system RAM. `XCCL_N2A=auto` adds a second lane in the NVIDIA card's video
+  memory, which the AMD card reads, for calls of 1 MiB and more, with the NVIDIA card in a CPU slot and both slots at
+  PCIe 4.0 or newer. On an RTX 3090 and an RX 6800 XT: all-reduces of 4-256 MiB 9-13 % faster, small calls as before,
+  DDP's training steps 6 % shorter, FSDP2's up to 5 % longer (a call running beside the cards' own kernels was slower
+  on the new lane, though faster alone), so the default stays system RAM
+  ([numbers](tools/amd/nccl-bridge/README.md#two-nvidia-to-amd-lanes)). Both sides of the bridge need this version
+  for the second lane; with an older build on either side the bridge keeps one lane.
+
 - **Who VRAMShare is for, by case**: the README, docs/nccl.md (a new title; the old one's link still works),
   docs/guide.md, docs/cuda-layer.md, the results pages, the setup page and the README of the NCCL fork's archives name
   the cards (different generations, any two cards on an Intel Core CPU, GeForce cards on NVIDIA's stock driver) or say

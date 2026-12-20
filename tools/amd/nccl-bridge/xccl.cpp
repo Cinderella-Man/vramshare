@@ -25,8 +25,11 @@
 // on the vram route a call from 1 MiB goes in two chunks a channel, at most this; 0: one a channel up to the slot),
 // XCCL_TIMEOUT seconds (300), XCCL_DEBUG=1 (one line per call), XCCL_VERSION (the NCCL version to report),
 // XCCL_MIN_CHUNK_KB (64 above 8 channels, else 4: a call goes over as many channels as give each at least this much).
-// XCCL_N2A=host|vram (read on the NVIDIA rank): where the NVIDIA -> AMD lane lives, system RAM (default) or the NVIDIA
-// card's VRAM, which the NVIDIA card writes locally and the AMD card reads across PCIe through VRAMShare.
+// XCCL_N2A=host|auto|vram (read on the NVIDIA rank): where the NVIDIA -> AMD lane lives: system RAM (host, the
+// default), the NVIDIA card's VRAM, which the NVIDIA card writes locally and the AMD card reads across PCIe through
+// VRAMShare (vram), or auto: system RAM, and with an AMD peer, the NVIDIA card on a CPU root port and both slots at
+// 16 GT/s or more a second lane in the NVIDIA card's VRAM for calls whose NVIDIA -> AMD part is XCCL_N2A_VRAM_KB
+// (1024) or more (0: one lane).
 // Test mode: XCCL_ROLE=peer on the second rank of a CUDA build makes a second NVIDIA card play the AMD rank's part
 // (rank 0's VRAM lane mapped through VRAMShare, or host lanes), so the protocol runs on two NVIDIA cards. Build flags for comparisons: -DXCCL_NOVEC (copy loops
 // element by element), -DXCCL_TEST_OLD_ORDERING (the stream ordering that broke graph capture).
@@ -421,8 +424,10 @@ struct Params {
   uint64_t slotBytes;
   int nc;
   uint64_t chunkElems;  // elements per chunk for this call (<= a slot), the same on both ranks
-  uint64_t* counters;  // [3*nc + 1]: chunks sent / received per channel so far (this GPU's memory), a stopped mark,
-                       // then per channel the chunks its sending block has read in an in-place call (waitSend)
+  uint64_t* counters;  // [6*nc + 1]: chunks sent / received per channel so far (this GPU's memory), a stopped mark,
+                       // then per channel the chunks its sending block has read in an in-place call (waitSend); then
+                       // the same three for the second NVIDIA -> AMD lane (sent, received, read; launch_body)
+  int sendCtr, recvCtr, progCtr;  // where this call's send / receive / waitSend counters start in counters[]
   int split;           // 1: 2*nc blocks, the first nc send and the others receive, so both directions of the link run
                        // at once; 0: nc blocks, each alternating its send and its receive (XCCL_SPLIT=0)
   uint64_t* sAckAt;    // non-null: the acknowledgements of our sends are here (64 words a channel), not in the lane
@@ -507,10 +512,10 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p XSM_PARAM) {
   const uint64_t myOut = sends && c < (int64_t)nOut ? (nOut - c + nc - 1) / nc : 0;
   const uint64_t myIn = recvs && c < (int64_t)nIn ? (nIn - c + nc - 1) / nc : 0;
   const uint64_t nOutC = c < (int64_t)nOut ? (nOut - c + nc - 1) / nc : 0;  // the chunks channel c sends in this call
-  // With waitSend only the receiving block writes counters[c], at its end (after block c has read every chunk), so
+  // With waitSend only the receiving block writes the send counter, at its end (after block c has read every chunk), so
   // both blocks read the same sendBase here.
-  const uint64_t sendBase = p.counters[c], recvBase = p.counters[nc + c];
-  uint64_t* sentProg = p.counters + 2 * nc + 1 + c;
+  const uint64_t sendBase = p.counters[p.sendCtr + c], recvBase = p.counters[p.recvCtr + c];
+  uint64_t* sentProg = p.counters + p.progCtr + c;
   uint64_t* sReady = lane_ready(p.sendBase, p.dataBytes, c);
   uint64_t* sAck = p.sAckAt ? p.sAckAt + 64 * c : lane_ack(p.sendBase, p.dataBytes, c);
   uint64_t* rReady = lane_ready(p.recvBase, p.dataBytes, c);
@@ -598,9 +603,9 @@ __global__ void __launch_bounds__(256) xfer_kernel(Params p XSM_PARAM) {
     }
   }
   if (threadIdx.x == 0) {
-    if (sends && !p.waitSend) p.counters[c] = sendBase + myOut;
-    if (recvs) p.counters[nc + c] = recvBase + myIn;
-    if (recvs && p.waitSend) p.counters[c] = sendBase + nOutC;  // block c has read all of them (the last wait above)
+    if (sends && !p.waitSend) p.counters[p.sendCtr + c] = sendBase + myOut;
+    if (recvs) p.counters[p.recvCtr + c] = recvBase + myIn;
+    if (recvs && p.waitSend) p.counters[p.sendCtr + c] = sendBase + nOutC;  // block c has read all of them (the last wait above)
   }
 }
 
@@ -760,6 +765,11 @@ struct ncclComm {
   uint64_t* sAckAt = nullptr;
   uint64_t* rAckAt = nullptr;
   Lane send{}, recv{};
+  // The second NVIDIA -> AMD lane (XCCL_N2A=auto): in the NVIDIA card's VRAM, read by the AMD card across PCIe, for
+  // the calls whose NVIDIA -> AMD part is n2aVramMin bytes or more (send2 on the NVIDIA rank, recv2 on the AMD rank);
+  // smaller ones keep the lane in system RAM. 0: one lane.
+  Lane send2{}, recv2{};
+  uint64_t n2aVramMin = 0;
   uint64_t* counters = nullptr;  // device
   int* errHost = nullptr;        // host-mapped
   int* errDev = nullptr;
@@ -880,6 +890,22 @@ static double pci_link_gts(const std::string& bus) {
   const bool ok = fgets(b, sizeof b, f) != nullptr;
   fclose(f);
   return ok ? strtod(b, nullptr) : 0;
+}
+
+// The fastest a card's slot can run in GT/s: the lower of the root port's and the card's (its first device below the
+// root port: a Radeon's own switch port, or the GPU) highest speed, which unlike the current speed doesn't drop while
+// the card idles. 0 when sysfs doesn't say.
+static double slot_max_gts(const std::vector<std::string>& chain) {
+  if (chain.size() < 2) return 0;
+  double m[2] = {0, 0};
+  for (int i = 0; i < 2; i++) {
+    FILE* f = fopen(("/sys/bus/pci/devices/" + chain[i] + "/max_link_speed").c_str(), "r");
+    if (!f) return 0;
+    char b[64] = {0};
+    if (fgets(b, sizeof b, f)) m[i] = strtod(b, nullptr);
+    fclose(f);
+  }
+  return std::min(m[0], m[1]);
 }
 
 // auto's first choice, on the NVIDIA rank. The VRAMShare lane is the AMD card writing straight into the NVIDIA card's
@@ -1270,19 +1296,22 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   const unsigned long long myMinSet = env_u64("XCCL_MIN_CHUNK_KB", 0);
   const std::string myBus = my_pci_bus(c->dev);
   const unsigned long long myVramChunk = env_u64("XCCL_VRAM_CHUNK_KB", 128);
-  if (!msg_send(c->sock, -1, "HELLO %s %d %d %llu %s %llu %s %llu", myVendor, myNcSet, myNcSuggest,
+  // 9th field: 1, this build knows the second NVIDIA -> AMD lane (an older one sends 8 fields and reads 8)
+  if (!msg_send(c->sock, -1, "HELLO %s %d %d %llu %s %llu %s %llu 1", myVendor, myNcSet, myNcSuggest,
                 (unsigned long long)env_u64("XCCL_SLOT_KB", 1024), tr, myMinSet, myBus.c_str(), myVramChunk))
     return fail(ncclSystemError, "bootstrap send");
   std::string hello;
   if (!msg_recv(c->sock, hello)) return fail(ncclSystemError, "bootstrap: peer gone");
   char pv[16], ptr[16];
   int pncSet = 0, pncSuggest = 8;
-  unsigned long long pslot, pminSet = 0, pvramChunk = 0;
+  unsigned long long pslot, pminSet = 0, pvramChunk = 0, pn2b = 0;
   char pbus[64] = "-";  // the peer's PCI address (a build from before 2026-12-09 doesn't send it: 6 fields)
   // 8th field: the peer's XCCL_VRAM_CHUNK_KB (a build from before 2026-12-20 neither sends it nor reads it)
-  const int nf = sscanf(hello.c_str(), "HELLO %15s %d %d %llu %15s %llu %63s %llu", pv, &pncSet, &pncSuggest, &pslot, ptr,
-                        &pminSet, pbus, &pvramChunk);
-  if (nf < 6 || nf > 8) return fail(ncclInternalError, "bad hello '%s' (the same xccl on both ranks?)", hello.c_str());
+  const int nf = sscanf(hello.c_str(), "HELLO %15s %d %d %llu %15s %llu %63s %llu %llu", pv, &pncSet, &pncSuggest, &pslot,
+                        ptr, &pminSet, pbus, &pvramChunk, &pn2b);
+  if (nf < 6 || nf > 9) return fail(ncclInternalError, "bad hello '%s' (the same xccl on both ranks?)", hello.c_str());
+  // both builds know the second NVIDIA -> AMD lane: the NVIDIA rank then always says whether it offers one
+  const bool n2bKnown = nf == 9 && pn2b == 1;
   if (strcmp(pv, myVendor) == 0) return multi_same_vendor(c, out, rank, myVendor);  // both NVIDIA or both AMD: multi.h
   if (peerRole && strcmp(pv, "nvidia") != 0) return fail(ncclInvalidUsage, "the peer is a %s card: one rank must be the NVIDIA card that owns the lanes", pv);
   // rank 0's settings
@@ -1294,7 +1323,7 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   c->minChunk = (minSet0 ? minSet0 : minSet1 ? minSet1 : (c->nc > 8 ? 64 : 4)) << 10;
   if (c->minChunk < 256) c->minChunk = 256;  // 0 would make a call's chunk 0 elements: a division by zero in the kernel
   // both sides chunk alike: the new rule only when both know it (an older peer chunks the old way), at rank 0's size
-  c->vramChunk = nf == 8 ? (rank == 0 ? myVramChunk : pvramChunk) << 10 : 0;
+  c->vramChunk = nf >= 8 ? (rank == 0 ? myVramChunk : pvramChunk) << 10 : 0;
   if (c->vramChunk && c->vramChunk < c->minChunk) c->vramChunk = c->minChunk;
   if (c->nc < 1 || c->nc > 64 || c->slot < 4096) return fail(ncclInvalidArgument, "XCCL_CHANNELS %d / XCCL_SLOT_KB %llu", c->nc, (unsigned long long)(c->slot >> 10));
   const uint64_t laneBytes = lane_bytes(c->nc, c->slot);
@@ -1318,10 +1347,11 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   // XCCL_N2A=vram: the NVIDIA -> AMD lane in our own VRAM too (VRAMShare's export). We write it locally and the AMD card
   // reads it across PCIe, so neither direction touches system RAM. An AMD card that can't see another card's writes
   // into its own VRAM while a kernel runs (RX 400/500) can still read ours. Explicit: no fallback when it fails.
+  // host (the default): the lane in system RAM only. auto: system RAM, plus the VRAM lane for large calls (below).
   const char* n2aEnv = getenv("XCCL_N2A") ? getenv("XCCL_N2A") : "host";
-  if (strcmp(n2aEnv, "host") != 0 && strcmp(n2aEnv, "vram") != 0)
-    return fail(ncclInvalidArgument, "XCCL_N2A=%s (host or vram)", n2aEnv);
-  const bool n2aVram = strcmp(n2aEnv, "vram") == 0;
+  if (strcmp(n2aEnv, "auto") != 0 && strcmp(n2aEnv, "host") != 0 && strcmp(n2aEnv, "vram") != 0)
+    return fail(ncclInvalidArgument, "XCCL_N2A=%s (auto, host or vram)", n2aEnv);
+  const bool n2aVram = strcmp(n2aEnv, "vram") == 0, n2aAuto = strcmp(n2aEnv, "auto") == 0;
   char *n2a = nullptr, *a2n = nullptr;
   for (int attempt = 0;; attempt++) {
   int fdN2A = -1, fdA2N = -1;
@@ -1337,7 +1367,7 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
     n2a = n2aVram ? vram_lane(c, laneBytes, &fdN2A, err) : host_lane(c, laneBytes, &fdN2A, err);
     if (!n2a) {
       closeFds();
-      return fail(ncclSystemError, "N->A lane (%s): %s", n2aEnv, err.c_str());
+      return fail(ncclSystemError, "N->A lane (%s): %s", n2aVram ? "vram" : "host", err.c_str());
     }
   }
   a2n = vram ? vram_lane(c, laneBytes, &fdA2N, err) : host_lane(c, laneBytes, &fdA2N, err);
@@ -1400,6 +1430,48 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
     c->sAckAt = (uint64_t*)(a2n + dataBytes + (uint64_t)c->nc * 512);
   c->send = {n2a, dataBytes};
   c->recv = {a2n, dataBytes};
+  // The second NVIDIA -> AMD lane (XCCL_N2A=auto). On an RTX 3090 + RX 6800 XT, both on CPU root ports (2026-12-20),
+  // the NVIDIA -> AMD lane in this card's VRAM, read by the AMD card, was faster than in system RAM for calls of 1 MiB and more
+  // (all-reduce 16 MiB 11.7 against 10.6 GB/s, 256 MiB 12.5 against 11.1; reduce-scatter and all-gather alike) and
+  // about 2 % slower below (4 B 14.4 against 13.5 us). Not the default: a call running beside the cards' own kernels
+  // (FSDP2 overlaps its all-gathers and reduce-scatters with compute) was 1-5 % slower on it, though faster alone, so
+  // DDP's steps were 6 % shorter with both lanes and FSDP2's 0.4-4.6 % longer. With the 3090 behind the X570 chipset it was slower (DDP 11-12 % longer), and with an
+  // RX 470 (PCIe 3.0) next to an RTX 3080, both on CPU lanes of a B550 board, the VRAM lane alone was too (64 MiB 1.6
+  // against 1.9 GB/s): so only with this card on a CPU root port and both cards' slots at 16 GT/s or more (the RX 470
+  // also differs in its chip: not told apart yet). Not measured with an Intel card (with an Arc B580 the VRAM lane
+  // alone was the slower one). XCCL_N2A_VRAM_KB: from how many KiB (0: one lane).
+  if (n2bKnown && want == "vram" && !n2aVram) {
+    const uint64_t vramKb = env_u64("XCCL_N2A_VRAM_KB", 1024);
+    const std::vector<std::string> nvChain = pci_chain(myBus), amdChain = pci_chain(pbus);
+    const double nvGts = slot_max_gts(nvChain), amdGts = slot_max_gts(amdChain);
+    const bool cpuPort = nvChain.size() == 2 && nvGts >= 16 && amdGts >= 16;
+    char* n2b = nullptr;
+    int fd = -1;
+    std::string why;
+    if (!n2aAuto) why = "XCCL_N2A=host";
+    else if (!vramKb) why = "XCCL_N2A_VRAM_KB=0";
+    else if (strcmp(pv, "amd") != 0) why = std::string("the peer is a ") + pv + " card";
+    else if (nvChain.size() != 2) why = "this card is not on a CPU root port";
+    else if (!cpuPort) why = "a slot below 16 GT/s (this card's " + std::to_string((int)nvGts) + ", the AMD card's " +
+                             std::to_string((int)amdGts) + ")";
+    else if (!(n2b = vram_lane(c, laneBytes, &fd, err))) why = "its VRAM lane: " + err;
+    if (n2b) {
+      msg_send(c->sock, fd, "LANE n2b vram %llu %llu", (unsigned long long)laneBytes, (unsigned long long)vramKb);
+      close(fd);
+      std::string r;
+      if (!msg_recv(c->sock, r)) return fail(ncclSystemError, "bootstrap: peer gone while mapping the second lane");
+      if (r == "N2B ok") {
+        c->send2 = {n2b, dataBytes};
+        c->n2aVramMin = vramKb << 10;
+      } else {
+        why = "the peer could not map it (" + r + ")";
+      }
+    } else {
+      msg_send(c->sock, -1, "N2B none");
+    }
+    if (!c->n2aVramMin && (dbg() || (n2aAuto && vramKb && strcmp(pv, "amd") == 0 && cpuPort)))
+      logf("one NVIDIA -> AMD lane, in system RAM: %s", why.c_str());
+  }
 #endif
   } else {
   char* lanes[2] = {nullptr, nullptr};
@@ -1610,6 +1682,29 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   msg_send(c->sock, -1, "MAPPED ok");
   c->recv = {lanes[0], dataBytes};  // N2A: we receive
   c->send = {lanes[1], dataBytes};  // A2N: we send
+  // the second NVIDIA -> AMD lane (the lane owner's XCCL_N2A=auto): offered, or "N2B none"
+  if (n2bKnown && c->transport == "vram" && c->n2aKind == "host") {
+    std::string m;
+    int fd = -1;
+    if (!msg_recv(c->sock, m, &fd)) return fail(ncclSystemError, "bootstrap: peer gone before the second lane");
+    unsigned long long bytes = 0, kb = 0;
+    if (fd >= 0 && sscanf(m.c_str(), "LANE n2b vram %llu %llu", &bytes, &kb) == 2 && kb) {
+      char* p = bytes >= laneBytes ? map_lane(c, "vram", fd, bytes, err) : nullptr;
+      close(fd);
+      if (p) {
+        c->recv2 = {p, dataBytes};
+        c->n2aVramMin = kb << 10;
+        msg_send(c->sock, -1, "N2B ok");
+      } else {
+        msg_send(c->sock, -1, "N2B fail %s", bytes < laneBytes ? "the lane is too small" : err.c_str());
+        logf("could not map the second NVIDIA -> AMD lane (%s): one lane, in system RAM",
+             bytes < laneBytes ? "the lane is too small" : err.c_str());
+      }
+    } else {
+      if (fd >= 0) close(fd);
+      if (m != "N2B none") msg_send(c->sock, -1, "N2B fail unexpected '%s'", m.c_str());
+    }
+  }
 #if XCCL_HIP || XCCL_SYCL
   if (vram2) c->rAckAt = (uint64_t*)(lanes[1] + dataBytes + (uint64_t)c->nc * 512);  // the NVIDIA card's lane: sAckAt
 #endif
@@ -1643,8 +1738,9 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   *c->errHost = 0;
   *c->abortHost = 0;
   memset((char*)c->errHost + 64, 0, 4096 - 64);
-  GCHECK(GPU(Malloc)((void**)&c->counters, (3 * c->nc + 1) * sizeof(uint64_t)));  // + the stopped mark + waitSend's
-  GCHECK(GPU(Memset)(c->counters, 0, (3 * c->nc + 1) * sizeof(uint64_t)));
+  // sent, received, the stopped mark, waitSend's; then sent, received, waitSend's for the second NVIDIA -> AMD lane
+  GCHECK(GPU(Malloc)((void**)&c->counters, (6 * c->nc + 1) * sizeof(uint64_t)));
+  GCHECK(GPU(Memset)(c->counters, 0, (6 * c->nc + 1) * sizeof(uint64_t)));
   GCHECK(GPU(DeviceSynchronize)());
   std::string ready;
   msg_send(c->sock, -1, "READY");
@@ -1659,12 +1755,15 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   const bool intel = strcmp(pv, "intel") == 0 || strcmp(myVendor, "intel") == 0;
   c->chunkCap = c->transport == "vram" && c->vramChunk && !intel ? std::min(c->slot, c->vramChunk) : 0;
   const std::string chunks = c->chunkCap ? ", chunks of up to " + std::to_string(c->chunkCap >> 10) + " KiB" : "";
+  const std::string n2bLine = "through host memory, calls from " + std::to_string(c->n2aVramMin >> 10) +
+                              " KiB out of the NVIDIA card's VRAM, read by the AMD card";
   logf("communicator rank %d of 2 with a %s card: %d channels x %d slots x %llu KiB%s, transport %s (AMD->NVIDIA %s; "
        "NVIDIA->AMD %s)",
        rank, pv, c->nc, kNS, (unsigned long long)(c->slot >> 10), chunks.c_str(), c->transport.c_str(),
        c->transport == "vram2" || c->transport == "vram" ? "into the NVIDIA card's VRAM" : "through host memory",
        c->n2aKind == "vram2" ? "into the receiving card's VRAM"
-       : c->n2aKind == "vram" ? "out of the NVIDIA card's VRAM, read by the AMD card" : "through host memory");
+       : c->n2aKind == "vram" ? "out of the NVIDIA card's VRAM, read by the AMD card"
+       : c->n2aVramMin ? n2bLine.c_str() : "through host memory");
   // POLLRDHUP only: data on the socket (ncclCommSplit's messages) must not wake it or be read by it
   c->wakeFd = eventfd(0, EFD_CLOEXEC);
   if (c->wakeFd >= 0 && !getenv("XCCL_NO_WATCHER")) {
@@ -1957,6 +2056,23 @@ static ncclResult_t launch_body(ncclComm* c, const Xfer& x, gpuStream_t st) {
   p.slotBytes = c->slot;
   p.nc = c->nc;
   p.counters = c->counters;
+  p.sendCtr = 0;
+  p.recvCtr = c->nc;
+  p.progCtr = 2 * c->nc + 1;
+  if (c->n2aVramMin) {
+    // the second NVIDIA -> AMD lane for this call's NVIDIA -> AMD part when it is large enough: the NVIDIA rank sends it
+    // (send2), the AMD rank receives it (recv2), and both see the same bytes, so both pick the same lane
+    const uint64_t es = type_size(x.type);
+    if (c->send2.base && x.outCount * es >= c->n2aVramMin) {
+      p.sendBase = c->send2.base;
+      p.sendCtr = 3 * c->nc + 1;
+      p.progCtr = 5 * c->nc + 1;
+    }
+    if (c->recv2.base && x.inCount * es >= c->n2aVramMin) {
+      p.recvBase = c->recv2.base;
+      p.recvCtr = 4 * c->nc + 1;
+    }
+  }
   // Each side's own choice (the lanes, slots and flags are the same either way). Split from XCCL_SPLIT_MIN_KB (default
   // 1024) up: on an RTX 3080 behind a chipset x4 link it made 4-16 MiB all-reduces 8-12 % faster and 32-128 KiB ones
   // slower (the receiving blocks poll the link while the sending ones write). XCCL_SPLIT=0: never. An in-place call splits
