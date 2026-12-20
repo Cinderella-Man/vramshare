@@ -419,7 +419,10 @@ With FSDP2 the same is `fully_shard(..., mp_policy=MixedPrecisionPolicy(reduce_d
 less than DDP because the parameters still cross in fp32. With DDP and both cards in CPU slots at PCIe 4.0, `XCCL_N2A=auto`
 before the command sends the large transfers to the AMD card out of the NVIDIA card's memory: DDP's steps took 6 %
 less on an RTX 3090 and an RX 6800 XT, FSDP2's up to 5 % more
-([numbers](../tools/amd/nccl-bridge/README.md#two-nvidia-to-amd-lanes)).
+([numbers](../tools/amd/nccl-bridge/README.md#two-nvidia-to-amd-lanes)). With DDP and larger batches, `XCCL_CE=1 XCCL_SLOT_KB=4096`
+moves the large transfers with the cards' copy engines and leaves their compute units to the model: on the same pair
+DDP's steps took 5-9 % less with 256 and 1,024 rows per card, FSDP2's up to 12 % more
+([numbers](../tools/amd/nccl-bridge/README.md#copy-engines)); not together with `XCCL_N2A=auto`.
 
 <a id="training-a-model-too-big-for-the-nvidia-card"></a>
 **A model too big for the NVIDIA card.** [`examples/train_big.py`](../tools/amd/nccl-bridge/examples/train_big.py)

@@ -245,6 +245,59 @@ Making the Radeon poll the flags less often changed nothing. So `auto` is not th
 DDP. With the 3090 behind the chipset ([that report](ryzen9-5900x_gigabyte-x570-aorus-ultra_rx6800xt_rtx3090-chipset.md))
 `XCCL_N2A=vram` made DDP's steps 11-12 % longer (41.0-41.3 against 36.8-36.9 ms), and `auto` keeps one lane there.
 
+<a id="the-nccl-bridges-copy-engines"></a>
+**The NCCL bridge's copy engines** (2026-12-20; `XCCL_CE=1`, both sides; `amdgpu_nv_peer` loaded, the Radeon at power
+level high, the 3090 at its 250 W limit; the default `vram` route with system RAM for the 3090's data). Why: beside a
+transfer the cards' own kernels slow down. In FSDP2 training (`train_check.py`, 42 M parameters, 64 rows per card),
+traced with Nsight Systems on the 3090, its matrix multiplications took 414 and 630 us beside the transfer kernel
+against 178 and 153 us beside the copy engines (`ampere_sgemm_128x64_tn` and CUTLASS's `sgemm_128x64` nn), PyTorch's
+`split_with_sizes` copies 184 against 104 us. With `XCCL_CE=1` the 3090's copy engines move the chunks, gated by CUDA's
+stream waits on the same flags, and the Radeon's SDMA engines move them through ROCm, released by a one-thread kernel
+as the flags arrive.
+
+`xccl_test` (1,106 checks per side, 0 wrong in every run), rank 0's bus GB/s, all-reduce fp32 in place, and the time
+of a 64 MiB all-gather and send-receive:
+
+| | 4 MiB | 16 MiB | 64 MiB | 256 MiB | all-gather 64 MiB | send-receive 64 MiB |
+|---|---|---|---|---|---|---|
+| transfer kernel | 9.29 | 10.62 | 11.22 | 11.08 | 6,669 us | 5,587 us |
+| copy engines | 8.72 | 10.03 | 10.51 | 10.59 | **5,992 us** | 6,089 us |
+| the Radeon's alone | 7.06 | 8.65 | 9.29 | 10.69 | 7,033 us | 6,148 us |
+| the 3090's alone | 6.54 | 6.86 | 8.84 | 9.46 | 6,903 us | 7,117 us |
+
+Each call launched with four matmuls of 2048 x 2048 on both cards (FSDP2's all-gather and reduce-scatter of 33.5 MB,
+DDP's all-reduce), ms, two runs agreeing within 0.1: all-gather **4.88** against 5.86 with the kernel, reduce-scatter
+**4.94** against 5.92, all-reduce **4.88** against 5.73; alone 3.05 against 3.38, 3.14 against 3.41, 3.15 against
+3.17. With one side's copy engines alone, 5.6-6.3 (the call ends when the side still on its kernel does).
+
+Training, median step on the 3090 in ms with 4 MiB slots (`XCCL_SLOT_KB=4096`), two runs each in turn; the parameters
+equal on both cards in every run:
+
+| Rows per card | | transfer kernel | copy engines | the Radeon's alone | the 3090's alone |
+|---|---|---|---|---|---|
+| 64 | DDP | 23.81 / 23.80 | 23.84 / 23.81 | | |
+| 64 | FSDP2 | 30.19 / 30.07 | 33.88 / 33.72 | | |
+| 256 | DDP | 26.63 / 26.12 | **24.97 / 24.95** | 27.38 / 27.85 | 31.97 / 31.53 |
+| 256 | FSDP2 | 30.40 / 31.14 | 33.59 / 33.83 | 43.31 / 42.94 | 36.71 / 37.56 |
+| 1024 | DDP | 37.91 / 37.97 | **34.23 / 34.75** | 37.77 / 37.85 | 42.69 / 42.24 |
+| 1024 | FSDP2 | 39.19 / 39.41 | 38.73 / 39.60 | 49.41 / 49.15 | 43.64 / 43.55 |
+
+In an earlier set the same DDP steps took 24.85 / 24.81 against 27.57 / 26.31 (256 rows) and 34.46 / 34.87 against
+38.88 / 37.33 (1,024). With 1 MiB slots the copy engines' DDP steps were 2-5 % longer than with 4 MiB ones, FSDP2's the
+same. FSDP2 here is the link's job: 240 MiB cross each way per step (4 all-gathers of 33.5 MB and 4 of 8.4 MB, 2
+reduce-scatters of each), and the 3090's copy engine wrote them into system RAM at 10.4 GB/s (3,921 copies of 1 MiB at
+101 us), about 24 ms of each 34 ms step. Alone it writes system RAM at 13.0 GB/s; with the reverse direction busy, 10.9
+(1 MiB pieces) and 11.2 (4 MiB), on one copy stream or three alike, while the kernel's stores fell to 7.4. The rest of
+FSDP2's loss is each call's start and end with large chunks. With `XCCL_N2A=auto` on top (the Radeon's copy engines
+reading the 3090's memory) DDP took 27.3-28.3 ms (64 and 256 rows), FSDP2 34.5-35.0: 14-15 % and 3 % longer than the copy engines
+over system RAM.
+
+The first version hung on the 3090 when its peer was gone (`abort_test`: exit, timeout, abort): CUDA loads a kernel
+at its first launch and that load waited for the copies, which waited for the peer, and the release of the copies
+waited for the load. The library now loads its kernels when the communicator starts. A communicator aborted after
+the 3090's copy-engine calls still keeps 20 MiB of its memory until the process ends (`abort_test reinit`: 23,738 to
+23,638 MiB free over five rounds; without copy engines, or over system RAM, 23,758 every round).
+
 **On the way:** the first boot after the card moved failed in amdgpu ("Failed to process memory training", the
 card's memory training timed out); reseating its two 8-pin power cables fixed it. The bench script started ComfyUI
 with `--default-device`, which rewrites `CUDA_VISIBLE_DEVICES` to every card: ComfyUI's own `--cuda-device` hid the

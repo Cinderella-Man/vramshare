@@ -30,6 +30,11 @@
 // VRAMShare (vram), or auto: system RAM, and with an AMD peer, the NVIDIA card on a CPU root port and both slots at
 // 16 GT/s or more a second lane in the NVIDIA card's VRAM for calls whose NVIDIA -> AMD part is XCCL_N2A_VRAM_KB
 // (1024) or more (0: one lane).
+// XCCL_CE=1 on either rank (0 on either: off; CUDA and HIP): calls of XCCL_CE_MIN_KB (4096) or more move their chunks
+// with both cards' copy engines instead of the transfer kernel, so they leave the compute units to the program's
+// kernels beside them (launch_ce); not for calls in graphs. XCCL_CE_HERE=0 (or the other side's vendor): this side's
+// part with the kernel; XCCL_CE_ENGINES=s,r (AMD: the SDMA engines), XCCL_CE_CHECK=1 (AMD: protocol check),
+// XCCL_CE_FLUSH=0 (NVIDIA: receive waits without the flush).
 // Test mode: XCCL_ROLE=peer on the second rank of a CUDA build makes a second NVIDIA card play the AMD rank's part
 // (rank 0's VRAM lane mapped through VRAMShare, or host lanes), so the protocol runs on two NVIDIA cards. Build flags for comparisons: -DXCCL_NOVEC (copy loops
 // element by element), -DXCCL_TEST_OLD_ORDERING (the stream ordering that broke graph capture).
@@ -65,6 +70,8 @@
 #define XCCL_SYCL 0
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include <hsa/hsa.h>
+#include <hsa/hsa_ext_amd.h>
 
 #include "kfd_direct.h"
 typedef hipStream_t gpuStream_t;
@@ -87,6 +94,7 @@ typedef syclStream_t gpuStream_t;
 #define XCCL_CUDA 1
 #define XCCL_HIP 0
 #define XCCL_SYCL 0
+#include <cuda.h>  // stream memory operations (the copy engines, XCCL_CE)
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <vulkan/vulkan.h>
@@ -135,6 +143,7 @@ static ncclResult_t fail(ncclResult_t r, const char* fmt, ...) {
 struct Lane {          // one direction; the same layout on both ranks
   char* base;          // this GPU's pointer to it
   uint64_t dataBytes;  // NC * NS * SLOT
+  char* ce = nullptr;  // XCCL_CE: the lane as this card's copy engines and stream waits address it (null: they can't)
 };
 static constexpr int kNS = 2;
 // Each flag in its own 256 bytes: the sender writes `ready`, the receiver writes `ack`, never in one cache line.
@@ -387,6 +396,203 @@ __device__ inline void recv_chunk(T* dst, const T* slot, const T* loc, uint64_t 
     for (uint64_t i = done + threadIdx.x; i < n; i += blockDim.x) dst[i] = ld_peer(&slot[i]);
   }
 }
+
+#if !XCCL_SYCL
+// ---------------------------------------------------------------- the copy engines (XCCL_CE)
+// A reduction's last step after the copy engines brought the peer's data into a scratch buffer: dst = loc combined
+// with it, recv_chunk's arithmetic, so both cards' results stay bit-identical whichever way each side moved its data.
+template <class T>
+__global__ void ce_reduce_kernel(T* dst, const T* loc, const T* peer, size_t n, int op, int avg) {
+  const typename Arith<T>::A s0 = 0;
+  for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x)
+    dst[i] = recv_one<T>(peer[i], loc, i, 0, s0, op, avg);
+}
+// The device's counters after a call the copy engines moved (the next call may be the kernel's, which reads them)
+struct CeCounters { uint64_t v[128]; int n, sOff, rOff; };
+__global__ void ce_counters_kernel(uint64_t* ctr, CeCounters s) {
+  const int i = threadIdx.x;
+  if (i < s.n) { ctr[s.sOff + i] = s.v[i]; ctr[s.rOff + i] = s.v[64 + i]; }
+}
+// CUDA loads a kernel at its first launch (lazy loading, the default since CUDA 12.2), and a load may wait for the
+// whole context: the first copy-engine call whose peer never came would hold up the load of its own reduction, and the
+// load the CUDA calls that release it (ce_release; seen as rank 0 of abort_test hanging, 2026-12-20). Loaded at setup.
+static void ce_preload() {
+  GPU(FuncAttributes) a;
+  for (const void* f : {(const void*)ce_counters_kernel, (const void*)ce_reduce_kernel<int8_t>,
+                        (const void*)ce_reduce_kernel<uint8_t>, (const void*)ce_reduce_kernel<int32_t>,
+                        (const void*)ce_reduce_kernel<uint32_t>, (const void*)ce_reduce_kernel<int64_t>,
+                        (const void*)ce_reduce_kernel<uint64_t>, (const void*)ce_reduce_kernel<__half>,
+                        (const void*)ce_reduce_kernel<float>, (const void*)ce_reduce_kernel<double>,
+                        (const void*)ce_reduce_kernel<bf16>})
+    (void)GPU(FuncGetAttributes)(&a, f);
+  (void)GPU(GetLastError)();
+}
+#if XCCL_CUDA
+// flush: the data a peer wrote into this card's memory before the flag is visible to the copies after the wait
+// (CU_STREAM_WAIT_VALUE_FLUSH, where the card can: CU_DEVICE_ATTRIBUTE_CAN_FLUSH_REMOTE_WRITES)
+static bool ce_wait(gpuStream_t s, const void* p, uint64_t v, bool flush = false) {
+  return cuStreamWaitValue64((CUstream)s, (CUdeviceptr)p, v, CU_STREAM_WAIT_VALUE_GEQ | (flush ? CU_STREAM_WAIT_VALUE_FLUSH : 0)) == CUDA_SUCCESS;
+}
+static bool ce_write(gpuStream_t s, const void* p, uint64_t v) {
+  return cuStreamWriteValue64((CUstream)s, (CUdeviceptr)p, v, CU_STREAM_WRITE_VALUE_DEFAULT) == CUDA_SUCCESS;
+}
+// in errHost's 8 KiB, after the flags and the kernel's diagnosis (64 + 4 words for each of up to 128 blocks): the last
+// copy-engine call that started, the last that ended
+static constexpr size_t kCeMarks = 4608;
+static bool ce_supported(int dev) {
+  CUdevice d;
+  int v = 0;
+  return cuDeviceGet(&d, dev) == CUDA_SUCCESS &&
+         cuDeviceGetAttribute(&v, CU_DEVICE_ATTRIBUTE_CAN_USE_64_BIT_STREAM_MEM_OPS, d) == CUDA_SUCCESS && v;
+}
+#else
+// HIP: ROCr's SDMA copies (hsa_amd_memory_async_copy_on_engine, forced onto the copy engines) take the lanes' KFD
+// addresses; each waits for its own signal in a ring of kCeRing (gate) and counts another down when it ends (done).
+// ce_waiter, one wave on the call's stream, opens a send's gate once the peer acknowledged the slot's previous chunk
+// and a receive's once the peer's chunk is in the slot, and raises the ready / acknowledgement flag once the copy is
+// done, then sets both signals back to 1 for the ring's next round. A one-wave kernel spinning on a stream held up
+// none of 8 other streams, the blocking ones or the null stream (RX 6800 XT, 2026-12-20). Writing the flags from the
+// waiter, not with an 8-byte SDMA copy after each chunk, saves the copy engine about 7 us a chunk (1 MiB chains: 13.0
+// against 11.9 GB/s).
+static constexpr uint64_t kCeRing = 4096;
+struct CeWait {
+  char* sBase;
+  char* rBase;
+  uint64_t dataBytes;
+  uint64_t* sAckAt;
+  uint64_t* rAckAt;
+  uint64_t nOut, nIn;     // the copies queued: sends, receives
+  int64_t** gate;         // the ring's signal values (device array of addresses)
+  int64_t** done;
+  uint64_t gS, gR;        // the call's first ring entries for its sends and for its receives
+  uint64_t timeout;       // now_ticks() units without progress
+  int* errFlag;
+  uint64_t* diag;
+  volatile int* abortFlag;
+  uint64_t* counters;     // the stopped mark: counters[2 * nc]
+  uint64_t* seqDone;      // host-coherent: this call's number once the waiter ends
+  uint64_t seq;
+  uint64_t* chk;          // XCCL_CE_CHECK=1: [0] protocol slips seen, [1..4] the first (kind, channel, step, value)
+  int nc;
+  int drain;              // the host could not queue every copy: open the queued ones, wait for them, raise no flag
+  uint64_t sStep[64], rStep[64];  // each channel's step counters before this call
+};
+__device__ inline uint64_t* ce_sig(int64_t** v, uint64_t i) { return (uint64_t*)v[i & (kCeRing - 1)]; }
+// XCCL_CE_CHECK: a flag value the protocol rules out (the peer can be at most kNS steps ahead of our acknowledgement,
+// and can't acknowledge a chunk we haven't flagged)
+__device__ inline void ce_slip(uint64_t* chk, uint64_t kind, uint64_t ch, uint64_t step, uint64_t v) {
+  if (!chk) return;
+  if (__hip_atomic_fetch_add(chk, 1ull, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_SYSTEM) == 0) {
+    chk[1] = kind; chk[2] = ch; chk[3] = step; chk[4] = v;
+  }
+}
+__global__ void __launch_bounds__(64) ce_waiter(CeWait w) {
+  if (threadIdx.x != 0) return;
+  const int nc = w.nc;
+  uint64_t sg = 0, sd = 0, rg = 0, rd = 0;  // gates opened and flags raised, for the sends and the receives
+  // a stopped communicator (an earlier call timed out or lost its peer): its counters are stale, the copies run empty
+  bool stop = w.drain || ld_vol(w.counters + 2 * nc) != 0, report = false, abortSeen = false;
+  uint64_t t0 = now_ticks();
+  while (!stop && (sd < w.nOut || rd < w.nIn)) {
+    bool prog = false;
+    if (sg < w.nOut) {
+      const uint64_t ch = sg % nc, step = w.sStep[ch] + sg / nc;
+      uint64_t* ack = w.sAckAt ? w.sAckAt + 64 * ch : lane_ack(w.sBase, w.dataBytes, (int)ch);
+      const uint64_t a = ld_acq(ack);
+      if (step < (uint64_t)kNS || a >= step + 1 - kNS) {
+        if (a > step) ce_slip(w.chk, 1, ch, step, a);  // acknowledged before we flagged it
+        st_rel(ce_sig(w.gate, w.gS + sg), 0);
+        sg++;
+        prog = true;
+      }
+    }
+    if (sd < sg && ld_acq(ce_sig(w.done, w.gS + sd)) == 0) {
+      const uint64_t ch = sd % nc, step = w.sStep[ch] + sd / nc;
+      if (w.chk) {
+        const uint64_t a = ld_acq(w.sAckAt ? w.sAckAt + 64 * ch : lane_ack(w.sBase, w.dataBytes, (int)ch));
+        if (a > step) ce_slip(w.chk, 2, ch, step, a);
+      }
+      __threadfence_system();
+      st_rel(lane_ready(w.sBase, w.dataBytes, (int)ch), step + 1);
+      st_rel(ce_sig(w.done, w.gS + sd), 1);
+      st_rel(ce_sig(w.gate, w.gS + sd), 1);
+      sd++;
+      prog = true;
+    }
+    if (rg < w.nIn) {
+      const uint64_t ch = rg % nc, step = w.rStep[ch] + rg / nc;
+      const uint64_t r = ld_acq(lane_ready(w.rBase, w.dataBytes, (int)ch));
+      if (r >= step + 1) {
+        if (r > step + kNS) ce_slip(w.chk, 3, ch, step, r);  // the peer wrote this slot again before we read it
+        st_rel(ce_sig(w.gate, w.gR + rg), 0);
+        rg++;
+        prog = true;
+      }
+    }
+    if (rd < rg && ld_acq(ce_sig(w.done, w.gR + rd)) == 0) {
+      const uint64_t ch = rd % nc, step = w.rStep[ch] + rd / nc;
+      if (w.chk) {
+        const uint64_t r = ld_acq(lane_ready(w.rBase, w.dataBytes, (int)ch));
+        if (r > step + kNS) ce_slip(w.chk, 4, ch, step, r);  // ... while we read it
+      }
+      st_rel(w.rAckAt ? w.rAckAt + 64 * ch : lane_ack(w.rBase, w.dataBytes, (int)ch), step + 1);
+      st_rel(ce_sig(w.done, w.gR + rd), 1);
+      st_rel(ce_sig(w.gate, w.gR + rd), 1);
+      rd++;
+      prog = true;
+    }
+    if (prog) {
+      t0 = now_ticks();
+      continue;
+    }
+    // Nothing moved. An abort (or the peer gone) stops a gate that waits for the peer, after one more look (a peer
+    // that finished and left wrote its flags before the abort flag went up); copies still running end by themselves.
+    // A timeout counts from the last progress.
+    const bool waitsPeer = sg < w.nOut || rg < w.nIn;
+    if (waitsPeer && (ld_flag(w.abortFlag) || now_ticks() - t0 > w.timeout)) {
+      if (!abortSeen) {
+        abortSeen = true;
+        continue;
+      }
+      stop = report = true;
+      break;
+    }
+    __builtin_amdgcn_s_sleep(2);
+  }
+  if (stop) {
+    if (report) {  // where it waited, as the kernel says it (report_stop); later calls of the communicator stop
+      const bool s = sg < w.nOut;
+      const uint64_t i = s ? sg : rg, ch = i % nc, step = (s ? w.sStep[ch] : w.rStep[ch]) + i / nc;
+      uint64_t* f = s ? (w.sAckAt ? w.sAckAt + 64 * ch : lane_ack(w.sBase, w.dataBytes, (int)ch))
+                      : lane_ready(w.rBase, w.dataBytes, (int)ch);
+      w.diag[0] = s ? 1 : 2;
+      w.diag[1] = ch;
+      w.diag[2] = s ? step + 1 - kNS : step + 1;
+      w.diag[3] = ld_acq(f);
+      __threadfence_system();
+      *w.errFlag = 1;
+      w.counters[2 * nc] = 1;
+    }
+    // every gate left opens and every queued copy runs to its end (into lanes that stay mapped, or this call's own
+    // buffers: the call failed), so the engines' queues move on; then the signals go back to 1
+    for (; sd < w.nOut; sd++) {
+      if (sd >= sg) st_rel(ce_sig(w.gate, w.gS + sd), 0);
+      while (ld_acq(ce_sig(w.done, w.gS + sd)) != 0) __builtin_amdgcn_s_sleep(2);
+      st_rel(ce_sig(w.done, w.gS + sd), 1);
+      st_rel(ce_sig(w.gate, w.gS + sd), 1);
+    }
+    for (; rd < w.nIn; rd++) {
+      if (rd >= rg) st_rel(ce_sig(w.gate, w.gR + rd), 0);
+      while (ld_acq(ce_sig(w.done, w.gR + rd)) != 0) __builtin_amdgcn_s_sleep(2);
+      st_rel(ce_sig(w.done, w.gR + rd), 1);
+      st_rel(ce_sig(w.gate, w.gR + rd), 1);
+    }
+  }
+  __threadfence_system();
+  st_rel(w.seqDone, w.seq);
+}
+#endif
+#endif
 
 struct Params {
   // outgoing: `outCount` elements from `outSrc`, scaled by `scale` first when hasScale
@@ -770,6 +976,41 @@ struct ncclComm {
   // smaller ones keep the lane in system RAM. 0: one lane.
   Lane send2{}, recv2{};
   uint64_t n2aVramMin = 0;
+  // XCCL_CE=1, the copy engines: a call of ceMin bytes or more moves its chunks with the card's DMA engines
+  // (launch_ce) on the same flags and slots as the transfer kernel's, so the peer runs either. The kernel's blocks
+  // stay on the card while they wait for the link: beside 4 matmuls they took the matmuls 15-61 % longer on an RTX 3090
+  // (4-18 blocks, even blocks that only wait), and an RX 6800 XT's compute units 33-52 % with their own PCIe traffic;
+  // copy-engine copies 0-9 % (2026-12-20). CUDA: stream waits and writes on the flags, copies on two streams. HIP: its
+  // stream waits and copies take only HIP's own memory (not the KFD mappings of the lanes), and the RX 6800 XT has no
+  // AQL barrier-value packet, so ROCr's SDMA copies wait for per-chunk signals that a one-wave kernel on the call's
+  // stream (ce_waiter) releases as the flags allow, and that kernel raises the flags as the copies end.
+  bool ceWant = false, ceOn = false, ceBroken = false;
+  bool ceChunks = false;  // both ranks agreed (hello): calls of ceMin bytes or more get whole-slot chunks on every route
+  uint64_t ceMin = 0;
+  gpuStream_t ceS = nullptr, ceR = nullptr;  // CUDA: the sends and the receives each on its own stream
+  GPU(Event_t) ceFork = nullptr, ceSDone = nullptr, ceRDone = nullptr;
+  void* ceTmp = nullptr;  // a reduction's incoming data, combined with the local data by ce_reduce_kernel
+  size_t ceTmpBytes = 0;
+  std::vector<uint64_t> hostCtr;  // the counters as the host knows them: every call adds its chunks (ce_count)
+#if XCCL_CUDA
+  gpuStream_t ceRel = nullptr;  // releases the stream waits of a stopped call (ce_release)
+  bool ceFlush = false;         // receive waits flush the peer's writes (ce_wait)
+  uint64_t ceIssued = 0;        // copy-engine calls issued; each writes its number at its start and end (ceMarks)
+  uint64_t ceWatchSeq = 0;      // the watcher's timeout: the call it saw started and not done, since when
+  std::chrono::steady_clock::time_point ceWatchSince{};
+#elif XCCL_HIP
+  hsa_agent_t ceAgent{0};
+  uint32_t ceEngS = 0, ceEngR = 0;            // ROCr SDMA engine ids (hsa_amd_sdma_engine_id_t) for sends and receives
+  std::vector<hsa_signal_t> ceGate, ceDone;   // the ring of per-chunk signals (kCeRing each)
+  int64_t** ceGateV = nullptr;                // their values' addresses, device memory (for ce_waiter)
+  int64_t** ceDoneV = nullptr;
+  uint64_t ceHead = 0;                        // the ring's next entry, counted from the start (never wraps)
+  std::vector<std::pair<uint64_t, uint64_t>> ceUse;  // calls in flight: (call number, first entry)
+  uint64_t ceIssued = 0;                      // copy-engine calls issued
+  uint64_t* ceSeqDone = nullptr;              // host-coherent: the last call whose waiter ended
+  uint64_t* ceChk = nullptr;                  // XCCL_CE_CHECK=1: host-coherent, CeWait::chk
+  uint64_t ceChkSeen = 0;
+#endif
   uint64_t* counters = nullptr;  // device
   int* errHost = nullptr;        // host-mapped
   int* errDev = nullptr;
@@ -825,13 +1066,17 @@ static void report_stop(ncclComm* c) {
   // where each stopped block waited (the kernel writes it before the flag)
   const volatile uint64_t* d = (const volatile uint64_t*)((char*)c->errHost + 64);
   static const char* what[] = {"", "sending: the peer's acknowledgement", "receiving: the peer's data",
-                               "receiving in place: this card's sending block"};
+                               "receiving in place: this card's sending block", ""};
   int shown = 0, more = 0;
   for (int b = 0; b < 2 * c->nc && b < 120; b++) {
-    if (d[4 * b] < 1 || d[4 * b] > 3) continue;
+    if (d[4 * b] < 1 || d[4 * b] > 4) continue;
     if (shown++ >= 4) { more++; continue; }
-    logf("  block %d, channel %llu, %s: waited for %llu, read %llu", b, (unsigned long long)d[4 * b + 1],
-         what[d[4 * b]], (unsigned long long)d[4 * b + 2], (unsigned long long)d[4 * b + 3]);
+    if (d[4 * b] == 4)  // the watcher, for a copy-engine call (CUDA's stream waits can't say where)
+      logf("  copy-engine call %llu waited for the peer (the last call that ended: %llu)", (unsigned long long)d[4 * b + 2],
+           (unsigned long long)d[4 * b + 3]);
+    else
+      logf("  block %d, channel %llu, %s: waited for %llu, read %llu", b, (unsigned long long)d[4 * b + 1],
+           what[d[4 * b]], (unsigned long long)d[4 * b + 2], (unsigned long long)d[4 * b + 3]);
   }
   if (more) logf("  and %d more blocks", more);
 }
@@ -1213,6 +1458,144 @@ static char* map_lane(ncclComm* c, const std::string& kind, int fd, uint64_t byt
 }
 #endif
 
+#if !XCCL_SYCL
+// XCCL_CE: a lane as the copy engines address it: the kernel's own address. CUDA: host lanes registered with CUDA,
+// VRAM lanes CUDA's own or imported; HIP: KFD's mappings, which ROCr's SDMA copies take (HIP's own copies don't).
+static char* ce_of(ncclComm* c, char* base) {
+  (void)c;
+  return base;
+}
+#if XCCL_HIP
+// XCCL_CE on the AMD side: ROCr's agent for this card, two copy engines, the ring of signals, the waiter's stream.
+// "" when ready, else why not.
+struct CeFind {
+  uint32_t bdf, dom;
+  hsa_agent_t a;
+};
+static hsa_status_t ce_find_agent(hsa_agent_t a, void* v) {
+  CeFind* f = (CeFind*)v;
+  hsa_device_type_t t;
+  uint32_t bdf = 0, dom = 0;
+  if (hsa_agent_get_info(a, HSA_AGENT_INFO_DEVICE, &t) != HSA_STATUS_SUCCESS || t != HSA_DEVICE_TYPE_GPU) return HSA_STATUS_SUCCESS;
+  if (hsa_agent_get_info(a, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_BDFID, &bdf) != HSA_STATUS_SUCCESS) return HSA_STATUS_SUCCESS;
+  if (hsa_agent_get_info(a, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_DOMAIN, &dom) != HSA_STATUS_SUCCESS) dom = 0;
+  if (bdf == f->bdf && dom == f->dom && !f->a.handle) f->a = a;
+  return HSA_STATUS_SUCCESS;
+}
+static std::string ce_rocr_init(ncclComm* c) {
+  int bus = 0, devn = 0, dom = 0;
+  if (hipDeviceGetAttribute(&bus, hipDeviceAttributePciBusId, c->dev) != hipSuccess ||
+      hipDeviceGetAttribute(&devn, hipDeviceAttributePciDeviceId, c->dev) != hipSuccess)
+    return "HIP can't say the card's PCI address";
+  if (hipDeviceGetAttribute(&dom, hipDeviceAttributePciDomainId, c->dev) != hipSuccess) dom = 0;
+  CeFind f{(uint32_t)(bus << 8 | devn << 3), (uint32_t)dom, {0}};
+  hsa_iterate_agents(ce_find_agent, &f);
+  if (!f.a.handle) return "ROCr has no agent at this card's PCI address";
+  c->ceAgent = f.a;
+  // Engine 0 carries HIP's own copies (a waiting chain there held hipMemcpy until it timed out; engines 1-3 left it
+  // alone, RX 6800 XT, 2026-12-20): the two highest others, sends on the first. XCCL_CE_ENGINES=s,r: others (0-31).
+  uint32_t mask = 0;
+  if (hsa_amd_memory_copy_engine_status(f.a, f.a, &mask) != HSA_STATUS_SUCCESS) return "ROCr can't list this card's copy engines";
+  uint32_t e[2] = {0, 0};
+  int n = 0;
+  for (int b = 31; b >= 1 && n < 2; b--)
+    if (mask & (1u << b)) e[n++] = 1u << b;
+  if (const char* ov = getenv("XCCL_CE_ENGINES")) {
+    int a = -1, b = -1;
+    if (sscanf(ov, "%d,%d", &a, &b) == 2 && a >= 0 && a < 32 && b >= 0 && b < 32) { e[0] = 1u << a; e[1] = 1u << b; n = 2; }
+  }
+  if (!n) return "no copy engine apart from the one HIP's own copies use";
+  c->ceEngS = e[0];
+  c->ceEngR = n > 1 ? e[1] : e[0];
+  c->ceGate.resize(kCeRing);
+  c->ceDone.resize(kCeRing);
+  std::vector<int64_t*> gv(kCeRing), dv(kCeRing);
+  for (uint64_t i = 0; i < kCeRing; i++) {
+    // GPU-only: no interrupt when they change (1 MiB chains 11.9 against 11.1 GB/s). A signal's value is 8 bytes into
+    // the amd_signal_t its handle points at (hsa_amd_signal_value_pointer refused these with 0x1001, ROCm 7).
+    if (hsa_amd_signal_create(1, 0, nullptr, HSA_AMD_SIGNAL_AMD_GPU_ONLY, &c->ceGate[i]) != HSA_STATUS_SUCCESS ||
+        hsa_amd_signal_create(1, 0, nullptr, HSA_AMD_SIGNAL_AMD_GPU_ONLY, &c->ceDone[i]) != HSA_STATUS_SUCCESS) {
+      c->ceGate.resize(i);
+      c->ceDone.resize(i);
+      return "ROCr could not make the copy engines' signals";
+    }
+    gv[i] = (int64_t*)(c->ceGate[i].handle + 8);
+    dv[i] = (int64_t*)(c->ceDone[i].handle + 8);
+  }
+  if (hipMalloc((void**)&c->ceGateV, kCeRing * sizeof(void*)) != hipSuccess ||
+      hipMalloc((void**)&c->ceDoneV, kCeRing * sizeof(void*)) != hipSuccess ||
+      hipMemcpy(c->ceGateV, gv.data(), kCeRing * sizeof(void*), hipMemcpyHostToDevice) != hipSuccess ||
+      hipMemcpy(c->ceDoneV, dv.data(), kCeRing * sizeof(void*), hipMemcpyHostToDevice) != hipSuccess ||
+      hipHostMalloc((void**)&c->ceSeqDone, 64, hipHostMallocCoherent) != hipSuccess) {
+    (void)hipGetLastError();
+    return "HIP could not set up the waiter";
+  }
+  *c->ceSeqDone = 0;
+  if (getenv("XCCL_CE_CHECK") && atoi(getenv("XCCL_CE_CHECK"))) {
+    if (hipHostMalloc((void**)&c->ceChk, 64, hipHostMallocCoherent) != hipSuccess) return "HIP could not set up XCCL_CE_CHECK";
+    memset(c->ceChk, 0, 64);
+  }
+  return "";
+}
+// The host opens the gates of queued copies itself and waits for them (the waiter could not be launched)
+static void ce_host_drain(ncclComm* c, uint64_t g, uint64_t n) {
+  for (uint64_t i = 0; i < n; i++) hsa_signal_store_screlease(c->ceGate[(g + i) & (kCeRing - 1)], 0);
+  for (uint64_t i = 0; i < n; i++) {
+    hsa_signal_t d = c->ceDone[(g + i) & (kCeRing - 1)];
+    while (hsa_signal_wait_scacquire(d, HSA_SIGNAL_CONDITION_LT, 1, UINT64_MAX, HSA_WAIT_STATE_ACTIVE) >= 1) {}
+    hsa_signal_store_screlease(d, 1);
+    hsa_signal_store_screlease(c->ceGate[(g + i) & (kCeRing - 1)], 1);
+  }
+}
+#endif
+#if XCCL_CUDA
+// A stream wait has no timeout and no abort: a copy-engine call whose peer stopped (exited, aborted, or never called)
+// would wait for good. To stop it, every flag this side's copy-engine streams wait on (the acknowledgements of its
+// sends, the ready flags of its receives: flags only the peer writes and only this side reads) is written past any step
+// from another stream, again until the streams are through (a late write of the peer's could lower one); their copies
+// then run on whatever the slots hold (the call failed) and the stopped mark stops kernel calls queued behind.
+static void ce_release(ncclComm* c) {
+  if (!c->ceOn || !c->ceRel || !c->ceIssued) return;
+  const uint64_t big = 1ull << 62;
+  (void)ce_write(c->ceRel, c->counters + 2 * c->nc, 1);
+  auto all = [&] {
+    for (const Lane* l : {&c->send, &c->send2}) {
+      if (!l->ce) continue;
+      for (int ch = 0; ch < c->nc; ch++) {
+        (void)ce_write(c->ceRel, lane_ack(l->ce, l->dataBytes, ch), big);
+        if (c->sAckAt) (void)ce_write(c->ceRel, c->sAckAt + 64 * ch, big);
+      }
+    }
+    for (const Lane* l : {&c->recv, &c->recv2})
+      if (l->ce)
+        for (int ch = 0; ch < c->nc; ch++) (void)ce_write(c->ceRel, lane_ready(l->ce, l->dataBytes, ch), big);
+  };
+  for (int i = 0; i < 5000; i++) {  // 5 s at most: the copies left take milliseconds once nothing waits
+    if (i % 100 == 0) all();          // again every 0.1 s, not every ms: writes the stream can't run yet pile up
+    if (cudaEventQuery(c->ceSDone) != cudaErrorNotReady && cudaEventQuery(c->ceRDone) != cudaErrorNotReady) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  (void)cudaGetLastError();
+}
+// The watcher, once a second: a copy-engine call that started (its stream reached it) and has not ended for
+// XCCL_TIMEOUT stops as a kernel would: the error flag, where it waited (report_stop), released waits.
+static void ce_watch(ncclComm* c) {
+  if (!c->ceOn || c->timeout == UINT64_MAX) return;
+  const volatile uint64_t* m = (const volatile uint64_t*)((char*)c->errHost + kCeMarks);
+  const uint64_t started = m[0], ended = m[1];
+  const auto now = std::chrono::steady_clock::now();
+  if (ended >= started) { c->ceWatchSeq = 0; return; }
+  if (c->ceWatchSeq != started) { c->ceWatchSeq = started; c->ceWatchSince = now; return; }
+  if ((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(now - c->ceWatchSince).count() < c->timeout) return;
+  if (__atomic_load_n(c->errHost, __ATOMIC_ACQUIRE)) return;  // stopped already
+  volatile uint64_t* d = (volatile uint64_t*)((char*)c->errHost + 64);
+  d[0] = 4; d[1] = 0; d[2] = started; d[3] = ended;
+  __atomic_store_n(c->errHost, 1, __ATOMIC_RELEASE);
+  ce_release(c);
+}
+#endif
+#endif
+
 // A communicator of one rank (PyTorch makes them for a size-1 dimension of a device mesh, and ncclCommSplit gives one to
 // a rank whose color nobody else has): no peer, no lanes; each call does only its local part (launch_single).
 static ncclResult_t comm_init_single(ncclComm_t* out) {
@@ -1297,21 +1680,28 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   const std::string myBus = my_pci_bus(c->dev);
   const unsigned long long myVramChunk = env_u64("XCCL_VRAM_CHUNK_KB", 128);
   // 9th field: 1, this build knows the second NVIDIA -> AMD lane (an older one sends 8 fields and reads 8)
-  if (!msg_send(c->sock, -1, "HELLO %s %d %d %llu %s %llu %s %llu 1", myVendor, myNcSet, myNcSuggest,
-                (unsigned long long)env_u64("XCCL_SLOT_KB", 1024), tr, myMinSet, myBus.c_str(), myVramChunk))
+  // 10th and 11th fields: XCCL_CE (0 off, 1 on, 2 unset) and XCCL_CE_MIN_KB (builds before 2026-12-20 neither send nor
+  // read them: sscanf stops at their format's end)
+  const char* ceEnv = getenv("XCCL_CE");
+  const int myCeWish = !ceEnv || !*ceEnv ? 2 : atoi(ceEnv) != 0 ? 1 : 0;
+  const unsigned long long myCeKB = env_u64("XCCL_CE_MIN_KB", 4096);
+  if (!msg_send(c->sock, -1, "HELLO %s %d %d %llu %s %llu %s %llu 1 %d %llu", myVendor, myNcSet, myNcSuggest,
+                (unsigned long long)env_u64("XCCL_SLOT_KB", 1024), tr, myMinSet, myBus.c_str(), myVramChunk, myCeWish,
+                myCeKB))
     return fail(ncclSystemError, "bootstrap send");
   std::string hello;
   if (!msg_recv(c->sock, hello)) return fail(ncclSystemError, "bootstrap: peer gone");
   char pv[16], ptr[16];
   int pncSet = 0, pncSuggest = 8;
-  unsigned long long pslot, pminSet = 0, pvramChunk = 0, pn2b = 0;
+  unsigned long long pslot, pminSet = 0, pvramChunk = 0, pn2b = 0, pceKB = 0;
+  int pceWish = 2;
   char pbus[64] = "-";  // the peer's PCI address (a build from before 2026-12-09 doesn't send it: 6 fields)
   // 8th field: the peer's XCCL_VRAM_CHUNK_KB (a build from before 2026-12-20 neither sends it nor reads it)
-  const int nf = sscanf(hello.c_str(), "HELLO %15s %d %d %llu %15s %llu %63s %llu %llu", pv, &pncSet, &pncSuggest, &pslot,
-                        ptr, &pminSet, pbus, &pvramChunk, &pn2b);
-  if (nf < 6 || nf > 9) return fail(ncclInternalError, "bad hello '%s' (the same xccl on both ranks?)", hello.c_str());
+  const int nf = sscanf(hello.c_str(), "HELLO %15s %d %d %llu %15s %llu %63s %llu %llu %d %llu", pv, &pncSet, &pncSuggest,
+                        &pslot, ptr, &pminSet, pbus, &pvramChunk, &pn2b, &pceWish, &pceKB);
+  if (nf < 6 || nf > 11) return fail(ncclInternalError, "bad hello '%s' (the same xccl on both ranks?)", hello.c_str());
   // both builds know the second NVIDIA -> AMD lane: the NVIDIA rank then always says whether it offers one
-  const bool n2bKnown = nf == 9 && pn2b == 1;
+  const bool n2bKnown = nf >= 9 && pn2b == 1;
   if (strcmp(pv, myVendor) == 0) return multi_same_vendor(c, out, rank, myVendor);  // both NVIDIA or both AMD: multi.h
   if (peerRole && strcmp(pv, "nvidia") != 0) return fail(ncclInvalidUsage, "the peer is a %s card: one rank must be the NVIDIA card that owns the lanes", pv);
   // rank 0's settings
@@ -1329,6 +1719,26 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   const uint64_t laneBytes = lane_bytes(c->nc, c->slot);
   const uint64_t dataBytes = (uint64_t)c->nc * kNS * c->slot;
   std::string err;
+#if !XCCL_SYCL
+  // The copy engines: XCCL_CE=1 on either rank turns them on for both (a launcher may pass settings to one side only),
+  // XCCL_CE=0 on either keeps both off; the size from the rank that asked (rank 0 when both did). Both then give calls
+  // of that size or more whole-slot chunks on every route (launch_t), so either side may move its part with the
+  // copy engines or with the kernel. With an older peer (no 10th field) only this side's XCCL_CE counts.
+  if (nf >= 11) {
+    const int w0 = rank == 0 ? myCeWish : pceWish, w1 = rank == 0 ? pceWish : myCeWish;
+    const unsigned long long kb0 = rank == 0 ? myCeKB : pceKB, kb1 = rank == 0 ? pceKB : myCeKB;
+    c->ceWant = w0 != 0 && w1 != 0 && (w0 == 1 || w1 == 1);
+    c->ceMin = (w0 == 1 ? kb0 : kb1) << 10;
+    c->ceChunks = c->ceWant;
+    // XCCL_CE_HERE=0 (or the other side's vendor, amd / nvidia / intel): the chunks as agreed, this side's part with
+    // the kernel (to tell which side's engines pay; a vendor name works through launchers that pass both sides alike)
+    if (const char* h = getenv("XCCL_CE_HERE"))
+      if (*h && strcmp(h, "1") && strcmp(h, GPU_VENDOR)) c->ceWant = false;
+  } else {
+    c->ceWant = myCeWish == 1;
+    c->ceMin = myCeKB << 10;
+  }
+#endif
   if (!peerRole) {
 #if XCCL_CUDA
   // lane A2N (we receive): our VRAM, or host memory. Lane N2A (we send): host memory; with vram2 the peer's VRAM,
@@ -1710,20 +2120,20 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
 #endif
   }
 #if XCCL_CUDA
-  GCHECK(cudaHostAlloc((void**)&c->errHost, 4096, cudaHostAllocMapped));  // flags, then report_stop's diagnosis
+  GCHECK(cudaHostAlloc((void**)&c->errHost, 8192, cudaHostAllocMapped));  // flags, report_stop's diagnosis, ceMarks
   GCHECK(cudaHostGetDevicePointer((void**)&c->errDev, c->errHost, 0));
   c->abortHost = c->errHost + 1;
   c->abortDev = c->errDev + 1;
   c->timeout = tmoS ? tmoS * 1000000000ull : UINT64_MAX;
 #elif XCCL_SYCL
-  GCHECK(syclHostAlloc((void**)&c->errHost, 4096));  // flags, diagnosis (USM host memory: the kernel and we see it)
+  GCHECK(syclHostAlloc((void**)&c->errHost, 8192));  // flags, diagnosis (USM host memory: the kernel and we see it)
   c->errDev = c->errHost;
   c->abortHost = c->errHost + 1;
   c->abortDev = c->errDev + 1;
   c->timeout = UINT64_MAX;                  // the kernel can't tell time here: the watcher stops a call that waits too long
   c->tmoNs = tmoS * 1000000000ull;          // 0: no limit
 #else
-  GCHECK(hipHostMalloc((void**)&c->errHost, 4096, hipHostMallocCoherent | hipHostMallocMapped));  // flags, diagnosis
+  GCHECK(hipHostMalloc((void**)&c->errHost, 8192, hipHostMallocCoherent | hipHostMallocMapped));  // flags, diagnosis
   c->errDev = c->errHost;
   c->abortHost = c->errHost + 1;
   c->abortDev = c->errDev + 1;
@@ -1741,6 +2151,44 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   // sent, received, the stopped mark, waitSend's; then sent, received, waitSend's for the second NVIDIA -> AMD lane
   GCHECK(GPU(Malloc)((void**)&c->counters, (6 * c->nc + 1) * sizeof(uint64_t)));
   GCHECK(GPU(Memset)(c->counters, 0, (6 * c->nc + 1) * sizeof(uint64_t)));
+#if !XCCL_SYCL
+  if (c->ceWant) {
+    for (Lane* l : {&c->send, &c->recv, &c->send2, &c->recv2}) l->ce = l->base ? ce_of(c, l->base) : nullptr;
+#if XCCL_CUDA
+    if (!ce_supported(c->dev)) {
+      logf("XCCL_CE: this card has no 64-bit stream waits: the transfer kernel only");
+    } else {
+      GCHECK(GPU(StreamCreateWithFlags)(&c->ceS, GPU(StreamNonBlocking)));
+      GCHECK(GPU(StreamCreateWithFlags)(&c->ceR, GPU(StreamNonBlocking)));
+      GCHECK(GPU(StreamCreateWithFlags)(&c->ceRel, GPU(StreamNonBlocking)));
+      {
+        CUdevice d;
+        int v = 0;
+        const char* f = getenv("XCCL_CE_FLUSH");
+        c->ceFlush = (!f || atoi(f)) && cuDeviceGet(&d, c->dev) == CUDA_SUCCESS &&
+                     cuDeviceGetAttribute(&v, CU_DEVICE_ATTRIBUTE_CAN_FLUSH_REMOTE_WRITES, d) == CUDA_SUCCESS && v;
+        if (dbg()) logf("XCCL_CE: receive waits %s the peer's writes", c->ceFlush ? "flush" : "can't flush");
+      }
+      GCHECK(GPU(EventCreateWithFlags)(&c->ceFork, GPU(EventDisableTiming)));
+      GCHECK(GPU(EventCreateWithFlags)(&c->ceSDone, GPU(EventDisableTiming)));
+      GCHECK(GPU(EventCreateWithFlags)(&c->ceRDone, GPU(EventDisableTiming)));
+      c->hostCtr.assign(6 * c->nc + 1, 0);
+      ce_preload();
+      c->ceOn = true;
+    }
+#else
+    const std::string why = ce_rocr_init(c);
+    if (!why.empty()) {
+      logf("XCCL_CE: %s: the transfer kernel only", why.c_str());
+    } else {
+      c->hostCtr.assign(6 * c->nc + 1, 0);
+      ce_preload();
+      { GPU(FuncAttributes) a; (void)GPU(FuncGetAttributes)(&a, (const void*)ce_waiter); }
+      c->ceOn = true;
+    }
+#endif
+  }
+#endif
   GCHECK(GPU(DeviceSynchronize)());
   std::string ready;
   msg_send(c->sock, -1, "READY");
@@ -1757,13 +2205,18 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
   const std::string chunks = c->chunkCap ? ", chunks of up to " + std::to_string(c->chunkCap >> 10) + " KiB" : "";
   const std::string n2bLine = "through host memory, calls from " + std::to_string(c->n2aVramMin >> 10) +
                               " KiB out of the NVIDIA card's VRAM, read by the AMD card";
+  std::string ceLine = c->ceOn ? ", copy engines for calls from " + std::to_string(c->ceMin >> 10) + " KiB" : "";
+#if XCCL_HIP
+  if (c->ceOn)
+    ceLine += " (SDMA " + std::to_string(__builtin_ctz(c->ceEngS)) + " sends, " + std::to_string(__builtin_ctz(c->ceEngR)) + " receives)";
+#endif
   logf("communicator rank %d of 2 with a %s card: %d channels x %d slots x %llu KiB%s, transport %s (AMD->NVIDIA %s; "
-       "NVIDIA->AMD %s)",
+       "NVIDIA->AMD %s)%s",
        rank, pv, c->nc, kNS, (unsigned long long)(c->slot >> 10), chunks.c_str(), c->transport.c_str(),
        c->transport == "vram2" || c->transport == "vram" ? "into the NVIDIA card's VRAM" : "through host memory",
        c->n2aKind == "vram2" ? "into the receiving card's VRAM"
        : c->n2aKind == "vram" ? "out of the NVIDIA card's VRAM, read by the AMD card"
-       : c->n2aVramMin ? n2bLine.c_str() : "through host memory");
+       : c->n2aVramMin ? n2bLine.c_str() : "through host memory", ceLine.c_str());
   // POLLRDHUP only: data on the socket (ncclCommSplit's messages) must not wake it or be read by it
   c->wakeFd = eventfd(0, EFD_CLOEXEC);
   if (c->wakeFd >= 0 && !getenv("XCCL_NO_WATCHER")) {
@@ -1778,6 +2231,8 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
         if (r == 0) {
 #if XCCL_SYCL
           sycl_watch_timeout(c);
+#elif XCCL_CUDA
+          ce_watch(c);
 #endif
           if (__atomic_load_n(c->abortHost, __ATOMIC_ACQUIRE) != 1) report_stop(c);  // 2: the watcher's timeout (SYCL)
           continue;
@@ -1792,6 +2247,21 @@ static ncclResult_t comm_setup(ncclComm* c, ncclComm_t* out, const IdBody& body,
       c->peerGone = true;
       __atomic_store_n(c->abortHost, 1, __ATOMIC_RELEASE);
       if (dbg()) logf("the peer closed its connection (process exited or communicator destroyed)");
+#if XCCL_CUDA
+      // A copy-engine call still running: a peer that finished first wrote everything, and the copies left take
+      // milliseconds; one still waiting after 2 s waits for data that won't come (stream waits can't tell): it stops.
+      if (c->ceOn && c->ceIssued) {
+        const volatile uint64_t* m = (const volatile uint64_t*)((char*)c->errHost + kCeMarks);
+        for (int i = 0; i < 200 && m[1] < c->ceIssued && !__atomic_load_n(c->errHost, __ATOMIC_ACQUIRE); i++)
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (m[1] < m[0] && !__atomic_load_n(c->errHost, __ATOMIC_ACQUIRE)) {
+          volatile uint64_t* d = (volatile uint64_t*)((char*)c->errHost + 64);
+          d[0] = 4; d[1] = 0; d[2] = m[0]; d[3] = m[1];
+          __atomic_store_n(c->errHost, 1, __ATOMIC_RELEASE);
+          ce_release(c);
+        }
+      }
+#endif
     });
   }
   *out = c;
@@ -1839,6 +2309,214 @@ struct Order {
 static ncclResult_t order_before(ncclComm* c, gpuStream_t st, Order& o);
 static ncclResult_t order_after(ncclComm* c, gpuStream_t st, const Order& o);
 
+#if !XCCL_SYCL
+// The host's copy of the counters: every call adds the chunks each channel moves, the kernel's calls too (out: the
+// values for ce_counters_kernel)
+static void ce_count(ncclComm* c, const Params& p, CeCounters* out = nullptr) {
+  const uint64_t nc = c->nc, nOut = (p.outCount + p.chunkElems - 1) / p.chunkElems;
+  const uint64_t nIn = (p.inCount + p.chunkElems - 1) / p.chunkElems;
+  uint64_t* H = c->hostCtr.data();
+  for (uint64_t ch = 0; ch < nc; ch++) {
+    H[p.sendCtr + ch] += ch < nOut ? (nOut - ch + nc - 1) / nc : 0;
+    H[p.recvCtr + ch] += ch < nIn ? (nIn - ch + nc - 1) / nc : 0;
+    if (out) { out->v[ch] = H[p.sendCtr + ch]; out->v[64 + ch] = H[p.recvCtr + ch]; }
+  }
+  if (out) { out->n = (int)nc; out->sOff = p.sendCtr; out->rOff = p.recvCtr; }
+}
+
+// Why a call goes to the transfer kernel rather than the copy engines (nullptr: it can use them). A graph replays its
+// calls without the host, whose counters would fall behind: once a communicator has a call in a graph, the kernel only.
+template <class T>
+static const char* ce_refuse(ncclComm* c, const Params& p, const Order& o, uint64_t bytes, const char*& sCe, const char*& rCe) {
+  if (o.cap || c->everCaptured) return "a graph";
+  if (bytes < c->ceMin) return "below XCCL_CE_MIN_KB";
+  if (c->peerGone) return "the peer is gone";  // the kernel tells data that came from data that never will (launch)
+  if (p.hasScale) return "a premul scale";
+  const Lane& sl = c->send2.base && p.sendBase == c->send2.base ? c->send2 : c->send;
+  const Lane& rl = c->recv2.base && p.recvBase == c->recv2.base ? c->recv2 : c->recv;
+  sCe = sl.ce;
+  rCe = rl.ce;
+  if ((p.outCount && !sCe) || (p.inCount && !rCe)) return "a lane the copy engines can't reach";
+#if XCCL_HIP
+  const uint64_t nOut = (p.outCount + p.chunkElems - 1) / p.chunkElems, nIn = (p.inCount + p.chunkElems - 1) / p.chunkElems;
+  if (nOut + nIn > kCeRing / 2) return "more chunks than the copy engines' ring holds";
+#endif
+  const uint64_t ob = p.outCount * sizeof(T), ib = p.inCount * sizeof(T);
+  const uintptr_t o0 = (uintptr_t)p.outSrc, i0 = (uintptr_t)p.inDst;
+  if (!p.inLocal && ob && ib && o0 < i0 + ib && i0 < o0 + ob) return "output overlapping the input";
+  return nullptr;
+}
+
+// A call moved by the copy engines: chunk k on channel k % nc, step counter + k / nc, slot step % kNS, exactly as the
+// kernel moves it. The sends on ceS: wait until the peer acknowledged the slot's previous chunk, copy, raise the
+// flag; the receives on ceR: wait for the flag, copy, acknowledge. A reduction receives into ceTmp and combines after
+// both streams joined, so an in-place call reads all its input before any of it is overwritten.
+template <class T>
+static ncclResult_t launch_ce(ncclComm* c, const Params& p, const char* sCe, const char* rCe, gpuStream_t st) {
+  const uint64_t es = sizeof(T), cb = p.chunkElems * es, nc = c->nc;
+  const uint64_t nOut = (p.outCount + p.chunkElems - 1) / p.chunkElems, nIn = (p.inCount + p.chunkElems - 1) / p.chunkElems;
+  const uint64_t inB = p.inCount * es;
+  const bool reduce = p.inLocal != nullptr;
+  if (reduce && c->ceTmpBytes < inB) {  // grown, never shrunk; the previous call's reduction is done with it first
+    GCHECK(GPU(StreamSynchronize)(st));
+#if XCCL_CUDA
+    GCHECK(GPU(StreamSynchronize)(c->ceR));
+#endif
+    if (c->ceTmp) GCHECK(GPU(Free)(c->ceTmp));
+    c->ceTmp = nullptr;
+    c->ceTmpBytes = 0;
+    GCHECK(GPU(Malloc)(&c->ceTmp, inB));
+    c->ceTmpBytes = inB;
+  }
+  const uint64_t* H = c->hostCtr.data();
+  char* dst = reduce ? (char*)c->ceTmp : (char*)p.inDst;
+#if XCCL_CUDA
+  auto bad = [&](const char* what) { return fail(ncclUnhandledCudaError, "copy engines: %s failed", what); };
+  // the call's number at its start and its end (in errHost's page), for the watcher's timeout (ce_watch)
+  const uint64_t seq = ++c->ceIssued;
+  uint64_t* marks = (uint64_t*)((char*)c->errDev + kCeMarks);
+  if (dbg() && g_debug > 2)
+    logf("copy-engine call %llu: steps send %llu.. receive %llu.. (channel 0), %llu sends, %llu receives of %llu B",
+         (unsigned long long)seq, (unsigned long long)H[p.sendCtr], (unsigned long long)H[p.recvCtr],
+         (unsigned long long)nOut, (unsigned long long)nIn, (unsigned long long)cb);
+  if (!ce_write(st, marks, seq)) return bad("a stream write");
+  GCHECK(GPU(EventRecord)(c->ceFork, st));
+  GCHECK(GPU(StreamWaitEvent)(c->ceS, c->ceFork, 0));
+  GCHECK(GPU(StreamWaitEvent)(c->ceR, c->ceFork, 0));
+  if (p.lcBytes) GCHECK(GPU(MemcpyAsync)(p.lcDst, p.lcSrc, p.lcBytes, GPU(MemcpyDeviceToDevice), st));
+  // Issued chunk by chunk, each chunk's send before its receive. On separate hardware queues the two streams run side
+  // by side anyway; where they share one (ROCm spreads its streams over 4 queues), the queue runs them in this order,
+  // and every wait in it then needs only what comes before it, on either card, whatever the peer runs (copy engines or
+  // the kernel, split or alternating, in place or not). All sends first deadlocked against the kernel in place (it
+  // acknowledges a chunk only after sending its own, which waits for our receives): a 64 MiB all-reduce (2026-12-20).
+  for (uint64_t k = 0; k < std::max(nOut, nIn); k++) {
+    const uint64_t ch = k % nc;
+    if (k < nOut) {
+      const uint64_t step = H[p.sendCtr + ch] + k / nc, n = std::min<uint64_t>(p.chunkElems, p.outCount - k * p.chunkElems);
+      const uint64_t* ack = p.sAckAt ? p.sAckAt + 64 * ch : lane_ack((char*)sCe, p.dataBytes, (int)ch);
+      if (step >= (uint64_t)kNS && !ce_wait(c->ceS, ack, step + 1 - kNS)) return bad("a stream wait");
+      GCHECK(GPU(MemcpyAsync)((char*)sCe + (ch * kNS + step % kNS) * p.slotBytes, (const char*)p.outSrc + k * cb, n * es,
+                              GPU(MemcpyDefault), c->ceS));
+      if (!ce_write(c->ceS, lane_ready((char*)sCe, p.dataBytes, (int)ch), step + 1)) return bad("a stream write");
+    }
+    if (k < nIn) {
+      const uint64_t step = H[p.recvCtr + ch] + k / nc, n = std::min<uint64_t>(p.chunkElems, p.inCount - k * p.chunkElems);
+      const uint64_t* ack = p.rAckAt ? p.rAckAt + 64 * ch : lane_ack((char*)rCe, p.dataBytes, (int)ch);
+      if (!ce_wait(c->ceR, lane_ready((char*)rCe, p.dataBytes, (int)ch), step + 1, c->ceFlush)) return bad("a stream wait");
+      GCHECK(GPU(MemcpyAsync)(dst + k * cb, rCe + (ch * kNS + step % kNS) * p.slotBytes, n * es, GPU(MemcpyDefault), c->ceR));
+      if (!ce_write(c->ceR, ack, step + 1)) return bad("a stream write");
+    }
+  }
+  GCHECK(GPU(EventRecord)(c->ceSDone, c->ceS));
+  GCHECK(GPU(EventRecord)(c->ceRDone, c->ceR));
+  GCHECK(GPU(StreamWaitEvent)(st, c->ceSDone, 0));
+  GCHECK(GPU(StreamWaitEvent)(st, c->ceRDone, 0));
+  if (!ce_write(st, marks + 1, seq)) return bad("a stream write");
+#else
+  // The ring entries this call takes: the call that last had them must be over (its waiter set them back to 1)
+  const uint64_t need = nOut + nIn;
+  while (!c->ceUse.empty()) {
+    const auto u = c->ceUse.front();
+    if (__atomic_load_n(c->ceSeqDone, __ATOMIC_ACQUIRE) >= u.first) {
+      c->ceUse.erase(c->ceUse.begin());
+      continue;
+    }
+    if (u.second + kCeRing >= c->ceHead + need) break;
+    std::this_thread::sleep_for(std::chrono::microseconds(20));  // its waiter ends at the latest by its timeout
+  }
+  const uint64_t gS = c->ceHead, gR = gS + nOut, seq = ++c->ceIssued;
+  c->ceHead += need;
+  c->ceUse.push_back({seq, gS});
+  CeWait w{};
+  w.sBase = (char*)sCe;
+  w.rBase = (char*)rCe;
+  w.dataBytes = p.dataBytes;
+  w.sAckAt = p.sAckAt;
+  w.rAckAt = p.rAckAt;
+  w.gate = c->ceGateV;
+  w.done = c->ceDoneV;
+  w.gS = gS;
+  w.gR = gR;
+  w.timeout = p.timeout;
+  w.errFlag = p.errFlag;
+  w.diag = p.diag;
+  w.abortFlag = p.abortFlag;
+  w.counters = p.counters;
+  w.seqDone = c->ceSeqDone;
+  w.seq = seq;
+  w.chk = c->ceChk;
+  if (c->ceChk) {
+    const uint64_t n = __atomic_load_n(c->ceChk, __ATOMIC_ACQUIRE);
+    if (n != c->ceChkSeen) {
+      static const char* kind[] = {"", "send: acknowledged before flagged (gate)", "send: acknowledged before flagged (done)",
+                                   "receive: slot written again before read (gate)", "receive: slot written again while read"};
+      logf("XCCL_CE_CHECK: %llu slips so far; the first: %s, channel %llu, step %llu, flag %llu", (unsigned long long)n,
+           kind[c->ceChk[1] < 5 ? c->ceChk[1] : 0], (unsigned long long)c->ceChk[2], (unsigned long long)c->ceChk[3],
+           (unsigned long long)c->ceChk[4]);
+      c->ceChkSeen = n;
+    }
+  }
+  w.nc = (int)nc;
+  for (uint64_t ch = 0; ch < nc; ch++) {
+    w.sStep[ch] = H[p.sendCtr + ch];
+    w.rStep[ch] = H[p.recvCtr + ch];
+  }
+  if (dbg() && g_debug > 2)
+    logf("copy-engine call %llu: steps send %llu.. receive %llu.. (channel 0), %llu sends, %llu receives of %llu B",
+         (unsigned long long)seq, (unsigned long long)w.sStep[0], (unsigned long long)w.rStep[0],
+         (unsigned long long)nOut, (unsigned long long)nIn, (unsigned long long)cb);
+  // The copies, queued chunk by chunk, each chunk's send before its receive (the order that can't deadlock when both
+  // go to one engine; with two, each engine's queue has one direction). Each waits for its gate.
+  hsa_status_t qr = HSA_STATUS_SUCCESS;
+  for (uint64_t k = 0; k < std::max(nOut, nIn) && qr == HSA_STATUS_SUCCESS; k++) {
+    const uint64_t ch = k % nc;
+    if (k < nOut) {
+      const uint64_t step = H[p.sendCtr + ch] + k / nc, n = std::min<uint64_t>(p.chunkElems, p.outCount - k * p.chunkElems);
+      const uint64_t g = (gS + k) & (kCeRing - 1);
+      qr = hsa_amd_memory_async_copy_on_engine((char*)sCe + (ch * kNS + step % kNS) * p.slotBytes, c->ceAgent,
+                                               (const char*)p.outSrc + k * cb, c->ceAgent, n * es, 1, &c->ceGate[g],
+                                               c->ceDone[g], (hsa_amd_sdma_engine_id_t)c->ceEngS, true);
+      if (qr != HSA_STATUS_SUCCESS) break;
+      w.nOut++;
+    }
+    if (k < nIn) {
+      const uint64_t step = H[p.recvCtr + ch] + k / nc, n = std::min<uint64_t>(p.chunkElems, p.inCount - k * p.chunkElems);
+      const uint64_t g = (gR + k) & (kCeRing - 1);
+      qr = hsa_amd_memory_async_copy_on_engine(dst + k * cb, c->ceAgent, rCe + (ch * kNS + step % kNS) * p.slotBytes,
+                                               c->ceAgent, n * es, 1, &c->ceGate[g], c->ceDone[g],
+                                               (hsa_amd_sdma_engine_id_t)c->ceEngR, true);
+      if (qr != HSA_STATUS_SUCCESS) break;
+      w.nIn++;
+    }
+  }
+  w.drain = qr != HSA_STATUS_SUCCESS;
+  // On the call's own stream, not a stream of its own joined by events: HIP's wait for an event recorded on another
+  // stream let the next kernel start before such a waiter had ended 3 times in 1,200 (ROCm 7, RX 6800 XT,
+  // 2026-12-20; the bridge's reductions then read a scratch buffer the copies hadn't filled yet). The call's stream
+  // (the program's NCCL stream) has nothing else to run meanwhile.
+  ce_waiter<<<1, 64, 0, st>>>(w);
+  if (GPU(GetLastError)() != GPU(Success)) {  // nothing opens the gates: the host does, and waits for the copies
+    ce_host_drain(c, gS, w.nOut);
+    ce_host_drain(c, gR, w.nIn);
+    __atomic_store_n(c->ceSeqDone, seq, __ATOMIC_RELEASE);
+    return fail(ncclUnhandledCudaError, "copy engines: launching the waiter failed");
+  }
+  if (p.lcBytes) GCHECK(GPU(MemcpyAsync)(p.lcDst, p.lcSrc, p.lcBytes, GPU(MemcpyDeviceToDevice), st));
+  if (qr != HSA_STATUS_SUCCESS) return fail(ncclUnhandledCudaError, "copy engines: ROCr refused a copy (status 0x%x)", (unsigned)qr);
+#endif
+  if (reduce && p.inCount) {
+    const unsigned blocks = (unsigned)std::min<uint64_t>((p.inCount + 255) / 256, 1024);
+    ce_reduce_kernel<T><<<blocks, 256, 0, st>>>((T*)p.inDst, (const T*)p.inLocal, (const T*)c->ceTmp, p.inCount, p.op, p.avg);
+    GCHECK(GPU(GetLastError)());
+  }
+  CeCounters cs{};
+  ce_count(c, p, &cs);
+  ce_counters_kernel<<<1, 64, 0, st>>>(p.counters, cs);
+  GCHECK(GPU(GetLastError)());
+  return ncclSuccess;
+}
+#endif
+
 template <class T>
 static ncclResult_t launch_t(ncclComm* c, Params& p, gpuStream_t st) {
   std::lock_guard<std::mutex> g(c->launchMu);
@@ -1849,12 +2527,15 @@ static ncclResult_t launch_t(ncclComm* c, Params& p, gpuStream_t st) {
   // vram (chunkCap): from 1 MiB / (2 x channels), at most chunkCap, so a channel has two or more chunks in flight
   // (smaller calls as before: they are spread over the channels, not pipelined)
   uint64_t bytes = (p.outCount > p.inCount ? p.outCount : p.inCount) * sizeof(T);
-  const uint64_t per = c->chunkCap && bytes >= (1ull << 20) ? 2ull * c->nc : (uint64_t)c->nc;
+  // copy-engine sized calls (both ranks agreed in the hello): whole-slot chunks, as on the other routes; each chunk costs
+  // a copy engine a few microseconds (ROCr's SDMA copies, 2026-12-20: 128 KiB chains 4.3 GB/s against 13 for 1 MiB)
+  const uint64_t cap = c->chunkCap && !(c->ceChunks && bytes >= c->ceMin) ? c->chunkCap : 0;
+  const uint64_t per = cap && bytes >= (1ull << 20) ? 2ull * c->nc : (uint64_t)c->nc;
   uint64_t cb = (bytes + per - 1) / per;
   cb = (cb + 255) & ~255ull;
   if (cb < c->minChunk) cb = c->minChunk;  // a smaller call on fewer channels (XCCL_MIN_CHUNK_KB)
   if (cb > c->slot) cb = c->slot;
-  if (c->chunkCap && cb > c->chunkCap) cb = c->chunkCap;
+  if (cap && cb > cap) cb = cap;
   p.chunkElems = cb / sizeof(T);
   // In place, a receiving block waits for its sending block's chunk, so the two directions overlap only across chunks:
   // with one chunk a channel the wait made 1-8 MiB all-reduces up to 9 % slower than the alternating schedule (RTX 3080
@@ -1885,8 +2566,21 @@ static ncclResult_t launch_t(ncclComm* c, Params& p, gpuStream_t st) {
     }
   }
 #else
-  xfer_kernel<T><<<p.split ? 2 * c->nc : c->nc, 256, 0, st>>>(p);
-  GCHECK(GPU(GetLastError)());
+  const char *sCe = nullptr, *rCe = nullptr;
+  const char* noCe = c->ceOn ? ce_refuse<T>(c, p, o, bytes, sCe, rCe) : "off";
+  if (!noCe) {
+    r = launch_ce<T>(c, p, sCe, rCe, st);
+    if (r != ncclSuccess) {  // some of the call may be queued: the counters can't be trusted any more
+      c->ceBroken = true;
+      c->asyncErr = r;
+      return r;
+    }
+  } else {
+    xfer_kernel<T><<<p.split ? 2 * c->nc : c->nc, 256, 0, st>>>(p);
+    GCHECK(GPU(GetLastError)());
+    if (c->ceOn) ce_count(c, p);
+  }
+  if (g_debug > 1 && c->ceOn) logf("%s%s", noCe ? "transfer kernel: " : "copy engines", noCe ? noCe : "");
 #endif
   return order_after(c, st, o);
 }
@@ -2035,6 +2729,7 @@ static ncclResult_t launch(ncclComm* c, const Xfer& x, gpuStream_t st) {
   return ncclSuccess;
 }
 static ncclResult_t launch_body(ncclComm* c, const Xfer& x, gpuStream_t st) {
+  if (c->ceBroken) return fail(ncclInternalError, "the copy engines failed in an earlier call: the communicator can't be used any more");
   if (c->errHost && __atomic_load_n(c->errHost, __ATOMIC_ACQUIRE)) {  // a transfer stopped: its counters are stale
     c->asyncErr = ncclRemoteError;
     return fail(ncclRemoteError, "an earlier transfer timed out or was stopped: the communicator can't be used any more");
@@ -2355,6 +3050,18 @@ static void comm_free(ncclComm* c, bool abort) {
   if (GPU(GetDevice)(&prevDev) == GPU(Success) && prevDev != c->dev) (void)GPU(SetDevice)(c->dev);
   if (c->abortHost && (abort || (c->errHost && __atomic_load_n(c->errHost, __ATOMIC_ACQUIRE))))
     __atomic_store_n(c->abortHost, 1, __ATOMIC_RELEASE);
+#if XCCL_CUDA
+  if (abort && c->nranks == 2) {  // copy-engine calls don't see the abort flag
+    {
+      std::lock_guard<std::mutex> g(c->launchMu);
+      if (c->errHost && !__atomic_load_n(c->errHost, __ATOMIC_ACQUIRE) && c->ceIssued) {
+        const volatile uint64_t* m = (const volatile uint64_t*)((char*)c->errHost + kCeMarks);
+        if (m[1] < c->ceIssued) __atomic_store_n(c->errHost, 1, __ATOMIC_RELEASE);  // calls stopped: not complete
+      }
+    }
+    ce_release(c);
+  }
+#endif
   bool ran;
   {
     std::lock_guard<std::mutex> g(c->launchMu);
@@ -2399,6 +3106,26 @@ static void comm_free(ncclComm* c, bool abort) {
 // Everything a communicator holds (its calls are done; the caller made its device current).
 static void release_resources(ncclComm* c) {
   if (c->wakeFd >= 0) close(c->wakeFd);
+#if !XCCL_SYCL
+  if (c->ceS) (void)GPU(StreamDestroy)(c->ceS);
+  if (c->ceR) (void)GPU(StreamDestroy)(c->ceR);
+  for (GPU(Event_t) e : {c->ceFork, c->ceSDone, c->ceRDone})
+    if (e) (void)GPU(EventDestroy)(e);
+  if (c->ceTmp) (void)GPU(Free)(c->ceTmp);
+#endif
+#if XCCL_CUDA
+  if (c->ceRel) (void)GPU(StreamDestroy)(c->ceRel);
+#elif XCCL_HIP
+  if (c->ceGateV) (void)GPU(Free)(c->ceGateV);
+  if (c->ceDoneV) (void)GPU(Free)(c->ceDoneV);
+  if (c->ceSeqDone) (void)hipHostFree(c->ceSeqDone);
+  if (c->ceChk) {
+    if (c->ceChk[0] != c->ceChkSeen) logf("XCCL_CE_CHECK: %llu slips in all", (unsigned long long)c->ceChk[0]);
+    (void)hipHostFree(c->ceChk);
+  }
+  for (hsa_signal_t g : c->ceGate) hsa_signal_destroy(g);
+  for (hsa_signal_t d : c->ceDone) hsa_signal_destroy(d);
+#endif
   if (c->counters) (void)GPU(Free)(c->counters);
   if (c->last) (void)GPU(EventDestroy)(c->last);
 #if XCCL_CUDA
