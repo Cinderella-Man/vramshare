@@ -295,8 +295,20 @@ over system RAM.
 The first version hung on the 3090 when its peer was gone (`abort_test`: exit, timeout, abort): CUDA loads a kernel
 at its first launch and that load waited for the copies, which waited for the peer, and the release of the copies
 waited for the load. The library now loads its kernels when the communicator starts. A communicator aborted after
-the 3090's copy-engine calls still keeps 20 MiB of its memory until the process ends (`abort_test reinit`: 23,738 to
+the 3090's copy-engine calls still kept 20 MiB of its memory until the process ended (`abort_test reinit`: 23,738 to
 23,638 MiB free over five rounds; without copy engines, or over system RAM, 23,758 every round).
+
+**The 20 MiB a group, found and fixed** (2026-12-20 evening). CUDA keeps memory that a stream memory operation (the
+copy engines' waits on flags and their flag writes) touched until the process ends, even after the memory is freed.
+A test with CUDA alone, no bridge, showed it: Vulkan memory imported by CUDA, one flag write into it, everything
+freed, and the card's free memory dropped by exactly the allocation every round (64 KiB to 64 MiB). Copies and
+kernels on the same memory, or importing the same memory again, didn't do it. So the library now keeps such a lane
+and gives it to the next group once the Radeon has let go of it. `abort_test reinit`, which now also checks every
+round's all-reduce (1 MiB through the copy engines), with the 3090's copy engines: 23,748 MiB free every round, 0
+values wrong, one lane reused six times; the same with both cards' copy engines and with `XCCL_N2A=vram` or `auto`
+(both of the 3090's lanes reused). The previous library with the same test: 23,736 to 23,636 MiB. Over
+`XCCL_TRANSPORT=vram2` the 3090 holds level too, but the Radeon still loses 20 MiB a group (16,144 to 16,042): the
+lane in its memory, which the 3090 maps and CUDA keeps.
 
 <a id="stock-pytorch-against-the-nccl-bridge"></a>
 **Stock PyTorch against the NCCL bridge** (2026-12-20; the bridge of `v2026.12.20.2`, `amdgpu_nv_peer` loaded, the

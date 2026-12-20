@@ -468,9 +468,12 @@ system RAM. Other NVIDIA + AMD training I found also joins separate machines ove
 - **fp8 reductions are refused.** NCCL itself refuses them below RTX 40xx-class hardware, so on RTX 30xx nothing changes.
 - **NCCL's symmetric-memory registration is refused**; programs fall back to the ordinary path.
 - An aborted group that ran calls keeps its memory until the next group starts or the process ends; destroying it
-  frees everything.
-- **Copy engines on the NVIDIA side (`XCCL_CE`)**: a communicator aborted after such calls over a lane in video
-  memory keeps about 20 MiB of the NVIDIA card's memory (on `vram2` also of the AMD card's) until the process ends,
-  even after the next group starts; over system RAM (`host`) nothing is kept. And a kernel of your program that CUDA
+  frees everything (with `XCCL_CE`, see the next point).
+- **Copy engines on the NVIDIA side (`XCCL_CE`)**: CUDA keeps memory its copy engines waited on or wrote flags into
+  until the process ends, even after the memory is freed. So the library doesn't free such a lane in the NVIDIA card's
+  video memory (about 20 MiB): it keeps it and gives it to the next group once the AMD side has let go of it, so a job
+  that makes and aborts groups over and over holds its lanes once, not once more per group. On `vram2` the lane in the
+  AMD card's memory, which the NVIDIA side maps, stays taken the same way until the NVIDIA process ends: about 20 MiB
+  of the AMD card's memory per group. Over system RAM (`host`) nothing is kept. And a kernel of your program that CUDA
   loads for the first time while such a call waits for a peer that is gone waits with it (CUDA loads kernels at their
   first launch); `CUDA_MODULE_LOADING=EAGER` loads them all at the start.

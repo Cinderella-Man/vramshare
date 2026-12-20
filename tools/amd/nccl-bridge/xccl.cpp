@@ -948,6 +948,21 @@ struct RelaxedCapture {
 
 // ---------------------------------------------------------------- the communicator
 struct Multi;  // multi.h: three or more ranks, or two of one vendor
+#if XCCL_CUDA
+// A VRAM lane of the NVIDIA card's own: Vulkan memory exported as a dma-buf for the peer and imported by CUDA
+// (vram_lane). dmabuf: a dma-buf fd of it that we keep, to tell when the peer has let go of the lane (g_kept).
+struct VramLane {
+  VkBuffer buf = VK_NULL_HANDLE;
+  VkDeviceMemory mem = VK_NULL_HANDLE;
+  cudaExternalMemory_t em = nullptr;
+  void* ptr = nullptr;  // CUDA's mapping (cudaExternalMemoryGetMappedBuffer)
+  uint64_t bytes = 0;
+  int dev = -1;
+  int dmabuf = -1;
+  long dmabufRefs = 0;  // the dma-buf's references (fdinfo's count) with only `dmabuf` holding it
+  bool touched = false;  // copy-engine calls used it (stream memory operations): CUDA keeps its memory (g_kept)
+};
+#endif
 struct ncclComm {
   int rank = 0, nranks = 2, dev = 0;
   Multi* multi = nullptr;
@@ -1022,9 +1037,7 @@ struct ncclComm {
 #if XCCL_CUDA
   std::vector<void*> registered;
   VkDevice vkDev = VK_NULL_HANDLE;
-  std::vector<std::pair<VkBuffer, VkDeviceMemory>> vkMem;
-  std::vector<cudaExternalMemory_t> extMem;
-  std::vector<void*> mapped;  // pointers from cudaExternalMemoryGetMappedBuffer
+  std::vector<VramLane> vramLanes;  // our VRAM lanes (vram_lane): freed, or kept for the next communicator, on destroy
   std::vector<vramshare::Import> vsImports;  // XCCL_ROLE=peer: rank 0's VRAM lane mapped through VRAMShare
 #elif XCCL_HIP
   std::vector<kfdd::Mapping> kfdMaps;  // the lanes mapped through KFD, released on destroy
@@ -1247,22 +1260,70 @@ static bool vramshare_loaded() {
   return ch == 'Y' || ch == '1';
 }
 
+// A dma-buf's references, as /proc/self/fdinfo counts them: each fd of it, in any process, and each import holding it
+// (an AMD or Intel card's mapping of it); -1 if unknown.
+static long dmabuf_refs(int fd) {
+  char p[64], line[128];
+  snprintf(p, sizeof p, "/proc/self/fdinfo/%d", fd);
+  FILE* f = fopen(p, "r");
+  if (!f) return -1;
+  long n = -1;
+  while (fgets(line, sizeof line, f))
+    if (strncmp(line, "count:", 6) == 0) n = strtol(line + 6, nullptr, 10);
+  fclose(f);
+  return n;
+}
+
+// VRAM lanes kept for later communicators. CUDA keeps memory that a stream memory operation touched (cuStreamWaitValue64
+// / cuStreamWriteValue64: what the copy engines wait on and raise flags with) until the process exits, though that
+// memory was imported and is freed (cudaFree, cudaDestroyExternalMemory, vkFreeMemory): the card's free memory never
+// comes back. Copies and kernels on the same memory don't do this, and memory reused (mapped or imported again) doesn't
+// add up (CUDA 13.5, driver 620.73.04, an RTX 3090, 2026-12-20). So a job that made a communicator, aborted it and made
+// another lost a lane each time (18 MiB with 9 channels). A lane our copy-engine calls used is therefore kept rather
+// than freed (freeing it frees nothing), and the next communicator on this card that needs a lane of that size takes
+// it once no other process holds it: its dma-buf has only our reference left, so the peer that mapped it has let it go
+// and can't write into it any more.
+static std::mutex g_keptMu;
+static std::vector<VramLane>* g_kept = new std::vector<VramLane>;  // never destroyed: it goes with the process
+
 // The NVIDIA card's VRAM, exported as a dma-buf (*dmabuf, for the AMD rank) and mapped for CUDA (returned).
 static char* vram_lane(ncclComm* c, uint64_t bytes, int* dmabuf, std::string& err) {
+  *dmabuf = -1;
   if (getenv("XCCL_TEST_NO_VRAM")) { err = "XCCL_TEST_NO_VRAM set"; return nullptr; }  // test: VRAMShare missing
   if (!vramshare_loaded()) { err = "VRAMShare's nvidia-drm is not loaded (no peer_vidmem_dmabuf=Y)"; return nullptr; }
   VkCtx* vk = vk_for_cuda_device(c->dev, err);
   if (!vk) return nullptr;
+  c->vkDev = vk->dev;
+  {  // a kept lane of this size, if its last peer has let go of it
+    std::lock_guard<std::mutex> g(g_keptMu);
+    for (size_t i = 0; i < g_kept->size(); i++) {
+      const VramLane k = (*g_kept)[i];
+      if (k.dev != c->dev || k.bytes != bytes) continue;
+      const long refs = dmabuf_refs(k.dmabuf);
+      if (refs < 0 || refs > k.dmabufRefs) continue;  // still mapped by a peer (or one that hasn't cleaned up yet)
+      g_kept->erase(g_kept->begin() + (long)i);
+      c->vramLanes.push_back(k);  // ours again: kept or freed with this communicator
+      if (cudaMemset(k.ptr, 0, bytes) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) { err = "cudaMemset"; return nullptr; }
+      *dmabuf = fcntl(k.dmabuf, F_DUPFD_CLOEXEC, 0);  // the same dma-buf, for the new peer
+      if (*dmabuf < 0) { err = std::string("dup of the lane's dma-buf: ") + strerror(errno); return nullptr; }
+      if (dbg()) logf("a VRAM lane of %llu bytes from an earlier communicator, reused (%zu more kept)", (unsigned long long)bytes, g_kept->size());
+      return (char*)k.ptr;
+    }
+  }
+  // a new one; what is made goes into vramLanes at once, so the communicator frees it whatever fails after
+  c->vramLanes.push_back(VramLane{});
+  VramLane& l = c->vramLanes.back();
+  l.dev = c->dev;
+  l.bytes = bytes;
   VkExternalMemoryBufferCreateInfo ext{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
   ext.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT | VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
   VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
   bci.pNext = &ext;
   bci.size = bytes;
   bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-  VkBuffer vb;
-  if (vkCreateBuffer(vk->dev, &bci, nullptr, &vb) != VK_SUCCESS) { err = "vkCreateBuffer"; return nullptr; }
+  if (vkCreateBuffer(vk->dev, &bci, nullptr, &l.buf) != VK_SUCCESS) { l.buf = VK_NULL_HANDLE; err = "vkCreateBuffer"; return nullptr; }
   VkMemoryRequirements req;
-  vkGetBufferMemoryRequirements(vk->dev, vb, &req);
+  vkGetBufferMemoryRequirements(vk->dev, l.buf, &req);
   uint32_t type = UINT32_MAX;
   for (uint32_t i = 0; i < vk->mp.memoryTypeCount; i++) {
     VkMemoryPropertyFlags f = vk->mp.memoryTypes[i].propertyFlags;
@@ -1275,13 +1336,10 @@ static char* vram_lane(ncclComm* c, uint64_t bytes, int* dmabuf, std::string& er
   mai.pNext = &exp;
   mai.allocationSize = req.size;
   mai.memoryTypeIndex = type;
-  VkDeviceMemory vm;
-  if (vkAllocateMemory(vk->dev, &mai, nullptr, &vm) != VK_SUCCESS) { err = "vkAllocateMemory (exportable)"; return nullptr; }
-  vkBindBufferMemory(vk->dev, vb, vm, 0);
-  c->vkDev = vk->dev;
-  c->vkMem.push_back({vb, vm});
+  if (vkAllocateMemory(vk->dev, &mai, nullptr, &l.mem) != VK_SUCCESS) { l.mem = VK_NULL_HANDLE; err = "vkAllocateMemory (exportable)"; return nullptr; }
+  vkBindBufferMemory(vk->dev, l.buf, l.mem, 0);
   VkMemoryGetFdInfoKHR gfi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
-  gfi.memory = vm;
+  gfi.memory = l.mem;
   gfi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
   if (vk->getFd(vk->dev, &gfi, dmabuf) != VK_SUCCESS) { *dmabuf = -1; err = "vkGetMemoryFdKHR(dma-buf): VRAMShare's nvidia-drm not loaded?"; return nullptr; }
   auto bad = [&](const char* e) {  // the dma-buf fd made above is closed; the memory goes with the communicator
@@ -1290,6 +1348,11 @@ static char* vram_lane(ncclComm* c, uint64_t bytes, int* dmabuf, std::string& er
     *dmabuf = -1;
     return (char*)nullptr;
   };
+  // our own reference to the dma-buf, and the count it has with only that one left (the caller closes *dmabuf once
+  // it is sent); without a count to read the lane is never reused (lane_release frees it)
+  l.dmabuf = fcntl(*dmabuf, F_DUPFD_CLOEXEC, 0);
+  const long refs = l.dmabuf >= 0 ? dmabuf_refs(l.dmabuf) : -1;
+  l.dmabufRefs = refs > 1 ? refs - 1 : 0;
   int ofd = -1;
   gfi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
   if (vk->getFd(vk->dev, &gfi, &ofd) != VK_SUCCESS) return bad("vkGetMemoryFdKHR(opaque)");
@@ -1297,16 +1360,34 @@ static char* vram_lane(ncclComm* c, uint64_t bytes, int* dmabuf, std::string& er
   hd.type = cudaExternalMemoryHandleTypeOpaqueFd;
   hd.handle.fd = ofd;
   hd.size = req.size;
-  cudaExternalMemory_t em;
-  if (cudaImportExternalMemory(&em, &hd) != cudaSuccess) { close(ofd); return bad("cudaImportExternalMemory"); }  // CUDA owns it only on success
-  c->extMem.push_back(em);
+  if (cudaImportExternalMemory(&l.em, &hd) != cudaSuccess) { l.em = nullptr; close(ofd); return bad("cudaImportExternalMemory"); }  // CUDA owns it only on success
   cudaExternalMemoryBufferDesc bd{};
   bd.size = bytes;
-  void* p = nullptr;
-  if (cudaExternalMemoryGetMappedBuffer(&p, em, &bd) != cudaSuccess) return bad("cudaExternalMemoryGetMappedBuffer");
-  c->mapped.push_back(p);  // CUDA wants it freed before the external memory is destroyed
-  if (cudaMemset(p, 0, bytes) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) return bad("cudaMemset");
-  return (char*)p;
+  if (cudaExternalMemoryGetMappedBuffer(&l.ptr, l.em, &bd) != cudaSuccess) { l.ptr = nullptr; return bad("cudaExternalMemoryGetMappedBuffer"); }
+  if (cudaMemset(l.ptr, 0, bytes) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) return bad("cudaMemset");
+  return (char*)l.ptr;
+}
+
+// A VRAM lane at the end of its communicator: kept for a later one (above) if copy-engine calls used it, this
+// communicator's or an earlier one's (stream memory operations on its memory: CUDA keeps that memory anyway), freed
+// if not.
+static void lane_release(ncclComm* c, VramLane& l) {
+  if (c->ceIssued)
+    for (const Lane* x : {&c->send, &c->recv, &c->send2, &c->recv2})
+      if (x->ce && x->base == (char*)l.ptr) l.touched = true;
+  if (l.touched && l.ptr && l.dmabuf >= 0 && l.dmabufRefs > 0) {
+    std::lock_guard<std::mutex> g(g_keptMu);
+    g_kept->push_back(l);
+    if (dbg()) logf("a VRAM lane of %llu bytes the copy engines used, kept for the next communicator (%zu kept)", (unsigned long long)l.bytes, g_kept->size());
+    l = VramLane{};
+    return;
+  }
+  if (l.ptr) cudaFree(l.ptr);  // before the external memory is destroyed, as CUDA wants
+  if (l.em) cudaDestroyExternalMemory(l.em);
+  if (l.buf) vkDestroyBuffer(c->vkDev, l.buf, nullptr);
+  if (l.mem) vkFreeMemory(c->vkDev, l.mem, nullptr);
+  if (l.dmabuf >= 0) close(l.dmabuf);
+  l = VramLane{};
 }
 
 static char* host_lane(ncclComm* c, uint64_t bytes, int* memfd, std::string& err) {
@@ -3130,13 +3211,8 @@ static void release_resources(ncclComm* c) {
   if (c->last) (void)GPU(EventDestroy)(c->last);
 #if XCCL_CUDA
   for (void* p : c->registered) cudaHostUnregister(p);
-  for (void* p : c->mapped) cudaFree(p);
-  for (auto em : c->extMem) cudaDestroyExternalMemory(em);
+  for (auto& l : c->vramLanes) lane_release(c, l);
   for (auto& im : c->vsImports) vramshare::release(im);
-  for (auto& bm : c->vkMem) {
-    vkDestroyBuffer(c->vkDev, bm.first, nullptr);
-    vkFreeMemory(c->vkDev, bm.second, nullptr);
-  }
   if (c->errHost) cudaFreeHost(c->errHost);
 #elif XCCL_HIP
   if (c->errHost) (void)hipHostFree(c->errHost);
