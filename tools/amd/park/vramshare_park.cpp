@@ -974,6 +974,7 @@ bool g_revStop = false, g_revWorkerAlive = false;  // vsp_rev_shutdown: the work
 void* g_rlandHipExt = nullptr;  // HIP's import of the landing buffer
 int g_rlandHipFd = -1;          // its dma-buf, which HIP keeps open even after hipDestroyExternalMemory
 ino_t g_rlandHipIno = 0;
+dev_t g_rlandHipDev = 0;
 bool g_revSync = false;         // VRAMSHARE_PARK_SYNC=1: the caller's thread does each chunk (no wait queued on its stream)
 Piece g_rland;                  // 3 slots of the AMD card's video memory: CUDA sees g_rland.ptr, HIP g_rlandHip
 char* g_rlandHip = nullptr;
@@ -1075,6 +1076,7 @@ int vsp_rev_init(const char* hip_lib, int slot_mib) {
   void* hext = nullptr;
   struct stat fst;
   g_rlandHipIno = fstat(fd, &fst) == 0 ? fst.st_ino : 0;
+  g_rlandHipDev = g_rlandHipIno ? fst.st_dev : 0;
   if (g_hip.importExternalMemory(&hext, &hd) != 0) { close(fd); return fail("hipImportExternalMemory of the landing buffer"); }
   g_rlandHipExt = hext;
   g_rlandHipFd = fd;
@@ -1165,7 +1167,8 @@ int vsp_rev_shutdown(void) {
   // HIP does not close the dma-buf it imported (ROCm 7: it was still open afterwards, holding the 192 MiB); closed here
   // when the descriptor is still that dma-buf.
   struct stat fst;
-  if (g_rlandHipFd >= 0 && g_rlandHipIno && fstat(g_rlandHipFd, &fst) == 0 && fst.st_ino == g_rlandHipIno)
+  if (g_rlandHipFd >= 0 && g_rlandHipIno && fstat(g_rlandHipFd, &fst) == 0 && fst.st_ino == g_rlandHipIno &&
+      fst.st_dev == g_rlandHipDev)
     close(g_rlandHipFd);
   g_rlandHipFd = -1;
   {
@@ -1330,6 +1333,7 @@ void vsp_shutdown(void) {
   if (g_inst) vkDestroyInstance(g_inst, nullptr);
   g_vk = VK_NULL_HANDLE;
   g_inst = VK_NULL_HANDLE;
+  g_pd = VK_NULL_HANDLE;  // from the instance just destroyed: a later vsp_init looks again
   if (g_ctx) cuDevicePrimaryCtxRelease(g_dev);
   g_ctx = nullptr;
 }

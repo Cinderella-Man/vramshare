@@ -10,9 +10,10 @@
 - **The park library lets an NVIDIA card go.** A program on an AMD card that sets up an NVIDIA card and then finds it
   too slow to use (an RTX 3090 behind the chipset, copying into an RX 6800 XT at 1.7 GB/s against system RAM's 13.7)
   kept the card's CUDA context in its process and 192 MiB of landing buffer in the AMD card's memory until it exited.
-  `NvPark.close()` gives them back ([amd.md](docs/amd.md#for-program-authors)); `nvpark_test.py` checks it (step 7). HIP left
+  `NvPark.close()` gives them back ([amd.md](docs/amd.md#for-program-authors)); `nvpark_test.py` checks it (steps 7 and 8). HIP left
   the landing buffer's dma-buf open after `hipDestroyExternalMemory`, so the library closes it itself.
-  ComfyUI-GPU-Offload uses it for a card it leaves out.
+  ComfyUI-GPU-Offload lets a card go this way when it copies slower than system RAM and no model file is on a hard
+  disk.
 
 - **The NCCL bridge: all-reduces of 4-64 MiB up to 1.5x faster card to card.** On the `vram` route a call of 1 MiB or
   more now goes in two or more chunks per channel, at most 128 KiB each, so the next chunk crosses while the receiving

@@ -632,7 +632,7 @@ the rest.
    ```
    It parks tensors of odd sizes and 2 GiB on the first NVIDIA card, copies them back into the AMD card and compares
    every byte, the way ComfyUI does it (two streams taking turns, compute between), then in PyTorch's inference mode,
-   then lets the card go and parks on it again (step 7).
+   then lets the card go and parks on it again (steps 7 and 8).
    Expected: `RESULT ALL OK` and a line like `2 NVIDIA -> AMD, 2 GiB: 13.03 GB/s; the caller's thread held 0.2 ms`.
    `VRAMSHARE_PARK_NVIDIA=1` picks the second NVIDIA card. With two NVIDIA cards, `NVPARK_TEST_SECOND=1` also parks on
    the second one at the same time (step 6 of the test).
