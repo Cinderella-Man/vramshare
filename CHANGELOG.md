@@ -7,6 +7,12 @@
 
 ## 2026-12-20
 
+- **Release `v2026.12.20.2`**: the three entries below, the two new NCCL bridge settings (`XCCL_N2A=auto`,
+  `XCCL_CE=1`; nothing changes unless you set them) and the pages that name the cards. The pages clone
+  `v2026.12.20.2`; the NCCL fork's download stays release `.8`. A clone of an earlier release moves along with
+  [Update to a newer release](docs/guide.md#update-to-a-newer-release); then build both sides of the NCCL bridge again
+  if you use it. The boot install, the CUDA layer and the park library are the same as in `v2026.12.20`.
+
 - **The NCCL bridge: `XCCL_CE=1` moves large calls with the cards' copy engines, DDP 5-9 % faster with larger
   batches.** The transfer kernel uses the cards' compute units, and the program's kernels beside it slow down (on an
   RTX 3090 its matrix multiplications took 2-4 times as long). With `XCCL_CE=1` on either side, calls of 4 MiB and
