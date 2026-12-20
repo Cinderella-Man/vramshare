@@ -21,7 +21,7 @@ memory, step 9 makes your program use it, and step 10 keeps it after a reboot. A
 Get this repository at its newest release, then ask your machine:
 
 ```bash
-git clone --branch v2026.12.20 https://github.com/Cinderella-Man/vramshare.git ~/vramshare
+git clone --branch v2026.12.20.2 https://github.com/Cinderella-Man/vramshare.git ~/vramshare
 ```
 
 Git's note about a "detached HEAD" is expected: the clone holds the release.

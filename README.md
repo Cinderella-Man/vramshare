@@ -145,7 +145,7 @@ card beside one of them it says there is one GPU. Your page is then [docs/amd.md
 [docs/arc.md](docs/arc.md).
 
 ```bash
-curl -fsSO https://raw.githubusercontent.com/Cinderella-Man/vramshare/v2026.12.20/tools/which-setup.py && python3 which-setup.py
+curl -fsSO https://raw.githubusercontent.com/Cinderella-Man/vramshare/v2026.12.20.2/tools/which-setup.py && python3 which-setup.py
 ```
 
 With `--test` it also copies 64 MiB each way between every pair the driver offers CUDA P2P for and compares every
