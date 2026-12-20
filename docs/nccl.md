@@ -1,22 +1,23 @@
-<a id="nccl-with-memory-sharing-an-nccl-fork-for-pairs-cuda-cannot-connect"></a>
-# The NCCL fork: llama.cpp, PyTorch and vLLM across cards CUDA will not pair
+<a id="nccl-with-memory-sharing-an-nccl-fork-for-pairs-cuda-cannot-connect"></a><a id="the-nccl-fork-llamacpp-pytorch-and-vllm-across-cards-cuda-will-not-pair"></a>
+# The NCCL fork: llama.cpp, PyTorch and vLLM send data card to card, not through system RAM
 
 - **What you get:** llama.cpp, PyTorch or vLLM, with one model split across your cards, sends its data straight from
   card to card instead of [through system RAM](glossary.md#the-detour-through-system-ram). On a Tesla V100 + RTX 3090
   that made vLLM about 15 % faster on prompts, and GPT training 20-26 % faster on such pairs. One chat stream gained
   nothing, llama.cpp gains more from [its own faster settings](#faster-llamacpp-vramshares-tensor-parallel-changes),
   and not every machine gains ([limits](#limits)).
-- **Who it is for:** you run a CUDA program across cards CUDA will not pair: a Tesla V100 or a GTX 750 Ti beside an
-  RTX 3090, any older card beside a newer one, or any two cards on an Intel Core CPU, which passes only writes between
-  its slots ([intel.md](intel.md)). Where CUDA pairs your cards (two RTX 3090s, say), follow
+- **Who it is for:** you run a CUDA program across cards whose exchanges go through system RAM: a Tesla V100 or a GTX
+  750 Ti beside an RTX 3090, any older card beside a newer one, or any two cards on an Intel Core CPU, which passes
+  only writes between its slots ([intel.md](intel.md)). Where CUDA pairs your cards (two RTX 3090s, say), follow
   [the P2P guide](https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus): you need no fork there, with
   [one exception](#with-real-cuda-p2p-too-p2p-for-small-calls-read-mode-for-large-ones).
 - **What you need first:** VRAMShare working on your cards, up to
   [the copy test of guide.md](guide.md#8-copy-between-the-two-cards). The fork itself is a download. Every item, with
   its check: [What you need](#what-you-need).
 
-[NCCL](glossary.md#nccl) is NVIDIA's library that moves data between cards for CUDA programs. Between two cards that
-CUDA refuses to pair, such as a Tesla V100 and an RTX 3090, NCCL has no direct route and goes through system RAM.
+[NCCL](glossary.md#nccl) is NVIDIA's library that moves data between cards for CUDA programs. Between two cards of
+different generations, such as a Tesla V100 and an RTX 3090, or any two cards on an Intel Core CPU, NCCL has no direct
+route and goes through system RAM.
 This page sets up **a fork of NCCL 2.32.7 with one more transport**, NCCL's word for a route. The transport moves
 NCCL's data card to card through VRAMShare's shared memory. The [fork](glossary.md#nccl-fork) is a drop-in
 `libnccl.so.2`, so programs need no change.
@@ -38,8 +39,8 @@ detail of the NCCL fork:
 
 ## What you need
 
-- **Cards CUDA will not pair.** Where CUDA already offers peer access, stock NCCL is the simple route. The fork adds
-  something there only in one case: [with real CUDA P2P too](#with-real-cuda-p2p-too-p2p-for-small-calls-read-mode-for-large-ones).
+- **Cards whose exchanges go through system RAM**, as in *Who it is for* above. Where CUDA already offers peer
+  access, stock NCCL is the simple route. The fork adds something there only in one case: [with real CUDA P2P too](#with-real-cuda-p2p-too-p2p-for-small-calls-read-mode-for-large-ones).
 - **VRAMShare working on your cards.** Check: `sudo cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf` prints `Y`,
   and VRAMShare's copy test passes. Its [`nvidia-drm`](glossary.md#kernel-module-nvidia-drm), a part of NVIDIA's
   driver, is then loaded with `peer_vidmem_dmabuf=1`. [volta-dmabuf.md](volta-dmabuf.md) sets it up for a Tesla V100,
@@ -353,7 +354,7 @@ parallelism and `mpirun` run it. Nothing changes in the program, and the setting
   Newer cards do not show it. Stock NCCL costs 0-1 % with the setting.
 - **vLLM**:
   - Its own all-reduce, its [custom all-reduce](glossary.md#vllms-own-all-reduce-custom-all-reduce), needs CUDA P2P
-    and turns itself off without it, so on cards CUDA will not pair the fork carries every sum.
+    and turns itself off without it, so on cards without CUDA P2P the fork carries every sum.
     `--disable-custom-all-reduce` makes that explicit. Where CUDA P2P works too, keep it on with identical cards on
     CPU lanes and turn it off otherwise ([vLLM where CUDA P2P works too](#vllm-where-cuda-p2p-works-too-keep-vllms-own-all-reduce)).
   - vLLM's own builds have no code for a Tesla V100 (sm_70): 0.33 and newer come for CUDA 13 only, and its CUDA 12.9

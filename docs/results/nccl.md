@@ -4,7 +4,7 @@
 - **What you find here:** every measurement of VRAMShare's [NCCL fork](../glossary.md#nccl-fork), the evidence behind
   [nccl.md](../nccl.md): tokens per second in llama.cpp and vLLM, training speed, all-reduce speed. Each report names
   its cards, their slots and the driver, says what was checked, and carries its date where one was recorded.
-- **In short:** on a Tesla V100 beside an RTX 3090, a pair [CUDA](../glossary.md#cuda-and-vulkan) will not connect,
+- **In short:** on a Tesla V100 beside an RTX 3090, two generations without [CUDA](../glossary.md#cuda-and-vulkan) P2P,
   the fork made llama.cpp 29 % faster on prompts (5 % once llama.cpp's own speed-ups are on) and vLLM 15.5 % faster.
   GPT training ran 20-26 % faster on such pairs. All of that is against the route through
   [system RAM](../glossary.md#system-ram). A single stream of generated text gained nothing, and how much you gain
@@ -17,12 +17,12 @@
 ## In short: what the fork gains
 
 The fork is compared with stock [NCCL](../glossary.md#nccl): the library that moves data between the cards for
-llama.cpp, PyTorch and vLLM, as NVIDIA ships it. Where CUDA will not pair two cards, stock NCCL sends everything
-through system RAM. The fork sends it from card to card, through VRAMShare's
+llama.cpp, PyTorch and vLLM, as NVIDIA ships it. Between cards of different generations, or any two cards on an
+Intel Core CPU, stock NCCL sends everything through system RAM. The fork sends it from card to card, through VRAMShare's
 [memory sharing](../glossary.md#memory-sharing-vramshare). All of it concerns one model split so that every card
 works on every layer ([tensor parallel](../glossary.md#tensor-parallel-tensor-split-layer-split)).
 
-**Cards CUDA will not pair**, such as a Tesla V100 or an RTX 2060 beside an RTX 3090:
+**Cards of different generations**, such as a Tesla V100 or an RTX 2060 beside an RTX 3090:
 
 - **llama.cpp.** With a Tesla V100 in a PCIe 3.0 x4 [chipset slot](../glossary.md#cpu-slot-cpu-lanes-chipset-slot)
   and an RTX 3090 in a PCIe 4.0 x16 slot, the fork makes plain llama.cpp **29 % faster** on prompts. It moves large
@@ -37,7 +37,7 @@ works on every layer ([tensor parallel](../glossary.md#tensor-parallel-tensor-sp
 - **vLLM.** On a Tesla V100 + RTX 3090 on [one split CPU slot](../glossary.md#riser-oculink-bifurcation-splitter),
   prompts are 15.5 % faster and 32 streams at once are 7.4 % faster. One stream is as fast as before. On an
   RTX 2060 + RTX 3090, prompts are 17 % faster.
-- **Training.** GPT training ran 20-26 % faster than stock NCCL through system RAM on pairs CUDA cannot connect
+- **Training.** GPT training ran 20-26 % faster than stock NCCL through system RAM on such pairs
   ([training](#training-a-gpt-model-pytorch-ddp)).
 
 **Cards CUDA can pair**, such as RTX 3090s with the driver of
@@ -83,7 +83,7 @@ with NVIDIA's NCCL ([release .2 on every route](#every-route-release-2), [final 
 
 **Where the gain is small or none:**
 
-- **One stream of generated text**, without direct mode. On the pairs CUDA will not pair, vLLM's single stream and
+- **One stream of generated text**, without direct mode. On pairs of two generations, vLLM's single stream and
   llama.cpp's generation ran as fast with stock NCCL as with the fork.
 - **A Tesla V100 in the x16 slot**, with the RTX 3090 in the chipset slot. The fork's lead over stock NCCL shrinks
   from +29 % to +5 % or less ([slots swapped](../../reports/ryzen9-3900x_msi-mpg-b550-gaming-plus_tesla-v100-32gb_rtx3090-chipset.md#the-v100--rtx-3090-with-the-slots-swapped)).
@@ -292,7 +292,7 @@ four or more cards.
 *Measured with an earlier build of release .2. The released build's numbers on the RTX 3090s, with faster small calls: [release .2 as released](#release-2-final).*
 
 **In short:** release `v2.32.7-vramshare.2` of the fork, against NVIDIA's own NCCL 2.32.7. On a Tesla V100 + RTX 3090,
-which CUDA will not pair, llama.cpp read prompts 22 % faster than with NVIDIA's NCCL through system RAM and generated
+two generations without CUDA P2P, llama.cpp read prompts 22 % faster than with NVIDIA's NCCL through system RAM and generated
 7 % faster. On three RTX 3090s, which the P2P guide's driver pairs, VRAMShare came within 2 % of CUDA P2P on two cards
 and stayed 8 % behind it on three. Over CUDA P2P the fork was as fast as NVIDIA's NCCL in whole programs and 17-20 %
 quicker on the smallest calls.
@@ -310,7 +310,7 @@ Four routes, one process per card:
 - **NVIDIA's NCCL, CUDA P2P**: `NCCL_P2P_LEVEL=SYS`, and `NCCL_P2P_READ_ENABLE=1` on the two cards on CPU lanes, as
   the P2P guide sets it.
 - **The release, VRAMShare**: the combined mode (`NCCL_VRAMSHARE_TRANSPORT=1`, `NCCL_VRAMSHARE_SPLIT_BYTES=4194304`,
-  `NCCL_VRAMSHARE_DIRECT=1`) with CUDA P2P off, as on cards CUDA will not pair.
+  `NCCL_VRAMSHARE_DIRECT=1`) with CUDA P2P off, as on cards without it.
 - **The release, CUDA P2P**: the transport off, the same settings as NVIDIA's NCCL over CUDA P2P.
 
 Each was run twice, the second round in reverse order. Both numbers are given where they differ.
@@ -480,7 +480,7 @@ RTX 3090, GPT training took 217.8 ms per step against 265.2 through system RAM.
 
 Every route ran on one build, the fork's branch `2.32.7-vramshare`, and was chosen by its settings
 ([direct mode](../nccl.md#direct-mode-small-calls-card-to-card-too) explains them). CUDA P2P was switched off
-(`NCCL_P2P_DISABLE=1`) where the driver would offer it, as on a pair CUDA cannot connect. The four routes:
+(`NCCL_P2P_DISABLE=1`) where the driver would offer it, as on a pair without it. The four routes:
 
 - **system RAM**: NCCL's own path.
 - **published**: the two lanes with [copy engines](../glossary.md#copy-engine), the part of a card that copies memory
@@ -728,7 +728,7 @@ runs each:
 <a id="training-a-gpt-model-pytorch-ddp"></a>
 ## Tesla V100 + RTX 3090, RTX 2060 + Tesla V100, RTX 3090s: GPT training with PyTorch DDP (+21 to +26 % without P2P)
 
-**In short:** on pairs CUDA will not connect, a GPT model trained 21 to 26 % faster with the fork than with stock
+**In short:** on pairs of two generations, a GPT model trained 21 to 26 % faster with the fork than with stock
 NCCL through system RAM: +21 % and +23 % on a Tesla V100 + RTX 3090, +26 % on an RTX 2060 + Tesla V100. On two
 RTX 3090s on CPU lanes the fork trained at 103-104 % of real CUDA P2P's speed, and at 97-98 % with one card behind
 the chipset. Syncing the gradients only every fourth micro-batch shrinks the gain to +11 %.

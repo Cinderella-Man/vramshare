@@ -187,7 +187,7 @@ const RESULTS = {
     setup: 'full', src: ['My tests: X570 and B550 boards', 'User report: B650 board, works but slower than system RAM'],
     extra: 'On an AM5 board (B650, X670 and the like), set NCCL_VRAMSHARE_SPLIT_BYTES=auto: the fork then keeps system RAM where it is faster.',
     page: ['every setup tried', doc('compatibility.md')] },
-  amdNN: { v: ['Works', 'v-ok'], what: 'Two NVIDIA cards on CPU lanes that CUDA will not connect: different generations, or a Tesla V100 beside a newer card.',
+  amdNN: { v: ['Works', 'v-ok'], what: 'Two NVIDIA cards of different generations on CPU lanes, or a Tesla V100 beside a newer card.',
     head: null, setup: 'full', src: ['My tests: many pairs, from a GTX 750 Ti to an RTX 3090 and a Tesla V100'],
     page: ['every setup tried', doc('compatibility.md')] },
   amdNA: { v: ['Works', 'v-ok'], what: 'An NVIDIA card and an AMD Radeon card train and run one model together.',
