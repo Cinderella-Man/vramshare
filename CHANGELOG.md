@@ -7,6 +7,14 @@
 
 ## 2026-12-20
 
+- **The NCCL bridge: `XCCL_CE=1` moves large calls with the cards' copy engines, DDP 5-9 % faster with larger
+  batches.** The transfer kernel uses the cards' compute units, and the program's kernels beside it slow down (on an
+  RTX 3090 its matrix multiplications took 2-4 times as long). With `XCCL_CE=1` on either side, calls of 4 MiB and
+  more go through both cards' copy engines, and the compute units stay with the program. On an RTX 3090 and an RX
+  6800 XT, with `XCCL_SLOT_KB=4096`: DDP's training steps 5-9 % shorter with 256 and 1,024 rows per card (the same with
+  64), FSDP2's up to 12 % longer, so it is not the default
+  ([numbers](tools/amd/nccl-bridge/README.md#copy-engines)). Both sides need this version.
+
 - **The NCCL bridge: `XCCL_N2A=auto` sends large calls out of the NVIDIA card's memory, DDP 6 % faster.** The NVIDIA
   card's data for the AMD card goes through system RAM. `XCCL_N2A=auto` adds a second lane in the NVIDIA card's video
   memory, which the AMD card reads, for calls of 1 MiB and more, with the NVIDIA card in a CPU slot and both slots at

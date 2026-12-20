@@ -246,10 +246,16 @@ static void check_reduce_scatter(ncclDataType_t t, int op, size_t n, uint32_t se
   in.up();
   NC(ncclReduceScatter(in.d, out.d, n, t, (ncclRedOp_t)op, g_comm, g_st));
   out.down();
-  size_t wrong = 0;
+  size_t wrong = 0, shown = 0;
   for (size_t i = 0; i < n; i++) {
     size_t gi = g_rank * n + i;
-    wrong += get(t, out.h.data(), i) != opv(op, val(t, 0, gi, seed), val(t, 1, gi, seed));
+    const double got = get(t, out.h.data(), i), want = opv(op, val(t, 0, gi, seed), val(t, 1, gi, seed));
+    if (got != want && shown < 4 && (i < 4 || shown < 2 || i + 4 > n)) {  // what it holds instead: whose data, if any
+      shown++;
+      printf("[rank %d]   element %zu: got %.17g, want %.17g (mine %.17g, peer's %.17g)\n", g_rank, i, got, want,
+             val(t, g_rank, gi, seed), val(t, 1 - g_rank, gi, seed));
+    }
+    wrong += got != want;
   }
   report("reducescatter", t, op, n, wrong, true);
   Buf r0(n * ts);  // reduce to root 1

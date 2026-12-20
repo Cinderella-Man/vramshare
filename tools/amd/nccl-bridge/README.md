@@ -256,6 +256,12 @@ Level Zero and runs the same kernels, compiled with SYCL ([`sycl_gpu.h`](sycl_gp
 | `XCCL_TRANSPORT` | `auto` | `auto`: the VRAMShare lane when VRAMShare's `nvidia-drm` is loaded, the layout suits it and (with an RX 6000 or newer) `amdgpu_nv_peer` maps the NVIDIA card's memory uncached, otherwise system RAM (below); `vram`, `host`: exactly that, failing otherwise; `vram2`: both lanes in the receiving card's video memory, so both directions go card to card. With an AMD card it needs `amdgpu_nv_peer` loaded and, on an RX 400/500, ROCm with the patch set's `gfx8-coherent-vram-aperture`; with an Intel card, `xe_nv_peer` loaded; a check at the start refuses it when the other card's kernels don't see the NVIDIA card's writes |
 | `XCCL_N2A` | `host` | read on the NVIDIA rank: `host` puts the NVIDIA to AMD lane in system RAM; `auto` (on the `vram` route) keeps it and, with an AMD card, the NVIDIA card in a CPU slot and both slots at 16 GT/s (PCIe 4.0) or more, adds a second one in the NVIDIA card's video memory, which the AMD card reads across PCIe, for calls of `XCCL_N2A_VRAM_KB` and more: on an RTX 3090 + RX 6800 XT, DDP training 6 % faster and FSDP2 up to 5 % slower ([when it pays](#two-nvidia-to-amd-lanes)); `vram`: the NVIDIA card's video memory for every call (no patch needed) |
 | `XCCL_N2A_VRAM_KB` | 1024 | with `XCCL_N2A=auto`: from how many KiB a call's NVIDIA to AMD part takes the lane in the NVIDIA card's memory; `0`: one lane, in system RAM |
+| `XCCL_CE` | off | `1` on either rank: both sides move calls of `XCCL_CE_MIN_KB` and more with their cards' copy engines (the DMA engines that move memory on their own) instead of the transfer kernel, which leaves the compute units to the program's kernels beside the call; `0` on either keeps both off. Set it with `XCCL_SLOT_KB=4096`. On an RTX 3090 + RX 6800 XT, DDP training with larger batches 5-9 % faster, FSDP2 up to 12 % slower ([when it pays](#copy-engines)). Not for calls in CUDA graphs |
+| `XCCL_CE_MIN_KB` | 4096 | with `XCCL_CE`: from how many KiB a call goes to the copy engines (the value of the rank that set `XCCL_CE=1`) |
+| `XCCL_CE_HERE` | | for measuring: `0`, or the other side's vendor (`amd`, `nvidia`, `intel`), keeps this side on its transfer kernel while the other side uses its copy engines (slower than both on either) |
+| `XCCL_CE_ENGINES` | the two highest free | AMD side, with `XCCL_CE`: the SDMA engines for sends and receives, as `s,r` (engine 0 is HIP's own) |
+| `XCCL_CE_CHECK` | 0 | AMD side, for testing: `1` checks every flag the copy engines wait for against the protocol and reports the first that is out of order |
+| `XCCL_CE_FLUSH` | 1 | NVIDIA side, with `XCCL_CE`: a receive's wait asks the card to make the peer's writes visible first, where the card can (the RTX 3090 can't); `0`: off |
 | `XCCL_CHANNELS` | from the cards | parallel channels (one GPU block each); default: the smaller card's compute units / 4 (4-32): RX 470 8, RTX 3090 20 |
 | `XCCL_SLOT_KB` | 1024 | slot size per channel (two slots a channel) |
 | `XCCL_VRAM_CHUNK_KB` | 128 | on the `vram` route, a call of 1 MiB or more goes in two chunks per channel, at most this size, so the next chunk crosses while the card adds up the last ([below](#chunks-on-the-vram-route)); `0`: one chunk per channel, up to the slot, as on `host`, on `vram2` and with an Intel card. Both ranks need a build from 2026-12-20 or later: with an older build on either side, both chunk the old way |
@@ -379,6 +385,31 @@ behind a chipset (the 3090 behind the X570 chipset: DDP 11-12 % slower with `XCC
 PCIe 4.0 (an RX 470 reading an RTX 3080's memory, both at PCIe 3.0, all-reduced at 1.6 GB/s at 64 MiB, below system
 RAM's 1.9).
 
+<a id="copy-engines"></a>
+**Copy engines (`XCCL_CE=1`).** The transfer kernel moves a call's data with the cards' compute units, and the
+program's own kernels beside it slow down: in FSDP2 training on the RTX 3090 and RX 6800 XT above, the 3090's matrix
+multiplications took 2-4 times as long beside the transfers. With `XCCL_CE=1` each card's copy engines move the chunks
+instead, through the same slots and flags: on the NVIDIA side gated by CUDA's stream waits, on the AMD side by ROCm's
+SDMA copies, which a one-thread kernel releases as the flags arrive. Beside the copy engines the 3090's matrix
+multiplications ran at full speed, and a call launched with four matmuls of 2048 x 2048 on both cards took 15-17 %
+less (FSDP2's all-gather of 33.5 MB: 4.88 against 5.86 ms). Alone, reductions are 5 % slower (the adding up is a pass
+of its own after the copies) and all-gathers 10 % faster. Training (`train_check.py`, 42 M parameters), median step on
+the 3090 in ms, `XCCL_SLOT_KB=4096`, two runs each in turn ([details](../../../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md#the-nccl-bridges-copy-engines)):
+
+| Batch per card | DDP, transfer kernel | DDP, copy engines | FSDP2, transfer kernel | FSDP2, copy engines |
+|---|---|---|---|---|
+| 64 | 23.81 / 23.80 | 23.84 / 23.81 | 30.19 / 30.07 | 33.88 / 33.72 |
+| 256 | 26.63 / 26.12 | **24.97 / 24.95** | 30.40 / 31.14 | 33.59 / 33.83 |
+| 1024 | 37.91 / 37.97 | **34.23 / 34.75** | 39.19 / 39.41 | 38.73 / 39.60 |
+
+DDP with more compute per step gains; this FSDP2 job is limited by the link (240 MiB cross each way per step, and the
+3090's copy engine writes into system RAM at 10.4-11.2 GB/s while the Radeon writes into the 3090, about the link's
+limit both ways at once), and each of its 12-13 calls per step takes longer to fill and drain with 1 MiB chunks than
+the kernel's 128 KiB ones. So the copy engines are not the default. Both sides must use them: with one side's alone
+every step was longer than with the kernel (DDP, batch 256: 27.4-27.9 ms with the Radeon's alone, 31.5-32.0 with the
+3090's alone). Don't combine them with `XCCL_N2A=auto`: the Radeon's copy engines then read the 3090's memory across
+PCIe, and DDP's steps took 14-15 % longer than with the copy engines over system RAM.
+
 **Both cards on CPU lanes** (the same pair through a splitter in the CPU's x16 slot, PCIe 3.0 x4 each). The suite's
 all-reduce, fp32 in place, time per call:
 
@@ -431,3 +462,8 @@ system RAM. Other NVIDIA + AMD training I found also joins separate machines ove
 - **NCCL's symmetric-memory registration is refused**; programs fall back to the ordinary path.
 - An aborted group that ran calls keeps its memory until the next group starts or the process ends; destroying it
   frees everything.
+- **Copy engines on the NVIDIA side (`XCCL_CE`)**: a communicator aborted after such calls over a lane in video
+  memory keeps about 20 MiB of the NVIDIA card's memory (on `vram2` also of the AMD card's) until the process ends,
+  even after the next group starts; over system RAM (`host`) nothing is kept. And a kernel of your program that CUDA
+  loads for the first time while such a call waits for a peer that is gone waits with it (CUDA loads kernels at their
+  first launch); `CUDA_MODULE_LOADING=EAGER` loads them all at the start.
