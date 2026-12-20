@@ -10,8 +10,10 @@
 - **The NCCL fork lets go after a process dies** (release `v2.32.7-vramshare.8`). Its own small-call kernels (the
   one-shots and the INT8 all-reduce) waited for a dead process's data with no way out, so `ncclCommAbort` in the others
   never returned. They now check NCCL's abort flag as NVIDIA's kernels do: on two RTX 3090s the abort returned in
-  0.5-0.7 s where release `.7` still waited after 30 s
-  ([troubleshooting](docs/troubleshooting.md#nccl-the-other-processes-hang-after-one-died)).
+  0.5-0.7 s where release `.7` still waited after 30 s. With VRAMShare's transport on, which sends calls under 4 MiB
+  through a second communicator, the abort of a larger call hung as well; `ncclCommShrink` with `NCCL_SHRINK_ABORT`
+  left the waiting call stuck, and a communicator could not be destroyed after `ncclCommRevoke`. All of these now
+  return within a second ([troubleshooting](docs/troubleshooting.md#nccl-the-other-processes-hang-after-one-died)).
 
 - **`NCCL_ALGO` and `NCCL_PROTO` turn the fork's one-shots off** (release `.8`), as does an algorithm chosen for one
   call: they ran before NCCL's choice, so the usual way to rule out a path left them running.

@@ -31,7 +31,7 @@
 | The NCCL fork goes through system RAM only when run as a service or in a container: not faster, and no message | [NCCL in a service](#nccl-every-pair-goes-through-system-ram-only-in-a-service) |
 | vLLM or PyTorch is fast in one start and slower in the next, with nothing changed; small NCCL calls two to three times slower than in another run | [NCCL slower in some starts](#nccl-slower-in-some-starts-than-in-others-the-cards-were-idle-when-it-started) |
 | Free memory shrinks after each start of an NCCL program; `/dev/shm` holds many `nccl-` files of about 70 MB | [NCCL: RAM shrinks after many restarts](#nccl-ram-shrinks-after-many-restarts-devshm-holds-nccl--files) |
-| A process of an NCCL job died, and `ncclCommAbort` in the others never returns | [NCCL: the others hang after a process died](#nccl-the-other-processes-hang-after-one-died) |
+| A process of an NCCL job died, and `ncclCommAbort`, a shrink or a revoke in the others never finishes | [NCCL: the others hang after a process died](#nccl-the-other-processes-hang-after-one-died) |
 | One process drives several cards: a CUDA graph of a few hundred NCCL calls never finishes; `cudaGraphLaunch` does not return | [A CUDA graph of hundreds of NCCL calls never finishes](#one-process-several-cards-a-cuda-graph-of-hundreds-of-nccl-calls-never-finishes) |
 | Three cards: llama.cpp's prompts slower with VRAMShare than with CUDA P2P (about 8 %), generation as fast | [Three cards: prompts behind CUDA P2P](#three-cards-prompts-behind-cuda-p2p-the-lanes-cut) |
 | An AMD card is missing from `lspci` in a split CPU slot, or the kernel log shows `broken device, retraining non-functional downstream link` or `ring gfx test failed (-110)` | [An AMD card does not come up in a split CPU slot](#an-amd-card-does-not-come-up-in-a-split-cpu-slot) |
@@ -766,20 +766,28 @@ three days, 29 GB of RAM, with swap full. A Strata start left 6 files with relea
 
 ## NCCL: the other processes hang after one died
 
-**You see:** one process of a job died (killed, out of memory, a crash) during a small all-reduce, and in the others
-`ncclCommAbort` never returns, so they cannot end.
+**You see:** one process of a job died (killed, out of memory, a crash) during an all-reduce, and in the others
+`ncclCommAbort` never returns, so they cannot end. Or the others drop the dead process and carry on: after
+`ncclCommShrink(..., NCCL_SHRINK_ABORT)` the call that was waiting never finishes, or after `ncclCommRevoke`
+`ncclCommDestroy` never returns.
 
-**What it means:** the fork's own small-call kernels (the one-shots, on RTX 30 cards over CUDA P2P) waited for the dead
-process's data with no way out, and NCCL waits for its kernels before it lets go of a communicator.
+**What it means:** the fork's own small-call kernels (the one-shots, on RTX 30 cards over CUDA P2P, and the INT8
+all-reduce) waited for the dead process's data with no way out, and NCCL waits for its kernels before it lets go of a
+communicator. With VRAMShare's transport on, calls under 4 MiB go through a second communicator, and letting go of it
+waited for the first one's stuck call; shrink and revoke stopped waiting before the fork's kernels had noticed.
 
 **What to do:** use the fork's release `v2.32.7-vramshare.8` or newer
 ([nccl.md, step 1](nccl.md#1-get-the-nccl-fork-download-it-or-build-it)). Its kernels check NCCL's abort flag as
-NVIDIA's own kernels do. With an older release, `NCCL_VRAMSHARE_ONESHOT=0` turns those kernels off.
+NVIDIA's own kernels do. With an older release, `NCCL_VRAMSHARE_ONESHOT=0` turns those kernels off and
+`NCCL_VRAMSHARE_SPLIT_BYTES=0` the second communicator.
 
 **How it was found:** a code review, then on two RTX 3090s, 2026-12-19: one process killed itself before its 50th
 all-reduce; the other called `ncclCommAbort` 3 s later. With release `.7` the abort still waited after 30 s at
 16 KiB and 512 KiB (the one-shots) and with the INT8 all-reduce; at 8 MiB (NCCL's own ring) it returned in 0.5 s.
-With the fix it returned in 0.5-0.7 s in every case.
+With the fix it returned in 0.5-0.7 s in every case. A second review found the rest, tested the same way on
+2026-12-20: with VRAMShare's transport and its second communicator, an 8 MiB call's abort still waited after 30 s (now
+0.7 s); after a shrink, the waiting call never finished at 16 KiB, 512 KiB and with INT8 (now at once, and the shrunk
+communicator sums right); after a revoke, destroying the communicator waited more than 30 s (now 0.01 s).
 
 ## One process, several cards: a CUDA graph of hundreds of NCCL calls never finishes
 
