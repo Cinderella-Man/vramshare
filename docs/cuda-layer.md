@@ -4,8 +4,8 @@
   to card, instead of [through system RAM](glossary.md#the-detour-through-system-ram). Nothing is rebuilt and no NCCL
   fork is needed: one library is put in front of NVIDIA's. On three RTX 3090s with NVIDIA's stock driver, GPT training
   ran 30 % faster, vLLM 10-39 % faster, and llama.cpp's prompts 26 % faster.
-- **Who it is for:** NVIDIA cards that CUDA will not pair: any two cards on an Intel Core CPU, GeForce cards on
-  NVIDIA's stock driver, cards of different generations, a Tesla V100 beside an RTX 3090. Not for an AMD card: that
+- **Who it is for:** NVIDIA cards whose exchanges go through system RAM: any two cards on an Intel Core CPU, GeForce
+  cards on NVIDIA's stock driver, cards of different generations, a Tesla V100 beside an RTX 3090. Not for an AMD card: that
   is [amd.md](amd.md).
 - **What you need first:** VRAMShare working on your cards, up to
   [the copy test of guide.md](guide.md#8-copy-between-the-two-cards); a C++ compiler, CUDA's toolkit and Vulkan's
@@ -171,7 +171,7 @@ Anything else: [troubleshooting.md](troubleshooting.md), and an issue with the o
 
 | Setting | What it does |
 |---|---|
-| `VRAMSHARE_CUDA` | `1` (default): only pairs CUDA will not pair; `0`: the layer does nothing; `2`: every pair, for tests on cards that have CUDA P2P |
+| `VRAMSHARE_CUDA` | `1` (default): only pairs where CUDA reports no peer access; `0`: the layer does nothing; `2`: every pair, for tests on cards that have CUDA P2P |
 | `VRAMSHARE_CUDA_IPC=1` | `cudaMalloc` memory becomes shareable: `cudaIpc` and copies between cards through VRAMShare (PyTorch, vLLM) |
 | `VRAMSHARE_CUDA_FOR` | which callers hear that cards are paired, by part of their library's file name; default `nccl`; `all` for programs that share memory only through CUDA's VMM calls |
 | `VRAMSHARE_CUDA_PEERCOPY=0` | copies between cards go through system RAM again, as NVIDIA does them |

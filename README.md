@@ -1,7 +1,7 @@
 <a id="vramshare-share-video-memory-between-nvidia-gpus-of-different-generations"></a><a id="vramshare-nvidia-cards-share-vram-where-cuda-p2p-is-not-possible"></a><a id="vramshare-nvidia-and-amd-cards-share-vram-where-cuda-p2p-is-not-possible"></a><a id="vramshare-nvidia-and-amd-cards-share-vram-on-linux"></a><a id="vramshare-nvidia-amd-and-intel-arc-cards-share-vram-on-linux"></a>
 # VRAMShare: NVIDIA, AMD and Intel cards share VRAM on Linux
 
-You have two or more cards that CUDA will not connect: NVIDIA cards of different generations, such as a Tesla V100
+You have two or more cards like these: NVIDIA cards of different generations, such as a Tesla V100
 beside an RTX 3090, or an RTX 2060 with an RTX 3060, or an NVIDIA card beside an AMD Radeon or an Intel Arc card, or any
 two cards in a PC with an Intel Core CPU. When one model runs across them, everything one card sends the other takes a detour through
 system RAM.
@@ -42,9 +42,9 @@ faster card to card than through system RAM, and PyTorch trained across both, wh
 <a id="results"></a><a id="what-it-gains"></a>
 ## What you get
 
-On the pairs in this table, one model across cards that CUDA cannot connect ran faster than it does through system
-RAM. How much depends on how much of its time your program spends moving data between the cards, and on the slots
-the cards sit in. Rounded figures, each against the same program with stock NCCL through system RAM:
+On the pairs in this table, one model across the cards ran faster than it does through system RAM. How much depends
+on how much of its time your program spends moving data between the cards, and on the slots the cards sit in.
+Rounded figures, each against the same program with stock NCCL through system RAM:
 
 | Your program | What you gain |
 |---|---|

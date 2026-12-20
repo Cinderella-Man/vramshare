@@ -1,7 +1,7 @@
 # nccl-vramshare @VERSION@ built with CUDA @CUDA@ (@ARCH@)
 
-NVIDIA's NCCL @VERSION@ with one more transport: VRAMShare's memory sharing between GPUs that CUDA cannot pair (a
-Tesla V100 with an RTX 3090, say). Built from [Cinderella-Man/nccl-vramshare](https://github.com/Cinderella-Man/nccl-vramshare),
+NVIDIA's NCCL @VERSION@ with one more transport: VRAMShare's memory sharing, so cards whose exchanges would go through
+system RAM (a Tesla V100 with an RTX 3090, any two cards on an Intel Core CPU) send them card to card. Built from [Cinderella-Man/nccl-vramshare](https://github.com/Cinderella-Man/nccl-vramshare),
 commit `@COMMIT_FULL@`. Memory sharing turns itself on where VRAMShare's `nvidia-drm` option is loaded, except
 between cards that all have CUDA P2P, which keep NCCL's P2P; `NCCL_VRAMSHARE_TRANSPORT=0` turns it off. Without it, it
 is NCCL @VERSION@ with changes that also help over CUDA P2P and through system RAM: small all-reduces between two or three cards in fewer messages, on a kernel of their

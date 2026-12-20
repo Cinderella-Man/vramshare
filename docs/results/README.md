@@ -2,8 +2,8 @@
 
 - **What you find here:** every number behind the README and the guides, with the machine, the driver and the date it
   was measured. Successes and failures both.
-- **In short:** on cards CUDA cannot connect, programs that split one model across the cards ran faster with VRAMShare
-  than through system RAM, with identical answers: GPT training 20-26 %, vLLM's prompts about 15 %. llama.cpp's
+- **In short:** on cards whose exchanges otherwise go through system RAM, programs that split one model across the
+  cards ran faster with VRAMShare than through system RAM, with identical answers: GPT training 20-26 %, vLLM's prompts about 15 %. llama.cpp's
   prompts ran between 18 % slower and 45 % faster, depending on the cards and the slots they sit in. A single stream
   of generated text gains little or nothing. Any two cards on an Intel Core CPU: [intel.md](../intel.md). An NVIDIA
   card beside an AMD card: [amd.md](amd.md).
@@ -80,7 +80,7 @@ changes; row 7 is the fastest on prompts, row 8 on generation):
 
 ![Tesla V100 + RTX 3090, Qwen3.8-27B Q8_0, llama.cpp tokens/s, 2048-token prompt / generation: 1 Vulkan through host RAM 347 / 27.9; 2 Vulkan + VRAMShare 412 / 28.9; 3 CUDA, llama.cpp's own all-reduce 647 / 34.7; 4 CUDA + NCCL through host RAM 720 / 33.2; 5 CUDA + the NCCL fork (VRAMShare transport) 932 / 33.1; 6 CUDA + NCCL + llama.cpp-vramshare's speed-ups, -ts 3/1, 974-984 / 33.8; 7 the same with the NCCL fork 1,017-1,028 / 33.7; 8 the speed-ups at -ts 3/2 925 / 37.3](../assets/llama-routes-v100-3090.png)
 
-So for llama.cpp, use the CUDA backend built with NCCL, with the fork on pairs CUDA cannot connect; memory sharing also
+So for llama.cpp, use the CUDA backend built with NCCL, with the fork on pairs without CUDA P2P; memory sharing also
 speeds up the Vulkan backend and other Vulkan programs ([V6](../volta-dmabuf.md#v6-llamacpp-tensor-parallel-with-an-all-reduce-through-shared-video-memory)).
 
 ### NCCL, through the fork
