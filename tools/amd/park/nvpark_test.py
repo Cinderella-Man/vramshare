@@ -161,4 +161,38 @@ if second is not None:
     for i, p in enumerate(ps):
         parks[i % 2].free(p)
     print("left on the second NVIDIA card: %d bytes" % park2.live())
+
+# 7. close(): the NVIDIA card let go (landing buffer, streams, CUDA context), then a new NvPark on it works again
+def amd_vram_used():
+    import glob
+    for d in glob.glob("/sys/class/drm/card*/device"):
+        try:
+            if open(d + "/vendor").read().strip() == "0x1002":
+                return int(open(d + "/mem_info_vram_used").read())
+        except OSError:
+            pass
+    return None
+
+
+if hasattr(park, "close"):
+    torch.cuda.synchronize(dev)
+    before = amd_vram_used()
+    closed = park.close()
+    after = amd_vram_used()
+    freed = (before - after) if before is not None and after is not None else None
+    again = NvPark(dev, nvidia_index=park.index)
+    t = torch.randint(0, 255, (4096,), dtype=torch.uint8, device=dev)
+    p = again.empty_like(t)
+    s = torch.cuda.Stream(device=dev)
+    again.store(p, t, s)
+    w = torch.zeros_like(t)
+    again.fetch([w], [p], s, wait=True)
+    torch.cuda.synchronize(dev)
+    ok = closed and torch.equal(w, t) and (freed is None or freed >= 150 << 20)
+    wrong += not ok
+    print("7 close(): %s, the AMD card's memory %s; a new NvPark on the card afterwards: %s"
+          % ("done" if closed else "NOT DONE (an old library)",
+             "%d MiB less used" % (freed >> 20) if freed is not None else "not readable",
+             "right" if torch.equal(w, t) else "WRONG"))
+    again.free(p)
 print("RESULT", "ALL OK" if wrong == 0 else "%d WRONG" % wrong)

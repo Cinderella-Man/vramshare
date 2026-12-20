@@ -89,6 +89,8 @@ def _setup(lib):
         lib.vsp_rev_fetch.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong, ctypes.c_int]
         lib.vsp_rev_store.argtypes = [ctypes.c_int, ull_p, ull_p, ull_p, ctypes.c_ulonglong]
         lib.vsp_rev_card.restype = ctypes.c_char_p
+    if hasattr(lib, "vsp_shutdown"):
+        lib.vsp_shutdown.restype = None
     lib.vsp_card.restype = ctypes.c_char_p
     lib.vsp_error.restype = ctypes.c_char_p
     return lib
@@ -360,3 +362,21 @@ class NvPark:
         for p in list(self._live):
             self._l.vsp_rev_free(p)
         self._live.clear()
+
+    def close(self):
+        """Lets the NVIDIA card go: every buffer given back (reset), then the landing buffer in the AMD card's memory,
+        the library's streams and its CUDA context on the NVIDIA card. For a program that decides not to use the card
+        after all (it copies slower than system RAM): the context and the landing buffer otherwise stay for the life of
+        the process. Returns False with a library built before close() existed (nothing is let go then). The object
+        is not usable afterwards."""
+        if not hasattr(self._l, "vsp_rev_shutdown"):
+            return False
+        if getattr(self, "_closed", False):
+            return True                  # once only: a later NvPark on this card may have the same library again
+        self.reset()
+        if self._l.vsp_rev_shutdown():
+            raise RuntimeError("vramshare_park: " + self._l.vsp_error().decode())
+        self._l.vsp_shutdown()
+        self._closed = True
+        _NV_LIBS.pop(self.index, None)  # a later NvPark for this card loads it afresh
+        return True
