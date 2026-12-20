@@ -7,6 +7,12 @@
 
 ## 2026-12-20
 
+- **Release `v2026.12.20`**: everything below, and the CUDA layer and boot install fixes of 2026-12-19 listed above
+  `v2026.12.19.2`. The pages clone `v2026.12.20` and download the NCCL fork's release `.8`; a clone of an earlier
+  release moves along with [Update to a newer release](docs/guide.md#update-to-a-newer-release). Then build again
+  what you use: the boot install (`sudo scripts/vramshare-boot install --yes`), the CUDA layer
+  (`bash tools/cuda-layer/build.sh`) and both sides of the NCCL bridge.
+
 - **The NCCL fork lets go after a process dies** (release `v2.32.7-vramshare.8`). Its own small-call kernels (the
   one-shots and the INT8 all-reduce) waited for a dead process's data with no way out, so `ncclCommAbort` in the others
   never returned. They now check NCCL's abort flag as NVIDIA's kernels do: on two RTX 3090s the abort returned in
