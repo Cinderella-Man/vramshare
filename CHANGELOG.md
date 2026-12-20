@@ -7,6 +7,13 @@
 
 ## 2026-12-20
 
+- **Release `v2026.12.20.3`**: the two entries below (the NCCL bridge with `XCCL_CE=1` keeps its memory across
+  groups; the comparison with stock PyTorch on the pages). The pages clone `v2026.12.20.3`; the NCCL fork's download
+  stays release `.8`. A clone of `v2026.12.20.2` moves along with
+  [Update to a newer release](docs/guide.md#update-to-a-newer-release); then build the NCCL bridge's NVIDIA side again
+  if you use it with `XCCL_CE=1` (the AMD side's library is the same). The boot install, the CUDA layer and the park
+  library are the same as in `v2026.12.20.2`.
+
 - **The NCCL bridge with `XCCL_CE=1` no longer loses 20 MiB of the NVIDIA card's memory per group.** CUDA keeps
   memory that its copy engines waited on or wrote flags into until the process ends, even once it is freed (copies
   and kernels on the same memory don't do this). A job that made a group, aborted it and made another lost a lane in
