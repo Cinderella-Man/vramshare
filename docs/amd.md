@@ -631,7 +631,8 @@ the rest.
    python3 tools/amd/park/nvpark_test.py
    ```
    It parks tensors of odd sizes and 2 GiB on the first NVIDIA card, copies them back into the AMD card and compares
-   every byte, the way ComfyUI does it (two streams taking turns, compute between), then in PyTorch's inference mode.
+   every byte, the way ComfyUI does it (two streams taking turns, compute between), then in PyTorch's inference mode,
+   then lets the card go and parks on it again (step 7).
    Expected: `RESULT ALL OK` and a line like `2 NVIDIA -> AMD, 2 GiB: 13.03 GB/s; the caller's thread held 0.2 ms`.
    `VRAMSHARE_PARK_NVIDIA=1` picks the second NVIDIA card. With two NVIDIA cards, `NVPARK_TEST_SECOND=1` also parks on
    the second one at the same time (step 6 of the test).
@@ -689,7 +690,9 @@ stream, wait=None)` copies back into the AMD card (queued by default, `VRAMSHARE
 back. In `torch.inference_mode()` a slice of a placeholder forgets where it came from: pass `ptr(placeholder) + offset`
 there instead. Two NVIDIA cards (or more): one `NvPark(device, nvidia_index=n)` each. The library keeps one NVIDIA card
 per loaded copy, so `vramshare_park.py` loads a copy of `libvramshare_park.so` for each further card (192 MiB of
-landing buffer each in the AMD card's video memory).
+landing buffer each in the AMD card's video memory). `close()` lets a card go when the program will not use it after all
+(a card behind the chipset that copies slower than system RAM): its buffers, the landing buffer and the library's CUDA
+context on it. About 25 MiB stay with ROCm (HIP keeps a queue it made).
 
 <a id="how-it-works"></a>
 ## How it works, briefly

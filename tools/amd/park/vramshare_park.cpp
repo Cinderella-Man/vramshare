@@ -40,6 +40,8 @@
 //                                     moves the counter. wait 1: the call writes each slot itself, then queues its
 //                                     copy out. -1: VRAMSHARE_PARK_SYNC=1 waits, else not
 //   vsp_rev_store(n, dst, src, size, s)  dst (NVIDIA card) <- src (AMD card, after the work queued on s): waits
+//   vsp_rev_shutdown()                undoes vsp_rev_init (every vsp_rev_alloc buffer freed first); vsp_shutdown then
+//                                     lets the NVIDIA card go (its CUDA context)
 //   vsp_reserved() (bytes in pieces), vsp_live() (bytes handed out), vsp_card(), vsp_error(), vsp_shutdown()
 //   vsp_vram_free()                   room left in the parking card's video memory: amdgpu's counters for an AMD card,
 //                                     else Vulkan's memory budget; ~0 if unknown
@@ -67,6 +69,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 
@@ -961,9 +964,16 @@ struct Hip {  // the few HIP calls, from the libamdhip64 the program loaded (no 
   int (*hostGetDevicePointer)(void**, void*, unsigned);
   int (*importExternalMemory)(void**, const void*);
   int (*externalMemoryGetMappedBuffer)(void**, void*, const void*);
+  int (*eventDestroy)(void*);                 // these three only for vsp_rev_shutdown (looked up, not required)
+  int (*free)(void*);
+  int (*destroyExternalMemory)(void*);
 } g_hip;
 const int kHipD2D = 3, kHipGte = 0;
 bool g_rev = false, g_revRunning = false, g_revBroken = false;
+bool g_revStop = false, g_revWorkerAlive = false;  // vsp_rev_shutdown: the worker leaves once its queue is empty
+void* g_rlandHipExt = nullptr;  // HIP's import of the landing buffer
+int g_rlandHipFd = -1;          // its dma-buf, which HIP keeps open even after hipDestroyExternalMemory
+ino_t g_rlandHipIno = 0;
 bool g_revSync = false;         // VRAMSHARE_PARK_SYNC=1: the caller's thread does each chunk (no wait queued on its stream)
 Piece g_rland;                  // 3 slots of the AMD card's video memory: CUDA sees g_rland.ptr, HIP g_rlandHip
 char* g_rlandHip = nullptr;
@@ -988,7 +998,12 @@ void rev_worker() {
   cuCtxSetCurrent(g_ctx);
   std::unique_lock<std::mutex> lk(g_rMu);
   for (;;) {
-    g_rCv.wait(lk, [] { return !g_rChunks.empty(); });
+    g_rCv.wait(lk, [] { return !g_rChunks.empty() || g_revStop; });
+    if (g_rChunks.empty()) {  // vsp_rev_shutdown
+      g_revWorkerAlive = false;
+      g_rCv.notify_all();
+      return;
+    }
     const RChunk c = g_rChunks.front();
     g_rChunks.pop_front();
     const bool broken = g_revBroken;
@@ -1058,7 +1073,14 @@ int vsp_rev_init(const char* hip_lib, int slot_mib) {
   hd.handle.fd = fd;
   hd.size = g_rland.size;
   void* hext = nullptr;
+  struct stat fst;
+  g_rlandHipIno = fstat(fd, &fst) == 0 ? fst.st_ino : 0;
   if (g_hip.importExternalMemory(&hext, &hd) != 0) { close(fd); return fail("hipImportExternalMemory of the landing buffer"); }
+  g_rlandHipExt = hext;
+  g_rlandHipFd = fd;
+  sym(h, "hipEventDestroy", g_hip.eventDestroy);
+  sym(h, "hipFree", g_hip.free);
+  sym(h, "hipDestroyExternalMemory", g_hip.destroyExternalMemory);
   CUDA_EXTERNAL_MEMORY_BUFFER_DESC bd;  // hipExternalMemoryBufferDesc likewise
   memset(&bd, 0, sizeof bd);
   bd.size = g_rland.size;
@@ -1097,7 +1119,62 @@ int vsp_rev_init(const char* hip_lib, int slot_mib) {
   const char* sy = getenv("VRAMSHARE_PARK_SYNC");
   g_revSync = sy && *sy == '1';
   g_rev = g_revRunning = true;
+  g_revStop = false;
+  g_revWorkerAlive = true;
   std::thread(rev_worker).detach();
+  return 0;
+}
+
+// Undoes vsp_rev_init, for a program that decides not to use the NVIDIA card after all: waits for the chunks handed out,
+// stops the worker, and frees the landing buffer (HIP's and CUDA's imports and the AMD card's memory), the CUDA streams
+// and the HIP events. Every buffer of vsp_rev_alloc must be freed first. The counter's 4 KiB of host memory stay (a
+// stream may still be about to read its last value). vsp_shutdown afterwards lets the rest go, the CUDA context included.
+int vsp_rev_shutdown(void) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  if (!g_rev) return 0;
+  {
+    std::lock_guard<std::mutex> rl(g_rMu);
+    if (g_rLiveBytes) return fail("vsp_rev_shutdown: " + std::to_string(g_rLiveBytes) + " bytes still allocated");
+  }
+  rev_drain();
+  {
+    std::unique_lock<std::mutex> rl(g_rMu);
+    g_revStop = true;
+    g_rCv.notify_all();
+    g_rCv.wait(rl, [] { return !g_revWorkerAlive; });
+    g_revRunning = false;
+  }
+  {
+    Push on;
+    for (CUstream* st : {&g_rStream, &g_rStoreStream, &g_rSyncStream}) {
+      if (*st) {
+        cuStreamSynchronize(*st);
+        cuStreamDestroy(*st);
+      }
+      *st = nullptr;
+    }
+  }
+  for (void*& e : g_rEv) {
+    if (e && g_hip.eventSynchronize(e) == 0 && g_hip.eventDestroy) g_hip.eventDestroy(e);
+    e = nullptr;
+  }
+  if (g_rlandHip && g_hip.free) g_hip.free(g_rlandHip);
+  g_rlandHip = nullptr;
+  if (g_rlandHipExt && g_hip.destroyExternalMemory) g_hip.destroyExternalMemory(g_rlandHipExt);
+  g_rlandHipExt = nullptr;
+  // HIP does not close the dma-buf it imported (ROCm 7: it was still open afterwards, holding the 192 MiB); closed here
+  // when the descriptor is still that dma-buf.
+  struct stat fst;
+  if (g_rlandHipFd >= 0 && g_rlandHipIno && fstat(g_rlandHipFd, &fst) == 0 && fst.st_ino == g_rlandHipIno)
+    close(g_rlandHipFd);
+  g_rlandHipFd = -1;
+  {
+    std::lock_guard<std::mutex> pk(g_pieceMu);
+    release(g_rland);
+  }
+  g_revBroken = false;
+  g_revErr.clear();
+  g_rev = false;
   return 0;
 }
 
