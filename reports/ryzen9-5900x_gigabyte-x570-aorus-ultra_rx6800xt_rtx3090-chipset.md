@@ -86,6 +86,12 @@ on CPU lanes beside it (17-20 % there). Syncing every fourth micro-batch (`--acc
 step) took 50.96 / 44.42 and 50.04 / 44.00 ms a step: 10,047-10,232 rows a second on the 3090 against 3,487-3,491 in
 fp32, every batch synced (2.9x; a change to the training, so a choice, not a free gain).
 
+FSDP2 (`--mode fsdp`) with `--compress bf16` (`MixedPrecisionPolicy(reduce_dtype=bf16)`; the parameters are still
+gathered in fp32): **45.07 / 42.40 and 42.39 / 39.40 ms against 48.76 / 45.94 and 50.30 / 47.58 ms, 8-16 % shorter**
+(the runs varied more here). With four micro-batches a step, FSDP2 now reduce-scatters once, after the last
+(`set_requires_gradient_sync`; before, after each): **159.96 / 153.25 and 160.24 / 153.92 ms against 192.40 / 186.21
+and 211.05 / 204.91 ms, 17-24 % shorter**. The gathered parameters equal on both cards every time.
+
 **On the way:** nothing failed. ComfyUI-GPU-Offload's log said "ComfyUI keeps what does not fit, as without this package" for a
 slow NVIDIA card that still held the copies for model switches; 0.4.1 says what such a card holds.
 
