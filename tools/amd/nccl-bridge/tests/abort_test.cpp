@@ -12,7 +12,8 @@
 //           meanwhile must return at once (not wait for the other communicator's kernel, as freeing GPU memory would)
 //  splitabort  rank 1 never splits; rank 0's ncclCommSplit waits for it: ncclCommAbort from a second thread must end it
 //  reinit   both ranks create a communicator, use it and abort it, six times: an aborted communicator's memory is kept
-//           until the next init, so the GPU's free memory must not shrink round after round
+//           until the next init, so the GPU's free memory must not shrink round after round, and every round's
+//           all-reduce must give the full sum (a later communicator may reuse an earlier one's lanes)
 //  late     rank 1 sends its half of a reduce to rank 0 and exits; rank 0 receives only after rank 1 has gone: that
 //           receive must complete with the full sum (its data is in the lanes), a second receive, whose data never
 //           came, must fail from the call itself (not succeed and leave the output unwritten), and so must an all-reduce
@@ -93,9 +94,12 @@ int main(int argc, char** argv) {
   ncclComm_t comm;
   if (ncclCommInitRank(&comm, 2, id, rank) != ncclSuccess) { printf("rank %d: init failed\n", rank); return 2; }
   if (mode == "reinit") {
+    const int n = 1 << 18;  // 1 MiB: every channel, more than one chunk each
     float* buf;
-    (void)GPU(Malloc)((void**)&buf, 1 << 20);
+    (void)GPU(Malloc)((void**)&buf, n * sizeof(float));
+    float* h = (float*)malloc(n * sizeof(float));
     size_t freeMem[7] = {}, total = 0;
+    long long wrong = 0;
     for (int round = 0; round < 7; round++) {
       if (round > 0) {
         ncclUniqueId idr;
@@ -105,8 +109,15 @@ int main(int argc, char** argv) {
           return 2;
         }
       }
-      ncclAllReduce(buf, buf, 1 << 16, ncclFloat32, ncclSum, comm, nullptr);
+      for (int i = 0; i < n; i++) h[i] = (float)(i % 97 + round + rank);
+      (void)GPU(Memcpy)(buf, h, n * sizeof(float), GPU(MemcpyHostToDevice));
+      ncclAllReduce(buf, buf, n, ncclFloat32, ncclSum, comm, nullptr);
       (void)GPU(DeviceSynchronize)();
+      (void)GPU(Memcpy)(h, buf, n * sizeof(float), GPU(MemcpyDeviceToHost));
+      long long w = 0;
+      for (int i = 0; i < n; i++) w += h[i] != (float)(2 * (i % 97 + round) + 1);
+      if (w) printf("rank %d: reinit: round %d: %lld of %d values wrong\n", rank, round, w, n);
+      wrong += w;
       ncclCommAbort(comm);
       (void)GPU(DeviceSynchronize)();
       (void)GPU(MemGetInfo)(&freeMem[round], &total);
@@ -116,7 +127,8 @@ int main(int argc, char** argv) {
     printf("rank %d: reinit: free memory after rounds 1..6: %zu %zu %zu %zu %zu %zu MiB (drift %lld MiB)\n", rank,
            freeMem[1] >> 20, freeMem[2] >> 20, freeMem[3] >> 20, freeMem[4] >> 20, freeMem[5] >> 20, freeMem[6] >> 20,
            drift >> 20);
-    bool ok = drift < (16ll << 20);
+    printf("rank %d: reinit: %lld values wrong in seven rounds\n", rank, wrong);
+    bool ok = drift < (16ll << 20) && wrong == 0;
     printf("rank %d: %s\n", rank, ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
   }

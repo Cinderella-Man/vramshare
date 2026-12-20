@@ -7,6 +7,14 @@
 
 ## 2026-12-20
 
+- **The NCCL bridge with `XCCL_CE=1` no longer loses 20 MiB of the NVIDIA card's memory per group.** CUDA keeps
+  memory that its copy engines waited on or wrote flags into until the process ends, even once it is freed (copies
+  and kernels on the same memory don't do this). A job that made a group, aborted it and made another lost a lane in
+  the NVIDIA card's video memory each time. Now such a lane is kept and given to the next group of the same size once
+  the AMD side has let go of it (an RTX 3090 and an RX 6800 XT: six groups in a row reused one lane). With
+  `XCCL_TRANSPORT=vram2` the lane in the AMD card's memory is still kept by the NVIDIA side until that process ends
+  ([Limits](tools/amd/nccl-bridge/README.md#limits)).
+
 - **The pages compare training across an NVIDIA and an AMD card with stock PyTorch.** Without this repository's
   library PyTorch joins the two cards only through its `gloo` backend, through the CPU. On an RTX 3090 and an RX 6800
   XT a small DDP job took 24 ms per step with the library against 75 with gloo at its best (four connections; 86 with
