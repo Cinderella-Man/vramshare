@@ -92,6 +92,13 @@ gathered in fp32): **45.07 / 42.40 and 42.39 / 39.40 ms against 48.76 / 45.94 an
 (`set_requires_gradient_sync`; before, after each): **159.96 / 153.25 and 160.24 / 153.92 ms against 192.40 / 186.21
 and 211.05 / 204.91 ms, 17-24 % shorter**. The gathered parameters equal on both cards every time.
 
+A real model, DDP across both cards: [train_gpt.py](../tools/nccl-bench/train_gpt.py) (a GPT-2-style decoder, fp16
+autocast with a GradScaler, 1,024-token sequences, synthetic tokens) with `--compress bf16`. The 125M model, 4
+sequences a micro-batch: **330.8 and 331.8 ms a step against 356.2 and 356.7 ms in fp32, 7 % shorter**. The 350M model,
+2 sequences a micro-batch (4 did not fit in the Radeon's 16 GB): **577.4 and 578.7 against 622.3 and 621.7 ms with
+AdamW, 509.1 and 504.2 against 548.9 and 550.1 ms with SGD, 7-8 % shorter**, against 3-5 % with the 3090 on CPU lanes
+([that report](ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md)). The weights were equal on both cards in every run but one AdamW run with bf16, which differed by 1.2e-7 at most; with plain SGD (no gradient clipping) all eight runs were equal, which points to the two cards' AdamW and clipping arithmetic, not the link.
+
 **On the way:** nothing failed. ComfyUI-GPU-Offload's log said "ComfyUI keeps what does not fit, as without this package" for a
 slow NVIDIA card that still held the copies for model switches; 0.4.1 says what such a card holds.
 

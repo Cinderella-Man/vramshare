@@ -202,6 +202,13 @@ reduce-scatters once, after the last (`set_requires_gradient_sync`; before, afte
 83.56 ms against 115.81 / 109.71 and 116.62 / 110.09 ms, 22-24 % shorter**. The gathered parameters equal on both
 cards every time.
 
+A real model, DDP across both cards: [train_gpt.py](../tools/nccl-bench/train_gpt.py) (a GPT-2-style decoder, fp16
+autocast with a GradScaler, 1,024-token sequences, synthetic tokens) with `--compress bf16`. The 125M model, 4
+sequences a micro-batch: **312.9 and 313.6 ms a step against 323.6 and 324.9 ms in fp32, 3 % shorter**. The 350M model,
+2 sequences a micro-batch (4 did not fit in the Radeon's 16 GB): **514.6 and 514.1 against 539.7 and 539.6 ms with
+AdamW, 442.2 and 444.0 against 466.8 and 467.4 ms with SGD, 5 % shorter**. Most of such a step is compute, so halving
+the gradients saves less of it than of the small model's. The weights were equal on both cards in every run but one AdamW run with bf16, which differed by 1.2e-7 at most; with plain SGD (no gradient clipping) all eight runs were equal, which points to the two cards' AdamW and clipping arithmetic, not the link.
+
 **On the way:** the first boot after the card moved failed in amdgpu ("Failed to process memory training", the
 card's memory training timed out); reseating its two 8-pin power cables fixed it. The bench script started ComfyUI
 with `--default-device`, which rewrites `CUDA_VISIBLE_DEVICES` to every card: ComfyUI's own `--cuda-device` hid the

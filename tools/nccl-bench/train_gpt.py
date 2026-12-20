@@ -16,6 +16,7 @@ final weights' sha256 and whether every rank holds the same weights.
   XCCL_LIB per rank), for an Intel card with an NVIDIA card; the Intel rank runs on PyTorch's XPU build (the device
   type is cuda or xpu, whichever this PyTorch has; XCCL_DEVICE_TYPE overrides).
 
+--compress bf16: DDP sends the gradients in bf16 (PyTorch's own hook), half the bytes on the link.
 --accum N: N micro-batches per optimizer step, gradients synced only on the last (DDP no_sync), as real training
 does to amortise communication. --accum-ranks A0,A1,...: each rank its own number of micro-batches per step (more
 for a faster card), every micro-batch's loss weighted so the step's gradient is the mean over all of them, as with
@@ -105,6 +106,8 @@ def main():
     ap.add_argument('--deterministic', action='store_true')
     ap.add_argument('--opt', default='adamw', choices=['adamw', 'sgd'],
                     help='sgd: plain SGD without gradient clipping (whose arithmetic every card does the same way)')
+    ap.add_argument('--compress', default='none', choices=['none', 'bf16'],
+                    help='bf16: DDP sends the gradients in bf16 (PyTorch\'s own bf16_compress_hook), half the bytes')
     a = ap.parse_args()
 
     rank, world, local = int(os.environ['RANK']), int(os.environ['WORLD_SIZE']), int(os.environ['LOCAL_RANK'])
@@ -131,6 +134,9 @@ def main():
     model = GPT(layers, d, h, a.vocab, a.seq).to(dev)
     nparams = sum(p.numel() for p in model.parameters())
     ddp = torch.nn.parallel.DistributedDataParallel(model, device_ids=[dev.index], gradient_as_bucket_view=True)
+    if a.compress == 'bf16':
+        from torch.distributed.algorithms.ddp_comm_hooks import default_hooks
+        ddp.register_comm_hook(None, default_hooks.bf16_compress_hook)
     if a.opt == 'sgd':
         opt = torch.optim.SGD(ddp.parameters(), lr=1e-3, foreach=False)
     else:
