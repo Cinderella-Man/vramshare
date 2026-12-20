@@ -164,14 +164,18 @@ if second is not None:
 
 # 7. close(): the NVIDIA card let go (landing buffer, streams, CUDA context), then a new NvPark on it works again
 def amd_vram_used():
+    """Used video memory of the AMD card with the most of it (not an integrated Radeon)."""
     import glob
-    for d in glob.glob("/sys/class/drm/card*/device"):
+    best = None
+    for d in sorted(glob.glob("/sys/class/drm/card*/device")):
         try:
             if open(d + "/vendor").read().strip() == "0x1002":
-                return int(open(d + "/mem_info_vram_used").read())
-        except OSError:
+                total = int(open(d + "/mem_info_vram_total").read())
+                if best is None or total > best[0]:
+                    best = (total, int(open(d + "/mem_info_vram_used").read()))
+        except (OSError, ValueError):
             pass
-    return None
+    return best[1] if best else None
 
 
 if hasattr(park, "close"):
@@ -195,4 +199,17 @@ if hasattr(park, "close"):
              "%d MiB less used" % (freed >> 20) if freed is not None else "not readable",
              "right" if torch.equal(w, t) else "WRONG"))
     again.free(p)
+    # 8. two NvParks on one card share its library: close() of the older one leaves the newer one working
+    newer = NvPark(dev, nvidia_index=park.index)
+    skipped = again.close()
+    p = newer.empty_like(t)
+    newer.store(p, t, s)
+    w = torch.zeros_like(t)
+    newer.fetch([w], [p], s, wait=True)
+    torch.cuda.synchronize(dev)
+    ok = skipped and torch.equal(w, t)
+    wrong += not ok
+    print("8 close() of an older NvPark on the same card: the newer one %s" % ("still right" if ok else "WRONG"))
+    newer.free(p)
+    newer.close()
 print("RESULT", "ALL OK" if wrong == 0 else "%d WRONG" % wrong)

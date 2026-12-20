@@ -18,6 +18,7 @@ memory in system RAM without saying so).
 """
 import ctypes
 import os
+import weakref
 
 import torch
 
@@ -276,6 +277,7 @@ class NvPark:
         index = int(os.environ.get("VRAMSHARE_PARK_NVIDIA", "0")) if nvidia_index is None else nvidia_index
         lib = _lib_for_nvidia(index)
         self._l, self.index = lib, index
+        lib._vs_nvpark = weakref.ref(self)  # the NvPark whose state the library holds now (close() checks it)
         if not hasattr(lib, "vsp_rev_init"):
             raise RuntimeError("vramshare_park: this libvramshare_park.so cannot park on an NVIDIA card (rebuild it)")
         if lib.vsp_init(index, int(os.environ.get("VRAMSHARE_PARK_AMD", "0"))):
@@ -371,12 +373,14 @@ class NvPark:
         is not usable afterwards."""
         if not hasattr(self._l, "vsp_rev_shutdown"):
             return False
-        if getattr(self, "_closed", False):
-            return True                  # once only: a later NvPark on this card may have the same library again
+        owner = getattr(self._l, "_vs_nvpark", None)
+        if getattr(self, "_closed", False) or (owner is not None and owner() is not self):
+            return True                  # closed already, or a newer NvPark has this library now: its state is not ours
         self.reset()
         if self._l.vsp_rev_shutdown():
             raise RuntimeError("vramshare_park: " + self._l.vsp_error().decode())
         self._l.vsp_shutdown()
         self._closed = True
-        _NV_LIBS.pop(self.index, None)  # a later NvPark for this card loads it afresh
+        if _NV_LIBS.get(self.index) is self._l:
+            del _NV_LIBS[self.index]     # a later NvPark for this card starts it again (a fresh copy, or the first one)
         return True
