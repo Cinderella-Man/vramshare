@@ -13,8 +13,11 @@
 //  splitabort  rank 1 never splits; rank 0's ncclCommSplit waits for it: ncclCommAbort from a second thread must end it
 //  reinit   both ranks create a communicator, use it and abort it, six times: an aborted communicator's memory is kept
 //           until the next init, so the GPU's free memory must not shrink round after round
+//  late     rank 1 sends its half of a reduce to rank 0 and exits; rank 0 receives only after rank 1 has gone: that
+//           receive must complete with the full sum (its data is in the lanes), a second receive, whose data never
+//           came, must fail from the call itself (not succeed and leave the output unwritten), and so must an all-reduce
 // Build: nvcc -O2 -std=c++17 -x cu abort_test.cpp -o abort_test -L. -l:libnccl.so.2 (hipcc -x hip ... -l:librccl.so.1)
-// usage: RANK=0|1 abort_test <id file> timeout|abort|exit|destroy|queued|abort2|splitabort|reinit
+// usage: RANK=0|1 abort_test <id file> timeout|abort|exit|destroy|queued|abort2|splitabort|reinit|late
 #include <unistd.h>
 
 #include <chrono>
@@ -47,6 +50,7 @@ ncclResult_t ncclCommDestroy(ncclComm_t);
 ncclResult_t ncclCommGetAsyncError(ncclComm_t, ncclResult_t*);
 const char* ncclGetErrorString(ncclResult_t);
 ncclResult_t ncclAllReduce(const void*, void*, size_t, ncclDataType_t, ncclRedOp_t, ncclComm_t, gpuStream_t);
+ncclResult_t ncclReduce(const void*, void*, size_t, ncclDataType_t, ncclRedOp_t, int, ncclComm_t, gpuStream_t);
 ncclResult_t ncclCommSplit(ncclComm_t, int, int, ncclComm_t*, void*);
 }
 
@@ -118,6 +122,40 @@ int main(int argc, char** argv) {
   }
   float* d;
   (void)GPU(Malloc)((void**)&d, 1 << 20);
+  if (mode == "late") {
+    const int n = 1 << 16;  // 256 KiB: rank 1's send fits in the lanes' free slots, so it completes without rank 0
+    float* h = (float*)malloc(n * sizeof(float));
+    for (int i = 0; i < n; i++) h[i] = (float)(i % 100) + rank;
+    (void)GPU(Memcpy)(d, h, n * sizeof(float), GPU(MemcpyHostToDevice));
+    if (rank == 1) {
+      ncclResult_t r = ncclReduce(d, d, n, ncclFloat32, ncclSum, 0, comm, nullptr);
+      GPU(Error_t) se = GPU(DeviceSynchronize)();
+      printf("rank 1: my half of the reduce sent (%s, %s); exiting\n", ncclGetErrorString(r), GPU(GetErrorString)(se));
+      fflush(stdout);
+      _exit(0);
+    }
+    sleep(3);  // rank 1 has gone, and the watcher has seen its socket close
+    float* o = d + n;
+    (void)GPU(Memset)(o, 0, 2 * n * sizeof(float));
+    ncclResult_t r1 = ncclReduce(d, o, n, ncclFloat32, ncclSum, 0, comm, nullptr);
+    GPU(Error_t) se = GPU(DeviceSynchronize)();
+    (void)GPU(Memcpy)(h, o, n * sizeof(float), GPU(MemcpyDeviceToHost));
+    int bad = 0;
+    for (int i = 0; i < n; i++) bad += h[i] != 2.0f * (i % 100) + 1;
+    auto t1 = std::chrono::steady_clock::now();
+    ncclResult_t r2 = ncclReduce(d, o + n, n, ncclFloat32, ncclSum, 0, comm, nullptr);
+    double e2 = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
+    ncclResult_t r3 = ncclAllReduce(d, d, n, ncclFloat32, ncclSum, comm, nullptr);
+    ncclResult_t ae = ncclSuccess;
+    ncclCommGetAsyncError(comm, &ae);
+    printf("rank 0: late: the receive whose data came: %s, %d of %d values wrong (%s); the receive whose data never came: "
+           "%s after %.2f s; an all-reduce: %s; async error %d\n", ncclGetErrorString(r1), bad, n, GPU(GetErrorString)(se),
+           ncclGetErrorString(r2), e2, ncclGetErrorString(r3), (int)ae);
+    bool ok = r1 == ncclSuccess && bad == 0 && r2 == ncclRemoteError && e2 < 5.0 && r3 == ncclRemoteError && ae == ncclRemoteError;
+    ncclCommAbort(comm);
+    printf("rank 0: %s\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+  }
   if (mode == "abort2") {
     ncclUniqueId id2;
     ncclComm_t comm2;
