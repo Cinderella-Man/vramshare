@@ -16,8 +16,9 @@ the cards. On a Windows PC, install Ubuntu 26.04 beside Windows (dual boot; a se
 
 It was tested between NVIDIA cards of five generations in one machine: Maxwell, Pascal, Volta, Turing and Ampere, from
 a GTX 750 Ti to an RTX 3090. Every answer was right. It also works across vendors: an NVIDIA card and an AMD Radeon
-card train and run one model together. In a small training test across an RTX 3080 and a Radeon RX 6800 XT, a step
-took 20 % less time with the AMD card writing straight into the NVIDIA card's memory than through system RAM. An Intel
+card train and run one model together. In a small training test across an RTX 3090 and a Radeon RX 6800 XT, a step
+took 24 ms with the AMD card writing straight into the NVIDIA card's memory, against 84 ms with stock PyTorch, which
+joins the two cards only through the CPU. An Intel
 Arc card works with an NVIDIA card too: across an Arc B580 and a Tesla P100, llama.cpp read prompts 2.5 to 2.8 times
 faster card to card than through system RAM, and PyTorch trained across both, which stock PyTorch cannot do.
 
@@ -56,8 +57,10 @@ The answers stay the same: in the fork's default mode every checked result match
 In Strata on three RTX 3090s the half-precision sums were added in another order than stock NCCL adds them, and the
 model picked other words. Both orders are valid arithmetic, but the output was not identical.
 
-**An NVIDIA card beside an AMD card:** in a small PyTorch training test across an RTX 3080 and a Radeon RX 6800 XT a
-step took 20 % less time than through system RAM, with one direction card to card. An RX 6800 XT worked with every
+**An NVIDIA card beside an AMD card:** in a small PyTorch training test across an RTX 3090 and a Radeon RX 6800 XT a
+step took 24 ms, 3.5 times faster than stock PyTorch through the CPU (84 ms), and 19 ms with bf16 gradients and the
+cards' copy engines (stock PyTorch with bf16: 49). Across an RTX 3080 and the same Radeon, each on PCIe 3.0 x4, a step
+took 20 % less time than through system RAM, with one direction card to card. An RX 6800 XT worked with every
 mix of three NVIDIA cards. Everything else, with whose gain each number is: [docs/amd.md](docs/amd.md).
 
 **An NVIDIA card beside an Intel card:** on an Arc B580 + Tesla P100, a 27B model too big for either card
