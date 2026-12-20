@@ -316,6 +316,12 @@ the test suite 1,106 checks, 0 failed, through VRAMShare and through system RAM;
 both sides; vLLM 0.35 tensor and pipeline parallel with every token the RTX 3080's own; a model too big for vLLM on the
 RTX 3080 at 37-40 tokens per second across both. Details: [docs/results/amd.md](../../../docs/results/amd.md).
 
+**Against stock PyTorch.** Without this library PyTorch joins an NVIDIA and an AMD card only through its `gloo`
+backend, which copies every gradient through the CPU. On an RTX 3090 and an RX 6800 XT in PCIe 4.0 x8 slots, the DDP
+job of `train_check.py` (42 M parameters, 64 rows per card) took 84 ms per step with gloo and 24 ms with this library,
+nothing set; with bf16 gradients 49 against 20 ms, and 19 with the copy engines as well (`XCCL_CE=1`)
+([all rows](../../../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md#stock-pytorch-against-the-nccl-bridge)).
+
 **Which lane `auto` takes.** The VRAMShare lane is the AMD card writing straight into the NVIDIA card's memory. The
 system-RAM lane is the AMD card writing RAM and the NVIDIA card reading it from there. When the NVIDIA card sits
 behind a chipset or PCIe switch that the AMD card is not under, the direct writes have to cross into that chipset.

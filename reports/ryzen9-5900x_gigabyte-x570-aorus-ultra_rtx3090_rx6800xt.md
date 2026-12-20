@@ -298,6 +298,30 @@ waited for the load. The library now loads its kernels when the communicator sta
 the 3090's copy-engine calls still keeps 20 MiB of its memory until the process ends (`abort_test reinit`: 23,738 to
 23,638 MiB free over five rounds; without copy engines, or over system RAM, 23,758 every round).
 
+<a id="stock-pytorch-against-the-nccl-bridge"></a>
+**Stock PyTorch against the NCCL bridge** (2026-12-20; the bridge of `v2026.12.20.2`, `amdgpu_nv_peer` loaded, the
+Radeon at power level high, the 3090 at its 250 W limit). Without VRAMShare, PyTorch joins the two cards only through
+its `gloo` backend, which copies every gradient through the CPU and system RAM. The same DDP job
+(`train_check.py --mode ddp`, 42 M parameters, 30 steps), median step on the 3090 in ms, two runs of each, all rows in
+turn; the parameters equal on both cards in every run:
+
+| | 64 rows per card | 256 rows per card |
+|---|---|---|
+| stock PyTorch (`--backend gloo`) | 86.43 / 82.29 | 86.89 / 88.68 |
+| stock PyTorch, gradients in bf16 (`--backend gloo --compress bf16`) | 49.81 / 47.95 | 51.01 / 50.48 |
+| the bridge through system RAM (`XCCL_TRANSPORT=host`) | 33.59 / 33.45 | 34.53 / 34.13 |
+| the bridge with `v2026.12.19.2`'s chunks (`XCCL_VRAM_CHUNK_KB=0`) | 26.22 / 26.07 | 27.85 / 27.70 |
+| **the bridge, nothing set** | **23.72 / 23.90** | **25.68 / 26.21** |
+| the bridge, `XCCL_N2A=auto` | 22.65 / 22.55 | 25.75 / 25.44 |
+| the bridge, copy engines (`XCCL_CE=1 XCCL_SLOT_KB=4096`) | 23.72 / 23.83 | 25.04 / 24.89 |
+| the bridge, gradients in bf16 | 20.12 / 19.41 | 21.69 / 21.69 |
+| **the bridge, copy engines and bf16** | **19.01 / 18.37** | **19.52 / 19.11** |
+
+With nothing set the bridge's steps were 3.5 times shorter than stock PyTorch's (3.4 with 256 rows); with bf16
+gradients on both sides 2.5 times (2.3 with 256 rows), and with the copy engines as well 2.6 (the same with
+256 rows). This job spends most of each step moving
+its 168 MB of gradients; a model that computes more per byte gains less.
+
 **On the way:** the first boot after the card moved failed in amdgpu ("Failed to process memory training", the
 card's memory training timed out); reseating its two 8-pin power cables fixed it. The bench script started ComfyUI
 with `--default-device`, which rewrites `CUDA_VISIBLE_DEVICES` to every card: ComfyUI's own `--cuda-device` hid the

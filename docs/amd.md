@@ -21,6 +21,11 @@ What it did on my test machine, an RTX 3080 beside a Radeon RX 6800 XT, each on 
 | vLLM with a model too big for vLLM on the RTX 3080 | 49 tokens per second across both, with this project's vLLM build for this AMD card | VRAMShare's library lets vLLM run across the two vendors |
 | The RX 6800 XT with every mix of an RTX 2060, a Tesla V100 and an RTX 3080: seven mixes, up to four cards | every check right: training ends with identical weights on every card, vLLM runs one model across all of them | VRAMShare's library |
 
+**Against stock PyTorch:** without VRAMShare's library, PyTorch joins the two cards only through the CPU (its `gloo`
+backend). On an RTX 3090 and an RX 6800 XT in PCIe 4.0 x8 slots, a small DDP training job took 24 ms per step with
+the library and 84 ms with stock PyTorch, 3.5 times as long; with bf16 gradients on both, 20 against 49 ms, and 19 with
+the cards' copy engines as well ([all rows](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md#stock-pytorch-against-the-nccl-bridge)).
+
 **What does not get faster:** VRAMShare adds only 2-4 % to llama.cpp's text generation. In llama.cpp, a model that
 fits your NVIDIA card runs fastest on that card alone. Every number, with its settings: [the results](results/amd.md).
 
@@ -410,6 +415,8 @@ CUDA_PY=~/venv-cuda/bin/python examples/run-pair.sh examples/train_check.py --mo
 
 Expected: a `median step` line from each card and `exit: nvidia rank 0, amd rank 0`. Your own training script runs the
 same way: `run-pair.sh your_script.py`, with `torch.distributed.init_process_group("nccl")` as on NVIDIA cards.
+On an RTX 3090 and an RX 6800 XT a step took 24 ms; `--backend gloo` runs the same job as stock PyTorch would, through
+the CPU, at 84 ms ([numbers](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md#stock-pytorch-against-the-nccl-bridge)).
 `--mode fsdp` runs FSDP2. `--compress bf16` sends the gradients in bf16, half the bytes on the link: on an RTX 3090 and
 an RX 6800 XT this job's steps took 17-20 % less, 28-29 % with the 3090 behind the chipset
 ([numbers](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rx6800xt_rtx3090-chipset.md#the-nccl-bridge-behind-the-chipset)).
@@ -447,7 +454,8 @@ On an RX 470 beside an RTX 3080 the RTX 3080 alone ran out of memory, and PyTorc
 too. With the table on the RX 470 the model trained at 5,060 tokens per second, the RTX 3080's full speed; with the
 table in system RAM at 4,610 (`--mode ram`, the best code I wrote) and 3,220 (`--mode ram-plain`, the obvious code).
 The loss was the same, step for step. PyTorch's own gloo backend, without this repository's library, did nearly as well
-(`--backend gloo`: 4,970): here the AMD card's memory is what counts, not the link. The table and its optimizer state
+(`--backend gloo`: 4,970): here the AMD card's memory is what counts, not the link (in the small DDP job above,
+where the link counts, gloo's steps took 3.5 times as long). The table and its optimizer state
 took 3 GB of the RX 470's 4 GB; a model that needs more moved would put layers on the AMD card, at its pace (not
 measured). All numbers, and what was not measured: [RX 400/500: training](amd/rx-400-500.md#training).
 
@@ -667,8 +675,10 @@ forum](https://discuss.vllm.ai/t/mixed-gpu-support/2506) say that mixing vendors
 
 What this page adds: both cards in one PC, with the data going card to card over PCIe (or through system RAM where
 that is faster), PyTorch's usual `nccl` backend on both cards, and vLLM across the two. PyTorch's own `gloo` backend
-also joins the two cards in one PC, through system RAM: in the training test of [step 3](#pytorch-and-vllm-step-3) it
-ran 2 % slower than this repository's library. I found nobody who had published either. I searched in December
+also joins the two cards in one PC, through the CPU and system RAM: in the DDP job of [step 3](#pytorch-and-vllm-step-3)
+its steps took 3.5 times as long as with this repository's library on an RTX 3090 and an RX 6800 XT
+([numbers](../reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md#stock-pytorch-against-the-nccl-bridge)), and in the lookup-table training [above](#training-a-model-too-big-for-the-nvidia-card), where the
+AMD card's memory counts and not the link, it ran 2 % slower. I found nobody who had published either. I searched in December
 2026; if you know of earlier work, [tell me](https://github.com/Cinderella-Man/vramshare/issues) and it goes here.
 
 <a id="for-program-authors"></a>

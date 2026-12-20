@@ -7,6 +7,15 @@
 
 ## 2026-12-20
 
+- **The pages compare training across an NVIDIA and an AMD card with stock PyTorch.** Without this repository's
+  library PyTorch joins the two cards only through its `gloo` backend, through the CPU. On an RTX 3090 and an RX 6800
+  XT a small DDP job took 24 ms per step with the library against 84 with gloo (3.5x), and with bf16 gradients and
+  the copy engines 19 against gloo's 49 with bf16
+  ([numbers](reports/ryzen9-5900x_gigabyte-x570-aorus-ultra_rtx3090_rx6800xt.md#stock-pytorch-against-the-nccl-bridge)):
+  the README, docs/amd.md (its first screen and step 3), the bridge's README. docs/amd.md said gloo ran 2 % slower;
+  that was the lookup-table training on an RX 470, where the AMD card's memory counts and not the link, and it now says
+  which test each number is.
+
 - **Release `v2026.12.20.2`**: the three entries below, the two new NCCL bridge settings (`XCCL_N2A=auto`,
   `XCCL_CE=1`; nothing changes unless you set them) and the pages that name the cards. The pages clone
   `v2026.12.20.2`; the NCCL fork's download stays release `.8`. A clone of an earlier release moves along with
