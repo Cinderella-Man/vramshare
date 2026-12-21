@@ -24,8 +24,8 @@
 #   FAIL_GRACE       seconds the other rank gets to stop by itself after one failed, then it is stopped   default: 30
 #   XCCL_TIMEOUT     seconds a rank waits for the other inside a transfer (the bridge's setting, passed to both ranks;
 #                    0: no limit, for a first run that compiles or tunes for longer than that)   default: 300
-#   TORCH_DIST_USE_NCCL2  PyTorch 2.15+: 0 (default here) keeps the classic process group, so a 2.15 side and a 2.14
-#                    side can meet
+#   TORCH_DIST_USE_NCCL2  PyTorch 2.15: 0 (default here) keeps the classic process group, so a 2.15 side and a 2.14
+#                    side can meet. PyTorch 2.16 ignores it (only the new group is left); 2.16 was not run here yet
 #
 # Output: each rank's lines, prefixed [nvidia] / [amd]; the exit code is non-zero when either rank failed.
 set -u

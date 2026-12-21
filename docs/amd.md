@@ -168,7 +168,8 @@ These steps load the module until the next reboot and run the storage test. Noth
    AMD rows then show exactly the system RAM numbers
    ([troubleshooting](troubleshooting.md#the-nvidia-cards-copies-into-an-amd-cards-memory-run-at-system-ram-speed)).
 6. **Compare with your SSD (optional).** `gcc -O2 -pthread xv_ssd.c -o xv_ssd`, then
-   `./xv_ssd /path/on/the/ssd/test.bin 8 32 10`. It writes an 8 GB file there; delete it afterwards.
+   `./xv_ssd /path/on/the/ssd/test.bin 8 32 10`. It writes an 8 GB file there; delete it afterwards. Name a file that
+   does not exist yet: `xv_ssd` overwrites the path it is given, an existing file or a disk device included.
 7. **Undo.** `sudo rmmod amdgpu_nv_peer`. A reboot does the same.
 
 <a id="the-other-direction"></a>

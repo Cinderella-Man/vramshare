@@ -5,6 +5,20 @@
 - **Who it is for:** you set VRAMShare up a while ago and want to know what is new, or you want the date of a change.
 - **How to use it:** the guides describe the current state only; the dates live here.
 
+## 2026-12-21
+
+- **PyTorch 2.16 was not run with the NCCL bridge yet, and the pages say so.** PyTorch 2.16 has only its new NCCL
+  group, so `TORCH_DIST_USE_NCCL2=0` does nothing there. `run-pair.sh` and `run-group.sh` set it so that PyTorch 2.15
+  meets an older PyTorch. Until 2.16 was run, keep both sides on 2.15 or older:
+  [troubleshooting](docs/troubleshooting.md#pytorch-215-beside-an-older-pytorch-both-sides-wait-at-the-start),
+  docs/amd/rx-6000.md and the two scripts' comments.
+
+- **`xv_ssd` overwrites the path it is given.** docs/amd.md's SSD comparison step now says to name a file that does
+  not exist yet.
+
+- **The README no longer says `which-setup.py` does not count AMD or Intel cards.** The script has listed them, each
+  with its page, since `v2026.12.19.2`.
+
 ## 2026-12-20
 
 - **Release `v2026.12.20.3`**: the two entries below (the NCCL bridge with `XCCL_CE=1` keeps its memory across

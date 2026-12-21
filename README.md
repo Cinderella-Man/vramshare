@@ -143,9 +143,8 @@ tried so far, with its numbers, and the pairs not tried yet: [docs/compatibility
 ### Ask your machine
 
 `tools/which-setup.py` looks at your NVIDIA cards and the slots they sit in. It tells you which setup fits each pair
-of cards and lists the steps left. It changes nothing. It does not count AMD or Intel cards yet: with one NVIDIA
-card beside one of them it says there is one GPU. Your page is then [docs/amd.md](docs/amd.md) or
-[docs/arc.md](docs/arc.md).
+of cards and lists the steps left. It changes nothing. An AMD Radeon or Intel Arc card is listed with its page,
+[docs/amd.md](docs/amd.md) or [docs/arc.md](docs/arc.md): the script does not judge its slot or its pair yet.
 
 ```bash
 curl -fsSO https://raw.githubusercontent.com/Cinderella-Man/vramshare/v2026.12.20.3/tools/which-setup.py && python3 which-setup.py
