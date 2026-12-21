@@ -1138,7 +1138,8 @@ Connection timed out` and the AMD side `Failed to recv, got 0 bytes` from `Proce
 **What it means:** PyTorch 2.15 starts its NCCL group a new way (`nccl2`), which 2.14 does not follow.
 
 **What to do:** set `TORCH_DIST_USE_NCCL2=0` on both sides; `run-pair.sh` does. It keeps 2.15 on the classic group,
-which both versions have.
+which both versions have. PyTorch 2.16 has only the new group and ignores the setting. With 2.16 on either side this
+library was not run yet: keep both sides on 2.15 or older until it was.
 
 **How it was found:** an RX 6800 XT with AMD's `rocm/pytorch` ROCm 10.2 / PyTorch 2.15 image beside PyTorch 2.14.1 on an
 RTX 3080, 2026-12-09; with the setting, 471 of 471 operations right on both sides.
