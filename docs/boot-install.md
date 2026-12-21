@@ -50,7 +50,7 @@ What to know before you install:
   the fix. Check:
 
   ```bash
-  lsinitramfs /boot/initrd.img-$(uname -r) | grep -E '(^|/)nvidia(-drm|-modeset|-uvm|-peermem)?\.ko' || echo none
+  sudo lsinitramfs /boot/initrd.img-$(uname -r) | grep -E '(^|/)nvidia(-drm|-modeset|-uvm|-peermem)?\.ko' || echo none
   ```
 
   Expected: `none`. If it prints modules instead, leave them out and rebuild (the same step as

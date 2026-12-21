@@ -19,6 +19,9 @@
 - **The README no longer says `which-setup.py` does not count AMD or Intel cards.** The script has listed them, each
   with its page, since `v2026.12.19.2`.
 
+- **The look into the initramfs runs with `sudo`**, in machine-setup.md and boot-install.md. On a fresh Ubuntu 26.04 a
+  normal user cannot read the initramfs, so the line printed `none` whatever was in it.
+
 ## 2026-12-20
 
 - **Release `v2026.12.20.3`**: the two entries below (the NCCL bridge with `XCCL_CE=1` keeps its memory across
